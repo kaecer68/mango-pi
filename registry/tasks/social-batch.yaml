@@ -15,5 +15,6 @@ instructions: |
   請執行社群貼文批次任務：
   1. 讀取 inputs/product-marketing.md 與（若有）inputs/products/ 內的定位快照。
   2. 針對至少兩個可執行社群渠道（例如 linkedin、threads）分別撰寫貼文，不可跨平台複製同一段文字。
-  3. 每篇用 write_draft 寫入 drafts/copy_<item_id>.md；submit_contract 提交 copy_bundle。
-  4. 遵守品牌禁用詞、渠道字數上限、hashtag 上限與主 CTA。
+  3. 每篇用 write_draft 寫入 drafts/copy_<item_id>.md；該檔案只能放可直接發佈的純文案正文（含必要的連結與 hashtag）。
+  4. 嚴禁在草稿 .md 中附加任何 Markdown 標題（如 # LinkedIn 貼文、## 貼文正文）、metadata 清單（item_id、channel、字數）、分隔線（---）、自審備註表、禁用詞檢查清單、或「未寫 XXX／已避免 XXX」等元文字；Gate 1A 會對整份草稿全文計算字數並掃描規則，任何附註都會造成字數超標或誤觸禁用詞。來源追溯與元數據只填在 submit_contract 的 JSON 欄位。
+  5. submit_contract 提交 copy_bundle，並遵守品牌禁用詞、渠道字數上限、hashtag 上限與主 CTA。
