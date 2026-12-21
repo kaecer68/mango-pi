@@ -420,7 +420,10 @@ describe("mkt ingest：真實 ffmpeg/ffprobe 媒體回流與去重", () => {
       fs.mkdirSync(inboxDir, { recursive: true });
       const videoName = "camp-ingest__story-01__v1.mp4";
       const videoPath = path.join(inboxDir, videoName);
-      execFileSync("/opt/homebrew/bin/ffmpeg", [
+      const ffmpegBin = fs.existsSync("/opt/homebrew/bin/ffmpeg")
+        ? "/opt/homebrew/bin/ffmpeg"
+        : "ffmpeg";
+      execFileSync(ffmpegBin, [
         "-y",
         "-f",
         "lavfi",
