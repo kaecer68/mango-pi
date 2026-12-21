@@ -1,0 +1,16 @@
+{
+  "brand_name": "Beta App",
+  "brand_domain": "beta-app.example",
+  "theme": {
+    "bg": "#111318",
+    "surface": "#1a1e26",
+    "surface2": "#232833",
+    "fg": "#f5f7fa",
+    "muted": "#9aa4b2",
+    "accent": "#60a5fa",
+    "accent_fg": "#081c36",
+    "font": "'Noto Sans TC', 'PingFang TC', 'Heiti TC', sans-serif"
+  },
+  "license_type": "ofl_font",
+  "commercial_cleared": true
+}

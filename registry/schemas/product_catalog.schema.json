@@ -1,0 +1,97 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ProductCatalog",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "site_url",
+    "site_audit",
+    "products",
+    "selected_product_id",
+    "report_path"
+  ],
+  "properties": {
+    "site_url": {
+      "type": "string",
+      "format": "uri"
+    },
+    "site_audit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pages_sampled",
+        "files_checked",
+        "summary"
+      ],
+      "properties": {
+        "pages_sampled": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files_checked": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "products": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "product_id",
+          "name",
+          "category",
+          "description"
+        ],
+        "properties": {
+          "product_id": {
+            "type": "string",
+            "pattern": "^prod_[a-z0-9_]+$"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "category": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1
+          },
+          "source_urls": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uri"
+            }
+          }
+        }
+      }
+    },
+    "selected_product_id": {
+      "type": "string",
+      "pattern": "^prod_[a-z0-9_]+$"
+    },
+    "report_path": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

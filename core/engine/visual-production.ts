@@ -1,0 +1,707 @@
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import type { Model } from "@mariozechner/pi-ai";
+import type { StreamFn } from "@mariozechner/pi-agent-core";
+import type { CatalogDb } from "../db/catalog-db";
+import { CatalogDb as CatalogDbClass } from "../db/catalog-db";
+import { SandboxFs } from "../runtime/sandbox-fs";
+import { composeSkills } from "../runtime/skill-composer";
+import type { PricingTable, CircuitBreakerConfig } from "../runtime/circuit-breaker";
+import { runCheckerGate } from "../gates/checker-gate";
+import { loadRoleOverlay, loadRoleProfile, loadSchemaFile } from "./shared";
+import { TraceLogger } from "./trace-logger";
+import { MockImageAdapter } from "../../adapters/image/image-mock";
+import type { RenderAdapter, RenderRequest, RenderResult } from "../../adapters/base";
+import {
+  PlaywrightLayoutRenderer,
+  type LayoutBriefItem,
+  type LayoutRenderer,
+  type LayoutRenderResult,
+} from "../../adapters/layout/layout-playwright";
+
+export interface VisualQaContract {
+  verdict: "PASS" | "REVISE" | "FAIL";
+  score: number;
+  summary: string;
+  text_artifact_detected: boolean;
+  contrast_ok: boolean;
+  subject_occluded: boolean;
+  vlm_tags: string[];
+  issues: Array<{
+    severity: "info" | "warn" | "blocker";
+    location?: string;
+    message: string;
+    suggestion?: string;
+  }>;
+}
+
+export interface VisualProductionOptions {
+  tenantId: string;
+  brandId: string;
+  campaignId: string;
+  campaignDir: string;
+  tenantDir?: string;
+  positioning?: Record<string, unknown>;
+  brief: Record<string, unknown>;
+  designTokens?: Record<string, unknown>;
+  imageAdapter?: RenderAdapter;
+  layoutRenderer?: LayoutRenderer;
+  model: Model<any>;
+  streamFn?: StreamFn;
+  pricing?: PricingTable;
+  breakerConfig?: CircuitBreakerConfig;
+  brandNonNegotiables: string;
+  registryDir: string;
+  homeSkillsDir?: string;
+  db?: CatalogDb | null;
+  recordToCatalog?: boolean;
+}
+
+export interface ProductionManifestItem {
+  brief_id: string;
+  asset_type: string;
+  initial_strategy: string;
+  final_strategy: string;
+  generator_adapter: string;
+  background_path?: string;
+  final_path: string;
+  width: number;
+  height: number;
+  aspect_ratio: string;
+  fallback_triggered: boolean;
+  fallback_reason?: string;
+  vlm_verdict: string;
+  vlm_tags: string[];
+  attempts: number;
+  media_units: number;
+  estimated_usd: number;
+}
+
+export interface ProductionManifest {
+  campaign_id: string;
+  generated_at: string;
+  items: ProductionManifestItem[];
+  [key: string]: unknown;
+}
+
+function sha256Buffer(buffer: Buffer): string {
+  return crypto.createHash("sha256").update(buffer).digest("hex");
+}
+
+function toPosixRelative(baseDir: string, target: string): string {
+  return path.relative(baseDir, target).split(path.sep).join("/");
+}
+
+function safeId(value: unknown): string {
+  const raw = typeof value === "string" ? value : "brief";
+  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, "_");
+  return cleaned.length > 0 ? cleaned : "brief";
+}
+
+function resolveImagePrompt(briefItem: Record<string, any>, mode: "direct" | "hybrid_bg" | "ai_native"): string {
+  const concept = briefItem.visual_concept ?? {};
+  const subject = String(concept.subject ?? "品牌主視覺");
+  const mood = String(concept.mood ?? "專業、冷靜");
+  const palette = Array.isArray(concept.color_palette) ? concept.color_palette.join(", ") : "";
+  const negatives = Array.isArray(concept.negative_constraints)
+    ? concept.negative_constraints.join("；")
+    : "";
+  const baseParts = [`主體：${subject}`, `氛圍：${mood}`];
+  if (palette) baseParts.push(`色票：${palette}`);
+  if (mode === "hybrid_bg") {
+    return `作為海報底圖，${baseParts.join("；")}。無任何文字，保留上方與下方留白安全區，嚴禁任何字母、漢字、標誌、浮水印或 UI。負向約束：${negatives || "無"}。`;
+  }
+  if (mode === "direct") {
+    return `無字插圖素材，${baseParts.join("；")}。無任何文字或標誌。負向約束：${negatives || "無"}。`;
+  }
+  const overlay = briefItem.typography_overlay ?? {};
+  return `完整圖文海報，${baseParts.join("；")}。主標題：「${String(overlay.headline ?? subject)}」，副標題：「${String(overlay.subheadline ?? "")}」。負向約束：${negatives || "無"}。`;
+}
+
+interface VisualProductionRuntime {
+  db: CatalogDb | null;
+  sandbox: SandboxFs;
+  trace: TraceLogger;
+  imageAdapter: RenderAdapter;
+  layoutRenderer: LayoutRenderer;
+  campaignDir: string;
+  outputDir: string;
+  ollama?: never;
+  totalMediaUnits: number;
+  totalCostUsd: number;
+  vlmRoleOverlay: string;
+  vlmSkillMethodology: string;
+  vlmSkillHashes: Record<string, string>;
+  vlmSchema: Record<string, unknown>;
+}
+
+async function runVlmQa(
+  runtime: VisualProductionRuntime,
+  options: VisualProductionOptions,
+  briefItem: Record<string, any>,
+  briefId: string,
+  imagePath: string,
+  label: string,
+): Promise<{ qa: VisualQaContract; relativePath: string }> {
+  const buffer = fs.readFileSync(imagePath);
+  const dataBase64 = buffer.toString("base64");
+  const relativePath = toPosixRelative(options.campaignDir, imagePath);
+  const imageHash = sha256Buffer(buffer);
+  const checkerResult = await runCheckerGate({
+    sandbox: runtime.sandbox,
+    roleId: "reviewers/vlm-visual-qa",
+    stageId: `VISUAL_QA:${briefId}:${label}`,
+    roleOverlay: runtime.vlmRoleOverlay,
+    skillMethodology: runtime.vlmSkillMethodology,
+    brandNonNegotiables: options.brandNonNegotiables,
+    model: options.model,
+    schema: runtime.vlmSchema,
+    schemaName: "visual_qa_verdict.schema.json",
+    upstreamContracts: { art_brief_item: briefItem },
+    currentContract: { brief_id: briefId, image_path: relativePath },
+    drafts: [],
+    gate1aSummary: "視覺品檢：以下為實際渲染圖片附件。",
+    attachments: [{ mimeType: "image/png", dataBase64 }],
+    streamFn: options.streamFn,
+    pricing: options.pricing,
+    breakerConfig: options.breakerConfig,
+  });
+  runtime.trace.log({
+    run_id: `${options.campaignId}:visual-qa:${briefId}:${label}:${Date.now()}`,
+    role_id: "reviewers/vlm-visual-qa",
+    model: `${options.model.provider}/${options.model.id}`,
+    skill_hashes: runtime.vlmSkillHashes,
+    input_hashes: { [relativePath]: imageHash },
+    turns: checkerResult.run.turns,
+    input_tokens: checkerResult.run.circuit.inputTokens,
+    output_tokens: checkerResult.run.circuit.outputTokens,
+    estimated_usd: checkerResult.run.circuit.estimatedUsd,
+    status:
+      checkerResult.status === "completed"
+        ? `checker_${checkerResult.verdict ?? "UNKNOWN"}`
+        : checkerResult.status,
+    output_hashes: {},
+    warnings: [],
+    brief_id: briefId,
+    view: label,
+    attachments: 1,
+  });
+  runtime.db?.recordUsage({
+    campaign_id: options.campaignId,
+    role_id: "reviewers/vlm-visual-qa",
+    provider: options.model.provider,
+    model: options.model.id,
+    input_tokens: checkerResult.run.circuit.inputTokens,
+    cached_tokens: checkerResult.run.circuit.cachedTokens,
+    output_tokens: checkerResult.run.circuit.outputTokens,
+    media_units: 0,
+    estimated_usd: checkerResult.run.circuit.estimatedUsd,
+  });
+  if (checkerResult.status !== "completed" || !checkerResult.contract) {
+    throw new Error(
+      `VLM 視覺品檢未完成：${checkerResult.status}${checkerResult.run.error ? `（${checkerResult.run.error}）` : ""}`,
+    );
+  }
+  const qa = checkerResult.contract as unknown as VisualQaContract;
+  return { qa, relativePath };
+}
+
+async function runImageAdapter(
+  runtime: VisualProductionRuntime,
+  options: VisualProductionOptions,
+  briefItem: Record<string, any>,
+  briefId: string,
+  mode: "direct" | "hybrid_bg" | "ai_native",
+  viewLabel: string,
+  width: number,
+  height: number,
+  outputFileName: string,
+): Promise<{ render: RenderResult; absPath: string; relativePath: string }> {
+  const req: RenderRequest = {
+    prompt: resolveImagePrompt(briefItem, mode),
+    width,
+    height,
+    aspectRatio: String(briefItem.aspect_ratio ?? ""),
+    outputDir: runtime.outputDir,
+    outputFileName,
+    assetType: String(briefItem.asset_type ?? ""),
+    renderStrategy: String(briefItem.render_strategy ?? ""),
+    colorPalette: Array.isArray(briefItem.visual_concept?.color_palette)
+      ? briefItem.visual_concept.color_palette.map(String)
+      : undefined,
+    metadata: { brief_id: briefId, mode, view: viewLabel },
+  };
+  const render = await runtime.imageAdapter.execute(req);
+  const firstFile = render.outputFiles[0];
+  const absPath = firstFile?.path ?? path.join(runtime.outputDir, outputFileName);
+  if (!fs.existsSync(absPath)) throw new Error(`Image adapter 未產生輸出檔：${absPath}`);
+  const relativePath = toPosixRelative(options.campaignDir, absPath);
+  const hash = sha256Buffer(fs.readFileSync(absPath));
+  runtime.trace.log({
+    run_id: `${options.campaignId}:image:${briefId}:${viewLabel}:${Date.now()}`,
+    role_id: "image-adapter",
+    model: runtime.imageAdapter.name,
+    skill_hashes: {},
+    input_hashes: { brief_id: briefId, mode },
+    turns: 0,
+    input_tokens: 0,
+    output_tokens: 0,
+    estimated_usd: render.estimatedCostUsd,
+    status: "completed",
+    output_hashes: { [relativePath]: hash },
+    warnings: [],
+    brief_id: briefId,
+    media_units: render.mediaUnits,
+    prompt: req.prompt,
+  });
+  runtime.db?.recordUsage({
+    campaign_id: options.campaignId,
+    role_id: "image-adapter",
+    provider: "adapter",
+    model: runtime.imageAdapter.name,
+    input_tokens: 0,
+    cached_tokens: 0,
+    output_tokens: 0,
+    media_units: render.mediaUnits,
+    estimated_usd: render.estimatedCostUsd,
+  });
+  runtime.totalMediaUnits += render.mediaUnits;
+  runtime.totalCostUsd += render.estimatedCostUsd;
+  return { render, absPath, relativePath };
+}
+
+async function runLayout(
+  runtime: VisualProductionRuntime,
+  options: VisualProductionOptions,
+  briefItem: Record<string, any>,
+  briefId: string,
+  backgroundAbsPath: string,
+  width: number,
+  height: number,
+  outputFileName: string,
+): Promise<{ result: LayoutRenderResult; absPath: string; relativePath: string }> {
+  const outputPath = path.join(runtime.outputDir, outputFileName);
+  const layoutInput = {
+    item: briefItem as LayoutBriefItem,
+    designTokens: options.designTokens ?? {},
+    backgroundPath: backgroundAbsPath,
+    outputPath,
+    width,
+    height,
+    aspectRatio: String(briefItem.aspect_ratio ?? ""),
+  };
+  const result = await runtime.layoutRenderer.render(layoutInput);
+  const absPath = result.outputPath ?? outputPath;
+  if (!fs.existsSync(absPath)) throw new Error(`Layout renderer 未產生輸出檔：${absPath}`);
+  const relativePath = toPosixRelative(options.campaignDir, absPath);
+  const outputHash = sha256Buffer(fs.readFileSync(absPath));
+  const bgRelative = toPosixRelative(options.campaignDir, backgroundAbsPath);
+  runtime.trace.log({
+    run_id: `${options.campaignId}:layout:${briefId}:${Date.now()}`,
+    role_id: "layout-playwright",
+    model: "layout-playwright",
+    skill_hashes: {},
+    input_hashes: { [bgRelative]: sha256Buffer(fs.readFileSync(backgroundAbsPath)) },
+    turns: 0,
+    input_tokens: 0,
+    output_tokens: 0,
+    estimated_usd: 0,
+    status: "completed",
+    output_hashes: { [relativePath]: outputHash },
+    warnings: [],
+    brief_id: briefId,
+    family: result.family,
+  });
+  runtime.db?.recordUsage({
+    campaign_id: options.campaignId,
+    role_id: "layout-playwright",
+    provider: "adapter",
+    model: "layout-playwright",
+    input_tokens: 0,
+    cached_tokens: 0,
+    output_tokens: 0,
+    media_units: 0,
+    estimated_usd: 0,
+  });
+  return { result, absPath, relativePath };
+}
+
+function buildItemManifest(params: {
+  briefItem: Record<string, any>;
+  briefId: string;
+  initialStrategy: string;
+  finalStrategy: string;
+  generatorAdapter: string;
+  backgroundPath?: string;
+  finalPath: string;
+  width: number;
+  height: number;
+  aspectRatio: string;
+  fallbackTriggered: boolean;
+  fallbackReason?: string;
+  qa: VisualQaContract;
+  attempts: number;
+  mediaUnits: number;
+  estimatedUsd: number;
+}): ProductionManifestItem {
+  return {
+    brief_id: params.briefId,
+    asset_type: String(params.briefItem.asset_type ?? ""),
+    initial_strategy: params.initialStrategy,
+    final_strategy: params.finalStrategy,
+    generator_adapter: params.generatorAdapter,
+    ...(params.backgroundPath ? { background_path: params.backgroundPath } : {}),
+    final_path: params.finalPath,
+    width: params.width,
+    height: params.height,
+    aspect_ratio: params.aspectRatio,
+    fallback_triggered: params.fallbackTriggered,
+    ...(params.fallbackReason ? { fallback_reason: params.fallbackReason } : {}),
+    vlm_verdict: params.qa.verdict,
+    vlm_tags: params.qa.vlm_tags,
+    attempts: params.attempts,
+    media_units: params.mediaUnits,
+    estimated_usd: params.estimatedUsd,
+  };
+}
+
+export async function runVisualProduction(
+  options: VisualProductionOptions,
+): Promise<{ manifest: ProductionManifest; tracePath: string }> {
+  const campaignDir = path.resolve(options.campaignDir);
+  const outputDir = path.join(campaignDir, "artifacts", "visual");
+  fs.mkdirSync(outputDir, { recursive: true });
+  const tenantDir = options.tenantDir ?? path.resolve(campaignDir, "..", "..", "..");
+  let ownedDb: CatalogDb | null = null;
+  let db: CatalogDb | null = options.db ?? null;
+  if (!db && options.recordToCatalog !== false) {
+    ownedDb = CatalogDbClass.open(tenantDir);
+    db = ownedDb;
+  }
+  const tracePath = path.join(campaignDir, "trace.jsonl");
+  try {
+    const roleProfile = loadRoleProfile(options.registryDir, "reviewers/vlm-visual-qa");
+    const skills = roleProfile.skills?.length ? roleProfile.skills : ["image"];
+    const composed = composeSkills({
+      tenantDir,
+      registryDir: options.registryDir,
+      homeSkillsDir: options.homeSkillsDir,
+      names: skills,
+    });
+    const runtime: VisualProductionRuntime = {
+      db,
+      sandbox: new SandboxFs(campaignDir),
+      trace: new TraceLogger(tracePath),
+      imageAdapter: options.imageAdapter ?? new MockImageAdapter(),
+      layoutRenderer: options.layoutRenderer ?? new PlaywrightLayoutRenderer(),
+      campaignDir,
+      outputDir,
+      totalMediaUnits: 0,
+      totalCostUsd: 0,
+      vlmRoleOverlay: loadRoleOverlay(options.registryDir, "reviewers/vlm-visual-qa"),
+      vlmSkillMethodology: composed.combinedContent,
+      vlmSkillHashes: composed.hashes,
+      vlmSchema: loadSchemaFile(options.registryDir, "visual_qa_verdict.schema.json"),
+    };
+
+    const briefItems = Array.isArray(options.brief.brief_items)
+      ? (options.brief.brief_items as Array<Record<string, any>>)
+      : [];
+    if (briefItems.length === 0) throw new Error("art_brief 沒有 brief_items");
+    const manifestItems: ProductionManifestItem[] = [];
+
+    for (const briefItem of briefItems) {
+      const briefId = String(briefItem.brief_id ?? `brief_${manifestItems.length + 1}`);
+      const safe = safeId(briefId);
+      const width = Number(briefItem.dimensions?.width ?? 0);
+      const height = Number(briefItem.dimensions?.height ?? 0);
+      if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
+        throw new Error(`brief ${briefId} 的 dimensions 不合法`);
+      }
+      const aspectRatio = String(briefItem.aspect_ratio ?? `${width}:${height}`);
+      const initialStrategy = String(briefItem.render_strategy ?? "direct_image");
+      const attemptsBefore = runtime.trace.readAll().length; // 不直接用於計算，保留除錯
+
+      let itemMediaUnits = 0;
+      let itemCostUsd = 0;
+      const addCost = (units: number, cost: number): void => {
+        itemMediaUnits += units;
+        itemCostUsd += cost;
+      };
+
+      const bypassPlaywright =
+        briefItem.asset_type === "blog_illustration" ||
+        initialStrategy === "direct_image" ||
+        briefItem.typography_overlay?.enabled === false;
+
+      if (bypassPlaywright) {
+        const imageFile = `${safe}_final.png`;
+        const imageResult = await runImageAdapter(
+          runtime,
+          options,
+          briefItem,
+          briefId,
+          "direct",
+          "direct_final",
+          width,
+          height,
+          imageFile,
+        );
+        addCost(imageResult.render.mediaUnits, imageResult.render.estimatedCostUsd);
+        const qaResult = await runVlmQa(
+          runtime,
+          options,
+          briefItem,
+          briefId,
+          imageResult.absPath,
+          "direct_final",
+        );
+        manifestItems.push(
+          buildItemManifest({
+            briefItem,
+            briefId,
+            initialStrategy,
+            finalStrategy: "direct_image",
+            generatorAdapter: runtime.imageAdapter.name,
+            finalPath: imageResult.relativePath,
+            width,
+            height,
+            aspectRatio,
+            fallbackTriggered: false,
+            qa: qaResult.qa,
+            attempts: 1,
+            mediaUnits: itemMediaUnits,
+            estimatedUsd: itemCostUsd,
+          }),
+        );
+        continue;
+      }
+
+      const runHybrid = async (params: {
+        initialStrategy: string;
+        fallbackTriggered: boolean;
+        fallbackReason?: string;
+        attempts: number;
+        baseMediaUnits: number;
+        baseCostUsd: number;
+        filePrefix: string;
+      }): Promise<void> => {
+        const bgFile = `${params.filePrefix}_background.png`;
+        const finalFile = `${params.filePrefix}_final.png`;
+        const bgResult = await runImageAdapter(
+          runtime,
+          options,
+          briefItem,
+          briefId,
+          "hybrid_bg",
+          `${params.filePrefix}_bg`,
+          width,
+          height,
+          bgFile,
+        );
+        const layoutResult = await runLayout(
+          runtime,
+          options,
+          briefItem,
+          briefId,
+          bgResult.absPath,
+          width,
+          height,
+          finalFile,
+        );
+        const qaResult = await runVlmQa(
+          runtime,
+          options,
+          briefItem,
+          briefId,
+          layoutResult.absPath,
+          `${params.filePrefix}_hybrid_qa`,
+        );
+        const totalUnits = params.baseMediaUnits + bgResult.render.mediaUnits;
+        const totalUsd = params.baseCostUsd + bgResult.render.estimatedCostUsd;
+        addCost(bgResult.render.mediaUnits, bgResult.render.estimatedCostUsd);
+        manifestItems.push(
+          buildItemManifest({
+            briefItem,
+            briefId,
+            initialStrategy: params.initialStrategy,
+            finalStrategy: "hybrid_bg_plus_layout",
+            generatorAdapter: `${runtime.imageAdapter.name}+layout-playwright`,
+            backgroundPath: bgResult.relativePath,
+            finalPath: layoutResult.relativePath,
+            width,
+            height,
+            aspectRatio,
+            fallbackTriggered: params.fallbackTriggered,
+            ...(params.fallbackReason ? { fallbackReason: params.fallbackReason } : {}),
+            qa: qaResult.qa,
+            attempts: params.attempts,
+            mediaUnits: totalUnits,
+            estimatedUsd: totalUsd,
+          }),
+        );
+      };
+
+      if (initialStrategy === "hybrid_bg_plus_layout") {
+        await runHybrid({
+          initialStrategy,
+          fallbackTriggered: false,
+          attempts: 1,
+          baseMediaUnits: 0,
+          baseCostUsd: 0,
+          filePrefix: safe,
+        });
+        continue;
+      }
+
+      // ai_native_poster 逃生門：最多 2 次嘗試，連續 2 次 text_artifact_detected 自動降級。
+      let fallbackNeeded = false;
+      let consecutiveTextArtifacts = 0;
+      let nativeAttempts = 0;
+      let nativeBaseUnits = 0;
+      let nativeBaseCost = 0;
+      for (let attempt = 1; attempt <= 2; attempt += 1) {
+        nativeAttempts = attempt;
+        const file = `${safe}_ai_native_attempt${attempt}.png`;
+        const imageResult = await runImageAdapter(
+          runtime,
+          options,
+          briefItem,
+          briefId,
+          "ai_native",
+          `ai_native_attempt_${attempt}`,
+          width,
+          height,
+          file,
+        );
+        nativeBaseUnits += imageResult.render.mediaUnits;
+        nativeBaseCost += imageResult.render.estimatedCostUsd;
+        const qaResult = await runVlmQa(
+          runtime,
+          options,
+          briefItem,
+          briefId,
+          imageResult.absPath,
+          `ai_native_attempt_${attempt}`,
+        );
+        if (qaResult.qa.text_artifact_detected) {
+          consecutiveTextArtifacts += 1;
+          if (consecutiveTextArtifacts >= 2) {
+            fallbackNeeded = true;
+            break;
+          }
+        } else {
+          addCost(imageResult.render.mediaUnits, imageResult.render.estimatedCostUsd);
+          manifestItems.push(
+            buildItemManifest({
+              briefItem,
+              briefId,
+              initialStrategy,
+              finalStrategy: "ai_native_poster",
+              generatorAdapter: runtime.imageAdapter.name,
+              finalPath: imageResult.relativePath,
+              width,
+              height,
+              aspectRatio,
+              fallbackTriggered: false,
+              qa: qaResult.qa,
+              attempts: nativeAttempts,
+              mediaUnits: nativeBaseUnits,
+              estimatedUsd: nativeBaseCost,
+            }),
+          );
+          fallbackNeeded = false;
+          // 已完成，跳出 attempt 迴圈
+          consecutiveTextArtifacts = 0;
+          nativeAttempts = -1;
+          break;
+        }
+        addCost(imageResult.render.mediaUnits, imageResult.render.estimatedCostUsd);
+      }
+      if (nativeAttempts === -1) continue;
+      if (fallbackNeeded) {
+        const fallbackReason = "連續 2 次 VLM 回報 text_artifact_detected=true，自動降級為 hybrid_bg_plus_layout";
+        runtime.trace.log({
+          run_id: `${options.campaignId}:fallback-guard:${briefId}:${Date.now()}`,
+          role_id: "visual-production",
+          model: "fallback-guard",
+          skill_hashes: {},
+          input_hashes: { brief_id: briefId },
+          turns: 0,
+          input_tokens: 0,
+          output_tokens: 0,
+          estimated_usd: 0,
+          status: "fallback_triggered",
+          output_hashes: {},
+          warnings: [],
+          brief_id: briefId,
+          initial_strategy: initialStrategy,
+          final_strategy: "hybrid_bg_plus_layout",
+          fallback_triggered: true,
+          fallback_reason: fallbackReason,
+        });
+        await runHybrid({
+          initialStrategy,
+          fallbackTriggered: true,
+          fallbackReason,
+          attempts: 3,
+          baseMediaUnits: nativeBaseUnits,
+          baseCostUsd: nativeBaseCost,
+          filePrefix: `${safe}_fallback`,
+        });
+        continue;
+      }
+      // 未知策略 fallback 以 direct 處理
+      const unknownFile = `${safe}_final.png`;
+      const unknownResult = await runImageAdapter(
+        runtime,
+        options,
+        briefItem,
+        briefId,
+        "direct",
+        "fallback_direct",
+        width,
+        height,
+        unknownFile,
+      );
+      addCost(unknownResult.render.mediaUnits, unknownResult.render.estimatedCostUsd);
+      const unknownQa = await runVlmQa(
+        runtime,
+        options,
+        briefItem,
+        briefId,
+        unknownResult.absPath,
+        "fallback_direct",
+      );
+      manifestItems.push(
+        buildItemManifest({
+          briefItem,
+          briefId,
+          initialStrategy,
+          finalStrategy: "direct_image",
+          generatorAdapter: runtime.imageAdapter.name,
+          finalPath: unknownResult.relativePath,
+          width,
+          height,
+          aspectRatio,
+          fallbackTriggered: false,
+          qa: unknownQa.qa,
+          attempts: 1,
+          mediaUnits: itemMediaUnits,
+          estimatedUsd: itemCostUsd,
+        }),
+      );
+      void attemptsBefore;
+    }
+
+    const manifest: ProductionManifest = {
+      campaign_id: options.campaignId,
+      generated_at: new Date().toISOString(),
+      items: manifestItems,
+    };
+    return { manifest, tracePath };
+  } finally {
+    ownedDb?.close();
+  }
+}

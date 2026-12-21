@@ -1,0 +1,69 @@
+version: 1
+brand_id: acme-saas
+negation_exemption:
+  enabled: true
+  window: 15
+  words:
+    - 不
+    - 沒
+    - 非
+    - 無
+    - 不會
+    - 沒有
+    - 禁止
+    - 避免
+banned_words:
+  - 保證
+  - 第一名
+  - 上首頁
+  - 終身免費
+  - 永久
+  - 免費試用
+  - 首創
+  - 全網唯一
+  - 成功案例
+  - 已服務
+  - 立即見效
+  - 引用率提升
+  - 流量成長
+  - 營收成長
+additional_blocked_patterns:
+  - "只給前 ?[0-9N一二三四五六七八九十百]+ ?項"
+  - "鎖住其餘修法"
+zero_tolerance_terms:
+  - 舊品牌名
+  - LegacyBrand
+undecided_claims:
+  - pattern: "客戶說|客戶見證|見證|已協助"
+  - pattern: '提升\s*[0-9]+\s*%|成長\s*[0-9]+\s*倍|排名從.{0,8}到'
+tone:
+  exclamation:
+    patterns: ["！", "!"]
+    severity: BLOCK
+  superlatives:
+    pattern: "最強|最好|第一|唯一|絕對|百分之百|100%|一定|必然"
+    severity: BLOCK
+  fear:
+    pattern: "再不.{0,6}就|完蛋|倒閉|被淘汰|落後|危機"
+    severity: BLOCK
+blocked_channels:
+  - short_video
+  - paid_ads
+  - email
+channel_limits:
+  linkedin:
+    min: 150
+    max: 300
+  facebook:
+    min: 150
+    max: 300
+  threads:
+    max: 500
+  x:
+    max: 280
+hashtag_limit: 3
+cta:
+  primary: https://acme-saas.example/#audit
+  secondary: https://acme-saas.example/kit
+  forbidden_primary:
+    - https://acme-saas.example/

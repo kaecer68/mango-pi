@@ -1,0 +1,18 @@
+brand_id: acme-saas
+name: Acme SaaS 示範品牌
+display_name: Acme SaaS
+base_url: https://acme-saas.example
+compliance_level: standard
+planned_urls:
+  - https://acme-saas.example/
+  - https://acme-saas.example/#audit
+  - https://acme-saas.example/audit
+  - https://acme-saas.example/kit
+public_contacts:
+  - hello@acme-saas.example
+entity_rules:
+  canonical_zh: Acme 智診
+  canonical_en: Acme SaaS
+  zero_tolerance_terms:
+    - 舊品牌名
+    - LegacyBrand

@@ -1,0 +1,11 @@
+id: strategy-auditor
+name: 企劃路徑審查官
+stage: CHECKER_STRATEGY
+description: 檢核行銷路徑是否與 S1 賣法主軸一致且可執行。
+skills:
+  - marketing-plan
+  - content-strategy
+output_rules:
+  must_use_tools: [submit_contract]
+  forbidden_tools: [write_draft, bash, edit]
+  language: zh-TW

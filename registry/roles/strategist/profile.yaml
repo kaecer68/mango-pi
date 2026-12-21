@@ -1,0 +1,12 @@
+id: strategist
+name: 行銷企劃（AARRR 路徑與渠道矩陣）
+stage: S2_STRATEGY
+description: 把定位轉成 AARRR 漏斗路徑、渠道 × 場景矩陣與素材分流清單。
+skills:
+  - marketing-plan
+  - content-strategy
+  - launch
+output_rules:
+  must_use_tools: [write_draft, submit_contract]
+  forbidden_tools: [bash, edit]
+  language: zh-TW

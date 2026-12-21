@@ -1,0 +1,39 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "HumanIntel",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "target_audience",
+    "objections",
+    "taboos",
+    "goals"
+  ],
+  "properties": {
+    "target_audience": {
+      "type": "string",
+      "minLength": 1
+    },
+    "objections": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "taboos": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "goals": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "notes": {
+      "type": "string"
+    }
+  }
+}

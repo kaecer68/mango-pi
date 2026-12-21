@@ -1,0 +1,28 @@
+version: 1
+defaults:
+  model_alias: reasoning-high
+  max_auto_revisions: 2
+  skills_dirs:
+    - "~/.agents/skills"
+    - "registry/skills"
+model_aliases:
+  reasoning-high:
+    provider: anthropic
+    model: claude-sonnet-4-5
+    thinking: high
+  general-balanced:
+    provider: openai
+    model: gpt-4.1
+    thinking: medium
+  creative-copy:
+    provider: anthropic
+    model: claude-sonnet-4-5
+    thinking: low
+  fast-json:
+    provider: google
+    model: gemini-2.5-flash
+    thinking: off
+  vlm-qa:
+    provider: google
+    model: gemini-2.5-pro
+    thinking: medium

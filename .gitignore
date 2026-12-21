@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+
+# Secrets & local env
+.env
+.env.*
+!.env.example
+
+# OS / Editor / Logs
+.DS_Store
+*.log
+*.tmp
+
+# Local tool caches
+.gitnexus/
+.opencode/

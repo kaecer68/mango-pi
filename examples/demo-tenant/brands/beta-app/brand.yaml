@@ -1,0 +1,17 @@
+brand_id: beta-app
+name: Beta App 示範品牌
+display_name: Beta App
+base_url: https://beta-app.example
+compliance_level: standard
+planned_urls:
+  - https://beta-app.example/
+  - https://beta-app.example/register
+  - https://beta-app.example/pricing
+  - https://beta-app.example/about
+public_contacts:
+  - support@beta-app.example
+entity_rules:
+  canonical_zh: Beta 筆記
+  canonical_en: Beta App
+  zero_tolerance_terms:
+    - OldBetaName

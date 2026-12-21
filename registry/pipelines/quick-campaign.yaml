@@ -1,0 +1,142 @@
+id: quick-campaign
+name: 精簡策略確認單管線（Lite）
+mode: lite
+max_auto_revisions: 2
+default_model_alias: reasoning-high
+description: S0→S1A→S1B→S2 連續執行，合併為單一策略確認單關卡；核准後直推 S3 文案。
+stages:
+  - id: S0_CATALOG
+    name: 網站盤點與產品分類
+    role: site-crawler
+    skills: [reverse-engineer-marketing, ai-seo]
+    requires_contracts: []
+    provides: product_catalog@v1
+    schema: product_catalog.schema.json
+    artifact: 01_product_catalog.json
+    extra_artifacts:
+      - from_field: site_audit
+        artifact: 00_site_audit.json
+    pointer_fields: [report_path]
+    checker_role: null
+    deterministic_gate: false
+    human_gate: false
+    gate_group: strategy_sheet
+    model_alias: reasoning-high
+    instructions: |
+      請完成 S0：網站盤點與全站多產品分類，並將結果併入本次策略確認單。
+  - id: S1A_PM_MACRO
+    name: 大 PM 市場與競品
+    role: pm-macro
+    skills: [competitor-profiling, customer-research, product-marketing]
+    requires_contracts: [product_catalog@v1]
+    provides: macro_market@v1
+    schema: macro_market.schema.json
+    artifact: 02a_macro_market.json
+    pointer_fields: [report_path]
+    checker_role: null
+    deterministic_gate: false
+    human_gate: false
+    gate_group: strategy_sheet
+    model_alias: reasoning-high
+    instructions: |
+      請完成 S1A：市場摘要、競品矩陣、SWOT 與缺口，併入策略確認單。
+  - id: S1B_PM_PRODUCT
+    name: 小 PM 單品定位與四維賣法
+    role: pm-product
+    skills: [product-marketing, offers]
+    requires_contracts: [product_catalog@v1, macro_market@v1]
+    provides: positioning@v1
+    schema: positioning.schema.json
+    artifact: 02b_positioning.json
+    pointer_fields: [report_path]
+    checker_role: reviewers/positioning-auditor
+    checker_skills: [marketing-council]
+    deterministic_gate: false
+    human_gate: false
+    gate_group: strategy_sheet
+    model_alias: reasoning-high
+    instructions: |
+      請完成 S1B：單品定位與四維賣法主／副軸，產出定位契約併入策略確認單。
+  - id: S2_STRATEGY
+    name: 行銷路徑企劃（策略確認單）
+    role: strategist
+    skills: [marketing-plan, content-strategy, launch]
+    requires_contracts: [positioning@v1]
+    provides: campaign_plan@v1
+    schema: campaign_plan.schema.json
+    artifact: 03_campaign_plan.json
+    pointer_fields: [report_path]
+    checker_role: reviewers/strategy-auditor
+    checker_skills: [marketing-plan, content-strategy]
+    deterministic_gate: false
+    human_gate: true
+    gate_group: strategy_sheet
+    model_alias: reasoning-high
+    instructions: |
+      請完成 S2：行銷路徑與渠道矩陣，完成後整份策略確認單在此等待人類一次拍板。
+  - id: S3_COPY
+    name: 多渠道分流文案
+    role: copywriter
+    skills: [copywriting, social]
+    requires_contracts: [positioning@v1, campaign_plan@v1]
+    provides: copy_bundle@v1
+    schema: copy_bundle.schema.json
+    artifact: 04_copy_bundle.json
+    pointer_fields: ["copy_items[].content_path"]
+    checker_role: reviewers/copy-auditor
+    checker_skills: [copy-editing]
+    deterministic_gate: true
+    human_gate: true
+    model_alias: creative-copy
+    instructions: |
+      請完成 S3：策略確認單核准後，依渠道與場景產出分流文案草稿與索引。
+  - id: S4_CREATIVE
+    name: 視覺構想與 Art Brief
+    role: art-director
+    skills: [image]
+    requires_contracts: [positioning@v1, copy_bundle@v1]
+    provides: art_brief@v1
+    schema: art_brief.schema.json
+    artifact: 05_art_brief.json
+    pointer_fields: [report_path]
+    checker_role: reviewers/brief-auditor
+    checker_skills: [image]
+    deterministic_gate: false
+    human_gate: false
+    model_alias: creative-copy
+    instructions: |
+      請完成 S4：文案核准後直推視覺構想，依已核准定位與文案，產生 visual brief 與三層渲染策略（direct_image / hybrid_bg_plus_layout / ai_native_poster）。
+      Hybrid 必須指定 Layout Grammar 4 結構家族與 4 變數，並保留上下安全區；草稿寫入 drafts/05_art_brief.md。
+  - id: S5_PRODUCTION
+    name: 渲染與視覺品檢
+    role: visual-production
+    executor: visual-production
+    skills: []
+    requires_contracts: [art_brief@v1, positioning@v1]
+    provides: production_manifest@v1
+    schema: production_manifest.schema.json
+    artifact: 05_production_manifest.json
+    pointer_fields: []
+    checker_role: reviewers/vlm-visual-qa
+    checker_skills: [image]
+    deterministic_gate: false
+    human_gate: true
+    model_alias: vlm-qa
+    instructions: |
+      由 visual-production 執行器依 Art Brief 三層分流渲染，並以 vlm-visual-qa 進行多模態品檢；ai_native_poster 連續 2 次 text_artifact_detected 自動降級 hybrid。
+  - id: S6_VAULT
+    name: 入庫與血緣回流
+    role: asset-indexer
+    executor: asset-indexer
+    skills: []
+    requires_contracts: [production_manifest@v1]
+    provides: vault_manifest@v1
+    schema: production_manifest.schema.json
+    artifact: 06_vault_manifest.json
+    pointer_fields: []
+    checker_role: null
+    deterministic_gate: false
+    human_gate: false
+    model_alias: fast-json
+    instructions: |
+      由 asset-indexer 執行器將 production_manifest 的最終素材寫入租戶 catalog.db（SHA-256 去重、授權欄位、完整 lineage），並產出 vault manifest。

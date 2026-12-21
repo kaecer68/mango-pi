@@ -1,0 +1,8 @@
+tenant_id: demo-tenant
+name: 示範多品牌租戶（Demo Tenant）
+credential_namespace: TENANT_DEMO
+loops_enabled: false
+default_budget:
+  max_turns: 8
+  max_tokens: 60000
+  max_cost_usd: 0.50

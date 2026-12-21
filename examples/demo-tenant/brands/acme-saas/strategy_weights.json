@@ -1,0 +1,10 @@
+{
+  "updated_at": "2026-12-21T00:00:00Z",
+  "weights": {
+    "pain_anxiety": 0.4,
+    "use_case": 0.3,
+    "product_feature": 0.2,
+    "ideology": 0.1
+  },
+  "note": "示範預設權重（可由 mkt optimize 依據成效數據提出更新提案）。"
+}

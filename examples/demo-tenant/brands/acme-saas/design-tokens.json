@@ -1,0 +1,38 @@
+{
+  "brand_name": "Acme SaaS",
+  "brand_domain": "acme-saas.example",
+  "theme": {
+    "bg": "#0b1014",
+    "surface": "#121a20",
+    "surface2": "#1a252d",
+    "fg": "#f3f7f5",
+    "muted": "#9aa8ad",
+    "accent": "#4ee3b5",
+    "accent_fg": "#05261c",
+    "font": "'Noto Sans TC', 'PingFang TC', 'Heiti TC', sans-serif"
+  },
+  "colors": {
+    "bg": "#0b1014",
+    "surface": "#121a20",
+    "surface2": "#1a252d",
+    "fg": "#f3f7f5",
+    "muted": "#9aa8ad",
+    "accent": "#4ee3b5",
+    "accent_fg": "#05261c",
+    "gold": "#eec469"
+  },
+  "fonts": [
+    {
+      "family": "Noto Sans TC",
+      "license_type": "ofl_font",
+      "commercial_cleared": true
+    }
+  ],
+  "logo": {
+    "path": "https://acme-saas.example/brand/logo.svg",
+    "license_type": "client_owned",
+    "commercial_cleared": true
+  },
+  "license_type": "ofl_font",
+  "commercial_cleared": true
+}

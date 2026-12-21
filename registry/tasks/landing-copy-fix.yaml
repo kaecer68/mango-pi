@@ -1,0 +1,18 @@
+id: landing-copy-fix
+name: 落地頁／定價頁文案點改
+role: copywriter
+skills: [copywriting, copy-editing]
+schema: copy_bundle.schema.json
+artifact: copy_bundle.json
+pointer_fields: ["copy_items[].content_path"]
+deterministic_gate: true
+checker_role: reviewers/copy-auditor
+checker_skills: [copy-editing]
+max_auto_revisions: 2
+model_alias: creative-copy
+description: 針對既有落地頁或定價頁區塊做精準改寫，不重寫整站。
+instructions: |
+  請執行落地頁／定價頁文案點改：
+  1. 只修改 --param 指定的頁面或區塊，保持其他內容不變。
+  2. 使用 write_draft 寫出修訂後文案，submit_contract 提交 copy_bundle 與渠道。
+  3. 通過 Gate 1A 與 copy-auditor Seven Sweeps。

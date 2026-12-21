@@ -1,0 +1,10 @@
+id: art-director
+name: 視覺總監（三層分流 Art Brief）
+stage: S4_CREATIVE
+description: 依已核准文案與設計 tokens 產生視覺構想與 Art Brief，決定三層渲染策略與 Layout Grammar 參數。
+skills:
+  - image
+output_rules:
+  must_use_tools: [write_draft, submit_contract]
+  forbidden_tools: [bash, edit]
+  language: zh-TW

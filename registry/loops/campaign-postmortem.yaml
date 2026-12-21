@@ -1,0 +1,20 @@
+id: campaign-postmortem
+name: 活動成效復盤與權重提案
+check_cadence: daily
+acts_when: performance_metrics 有新的成效數據時
+purpose: 讀取成效數據，產出賣法軸權重更新提案，不自動覆寫 strategy_weights.json。
+skills:
+  - analytics
+  - ab-testing
+  - marketing-loops
+steps:
+  - 讀取 performance_metrics 並檢查資料新鮮度
+  - 以 selling_axis 彙總 impressions、clicks、conversions、ctr、conversion_rate
+  - 低於 minImpressions 的軸標記為 watch
+  - 寫出 strategy_weights 更新提案檔與復盤報告，等待人類核准
+self_check: 確認提案檔與原 strategy_weights.json 分離，且未對外發送任何內容。
+state_idempotency: 以 performance_metrics 筆數與最後一筆 id 作為訊號 key 去重。
+stop_bailout: tenant.yaml loops_enabled 非 true、或 loop_locks 已被持有時立即停止。
+output: 復盤報告與 strategy_weights_proposal JSON 提案檔（不覆寫原檔）。
+cooldown_sec: 86400
+handler: campaign-postmortem

@@ -1,0 +1,17 @@
+id: council-review
+name: 多大師對撞審查
+role: reviewers/positioning-auditor
+skills: [marketing-council]
+schema: review_verdict.schema.json
+artifact: council_verdict.json
+pointer_fields: []
+deterministic_gate: false
+checker_role: null
+max_auto_revisions: 1
+model_alias: reasoning-high
+description: 以 marketing-council 多位顧問視角對指定提案對撞審查，輸出裁決。
+instructions: |
+  請執行 council-review：
+  1. 依 --param topic 或提供的定位／企劃契約，選取至少 3 位 marketing-council 顧問視角，其中至少 1 位為反對派。
+  2. 整理共識、分歧、風險與可執行建議，submit_contract 提交 review_verdict。
+  3. 裁決需具體、可追溯，不得只給空泛評語。

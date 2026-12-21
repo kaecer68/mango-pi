@@ -1,0 +1,10 @@
+id: vlm-visual-qa
+name: 多模態視覺品檢官
+stage: CHECKER_VISUAL_QA
+description: 透過圖片附件檢視實際渲染 PNG，檢查文字亂碼、對比、遮擋與品牌色，輸出 visual_qa_verdict。
+skills:
+  - image
+output_rules:
+  must_use_tools: [submit_contract]
+  forbidden_tools: [write_draft, bash, edit]
+  language: zh-TW

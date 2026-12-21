@@ -1,0 +1,10 @@
+id: positioning-auditor
+name: 定位審查官（含強制反對派）
+stage: CHECKER_POSITIONING
+description: 以 marketing-council 審查單品定位，必須提出至少一位反對派視角。
+skills:
+  - marketing-council
+output_rules:
+  must_use_tools: [submit_contract]
+  forbidden_tools: [write_draft, bash, edit]
+  language: zh-TW

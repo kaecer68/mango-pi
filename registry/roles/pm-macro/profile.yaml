@@ -1,0 +1,12 @@
+id: pm-macro
+name: 大 PM（市場、競品與 SWOT）
+stage: S1A_PM_MACRO
+description: 產出市場摘要、競品矩陣、SWOT 與缺口分析。
+skills:
+  - competitor-profiling
+  - customer-research
+  - product-marketing
+output_rules:
+  must_use_tools: [write_draft, submit_contract]
+  forbidden_tools: [bash, edit]
+  language: zh-TW

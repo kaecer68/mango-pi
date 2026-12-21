@@ -1,0 +1,19 @@
+id: social-batch
+name: 社群貼文批次
+role: copywriter
+skills: [social, copywriting]
+schema: copy_bundle.schema.json
+artifact: copy_bundle.json
+pointer_fields: ["copy_items[].content_path"]
+deterministic_gate: true
+checker_role: reviewers/copy-auditor
+checker_skills: [copy-editing]
+max_auto_revisions: 2
+model_alias: creative-copy
+description: 依品牌現行定位與已核准上下文，一次產出多平台社群貼文。
+instructions: |
+  請執行社群貼文批次任務：
+  1. 讀取 inputs/product-marketing.md 與（若有）inputs/products/ 內的定位快照。
+  2. 針對至少兩個可執行社群渠道（例如 linkedin、threads）分別撰寫貼文，不可跨平台複製同一段文字。
+  3. 每篇用 write_draft 寫入 drafts/copy_<item_id>.md；submit_contract 提交 copy_bundle。
+  4. 遵守品牌禁用詞、渠道字數上限、hashtag 上限與主 CTA。

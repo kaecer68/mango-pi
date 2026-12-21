@@ -1,0 +1,11 @@
+id: pm-product
+name: 小 PM（單品定位與四維賣法切角）
+stage: S1B_PM_PRODUCT
+description: 為單一產品定調主／副賣法軸並產出定位契約。
+skills:
+  - product-marketing
+  - offers
+output_rules:
+  must_use_tools: [write_draft, submit_contract]
+  forbidden_tools: [bash, edit]
+  language: zh-TW

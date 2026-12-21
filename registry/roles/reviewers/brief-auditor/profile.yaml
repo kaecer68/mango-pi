@@ -1,0 +1,10 @@
+id: brief-auditor
+name: 視覺構想審查官
+stage: CHECKER_BRIEF
+description: 獨立檢查 Art Brief 是否忠於已核准文案、賣法主軸與 design-tokens，以及安全區與負向約束是否合理。
+skills:
+  - image
+output_rules:
+  must_use_tools: [submit_contract]
+  forbidden_tools: [write_draft, bash, edit]
+  language: zh-TW

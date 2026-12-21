@@ -1,0 +1,10 @@
+id: video-director
+name: 影音導演（四步鏈）
+stage: VIDEO_DIRECTOR
+description: 先定腳本與故事線（Gate V1），再定逐鏡分鏡與關鍵幀規格（Gate V2）。
+skills:
+  - video
+output_rules:
+  must_use_tools: [write_draft, submit_contract]
+  forbidden_tools: [bash, edit]
+  language: zh-TW

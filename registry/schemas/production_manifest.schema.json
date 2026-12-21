@@ -1,0 +1,133 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ProductionManifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "items"
+  ],
+  "properties": {
+    "campaign_id": {
+      "type": "string"
+    },
+    "generated_at": {
+      "type": "string"
+    },
+    "items": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "brief_id",
+          "asset_type",
+          "initial_strategy",
+          "final_strategy",
+          "generator_adapter",
+          "final_path",
+          "width",
+          "height",
+          "aspect_ratio",
+          "fallback_triggered",
+          "vlm_verdict",
+          "vlm_tags",
+          "attempts",
+          "media_units",
+          "estimated_usd"
+        ],
+        "properties": {
+          "brief_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "asset_type": {
+            "type": "string",
+            "enum": [
+              "poster",
+              "social_graphic",
+              "blog_illustration",
+              "product_mockup"
+            ]
+          },
+          "initial_strategy": {
+            "type": "string",
+            "enum": [
+              "direct_image",
+              "hybrid_bg_plus_layout",
+              "ai_native_poster"
+            ]
+          },
+          "final_strategy": {
+            "type": "string",
+            "enum": [
+              "direct_image",
+              "hybrid_bg_plus_layout",
+              "ai_native_poster"
+            ]
+          },
+          "generator_adapter": {
+            "type": "string",
+            "minLength": 1
+          },
+          "background_path": {
+            "type": "string"
+          },
+          "final_path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "aspect_ratio": {
+            "type": "string"
+          },
+          "fallback_triggered": {
+            "type": "boolean"
+          },
+          "fallback_reason": {
+            "type": "string"
+          },
+          "vlm_verdict": {
+            "type": "string",
+            "enum": [
+              "PASS",
+              "REVISE",
+              "FAIL"
+            ]
+          },
+          "vlm_tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "attempts": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "media_units": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "estimated_usd": {
+            "type": "number",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "vault_records": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    }
+  }
+}

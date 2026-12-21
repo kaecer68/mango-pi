@@ -1,0 +1,40 @@
+version: 1
+brand_id: beta-app
+negation_exemption:
+  enabled: true
+  window: 15
+  words:
+    - 不
+    - 沒
+    - 非
+    - 無
+    - 不會
+    - 沒有
+    - 禁止
+    - 避免
+banned_words:
+  - 保證
+  - 第一名
+  - 終身免費
+  - 立即見效
+zero_tolerance_terms:
+  - OldBetaName
+tone:
+  exclamation:
+    patterns: ["！", "!"]
+    severity: BLOCK
+  superlatives:
+    pattern: "最強|最好|第一|唯一|絕對|百分之百|100%"
+    severity: BLOCK
+blocked_channels: []
+channel_limits:
+  linkedin:
+    min: 50
+    max: 300
+  threads:
+    max: 500
+  x:
+    max: 280
+hashtag_limit: 3
+cta:
+  primary: https://beta-app.example/pricing

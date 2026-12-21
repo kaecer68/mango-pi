@@ -1,0 +1,85 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Positioning",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "product_id",
+    "primary_axis",
+    "secondary_axis",
+    "positioning_statement",
+    "target_segment",
+    "anti_persona",
+    "value_props",
+    "proof_points",
+    "cta_primary",
+    "report_path"
+  ],
+  "properties": {
+    "product_id": {
+      "type": "string",
+      "pattern": "^prod_[a-z0-9_]+$"
+    },
+    "product_name": {
+      "type": "string"
+    },
+    "primary_axis": {
+      "type": "string",
+      "enum": [
+        "product_feature",
+        "ideology",
+        "use_case",
+        "pain_anxiety"
+      ]
+    },
+    "secondary_axis": {
+      "type": "string",
+      "enum": [
+        "product_feature",
+        "ideology",
+        "use_case",
+        "pain_anxiety"
+      ]
+    },
+    "positioning_statement": {
+      "type": "string",
+      "minLength": 1
+    },
+    "target_segment": {
+      "type": "string",
+      "minLength": 1
+    },
+    "anti_persona": {
+      "type": "string",
+      "minLength": 1
+    },
+    "value_props": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string"
+      }
+    },
+    "proof_points": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "cta_primary": {
+      "type": "string",
+      "format": "uri"
+    },
+    "cta_secondary": {
+      "type": "string",
+      "format": "uri"
+    },
+    "report_path": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source": {
+      "type": "string"
+    }
+  }
+}
