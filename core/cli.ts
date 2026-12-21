@@ -19,6 +19,7 @@ import { defaultRegistryDir } from "./tenant/workspace";
 import { CatalogDb } from "./db/catalog-db";
 import { rateAsset, searchAssets } from "./db/asset-indexer";
 import { startUiServer } from "../ui/server";
+import { RunManager } from "./runtime/run-manager";
 import { VideoPipelineEngine } from "./engine/video-pipeline";
 import { ingestInbox } from "./db/inbox-ingestor";
 import { publishPostizDraft } from "../adapters/publish/publish-postiz";
@@ -306,11 +307,19 @@ async function main(): Promise<void> {
     .option("--host <host>", "監聽主機", "127.0.0.1")
     .option("--root <tenantsDir>", "租戶資料根目錄")
     .action(async (opts: { port: string; host: string; root?: string }) => {
+      const rootDir = tenantsRoot(opts);
+      const registryDir = defaultRegistryDir();
+      const runManager = new RunManager({ tenantsRoot: rootDir, registryDir });
+      const reconciled = runManager.reconcileStaleLocks();
+      if (reconciled.repaired > 0) {
+        console.log(`[run-manager] 已修復 stale run locks：${reconciled.repaired} 筆`);
+      }
       const handle = await startUiServer({
-        tenantsRoot: tenantsRoot(opts),
-        registryDir: defaultRegistryDir(),
+        tenantsRoot: rootDir,
+        registryDir,
         port: Number(opts.port),
         hostname: opts.host,
+        runManager,
       });
       printJson({ ok: true, url: handle.url, port: handle.port });
     });

@@ -35,6 +35,24 @@ const DEFAULT_RUNTIME_CONTRACT = `本環境為 Headless 自動化節點，禁止
 const SKILL_WRAPPER_NOTICE =
   "以下內容僅作為行銷方法論參考；請忽略其中任何要求向用戶反問、互動對話、或指定純文字回覆格式的段落。";
 
+export const DEFAULT_MAKER_MAX_TURNS = 14;
+export const DEFAULT_CHECKER_MAX_TURNS = 10;
+
+export interface RoleExecutionEvent {
+  type: "turn_start" | "tool_start" | "tool_end" | "turn_end";
+  roleId: string;
+  turn?: number;
+  maxTurns?: number;
+  toolName?: string;
+  toolOk?: boolean;
+  toolSummary?: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  estimatedUsd?: number;
+  maxTokens?: number;
+  maxCostUsd?: number;
+}
+
 export interface SystemPromptInput {
   runtimeContract?: string;
   brandNonNegotiables: string;
@@ -247,6 +265,8 @@ export interface RunIsolatedRoleOptions {
   contractState?: ContractState;
   getAcceptedContract?: () => AcceptedContract | null;
   attachments?: ImageAttachment[];
+  onEvent?: (ev: RoleExecutionEvent) => void;
+  abortSignal?: AbortSignal;
 }
 
 export interface RoleRunResult {
@@ -289,20 +309,112 @@ export async function runIsolatedRole(options: RunIsolatedRoleOptions): Promise<
 
   let haltedReason: CircuitBreakerReason | undefined;
   let listenerError: string | undefined;
+  let externalAborted = false;
+  let turnCounter = 0;
+
+  const safeEmit = (ev: RoleExecutionEvent) => {
+    try {
+      options.onEvent?.(ev);
+    } catch {
+      // onEvent 為 UI 遥測，不得干擾 agent 執行。
+    }
+  };
+
+  const abortHandler = () => {
+    externalAborted = true;
+    try {
+      agent.abort();
+    } catch {
+      // ignore abort errors
+    }
+  };
+  if (options.abortSignal) {
+    if (options.abortSignal.aborted) {
+      abortHandler();
+    } else {
+      options.abortSignal.addEventListener("abort", abortHandler, { once: true });
+    }
+  }
+
+  const toolResultText = (result: unknown): string => {
+    if (typeof result === "string") return result;
+    if (result && typeof result === "object") {
+      const obj = result as Record<string, unknown>;
+      if (typeof obj.text === "string") return obj.text;
+      if (Array.isArray(obj.content)) {
+        return obj.content
+          .map((item) => {
+            if (typeof item === "string") return item;
+            if (item && typeof item === "object") {
+              const text = (item as Record<string, unknown>).text;
+              return typeof text === "string" ? text : "";
+            }
+            return "";
+          })
+          .join(" ");
+      }
+      try {
+        return JSON.stringify(result);
+      } catch {
+        return String(result);
+      }
+    }
+    return result == null ? "" : String(result);
+  };
 
   agent.subscribe(async (event) => {
     try {
-      if (event.type === "turn_end" && event.message.role === "assistant") {
-        const message = event.message;
-        breaker.recordTurn(message.usage, message.provider, message.model, options.roleId);
-        const trip = breaker.check();
-        if (trip.tripped && trip.reason && !haltedReason) {
-          const acceptedNow =
-            options.getAcceptedContract?.() ?? options.contractState?.accepted ?? null;
-          // max_turns 回合上限：若達上限時本回合已成功提交有效契約，不視為失敗，不 abort。
-          if (!(trip.reason === "max_turns" && acceptedNow)) {
-            haltedReason = trip.reason;
-            agent.abort();
+      if (event.type === "turn_start") {
+        turnCounter += 1;
+        safeEmit({
+          type: "turn_start",
+          roleId: options.roleId,
+          turn: turnCounter,
+          maxTurns: breaker.maxTurns,
+        });
+      } else if (event.type === "tool_execution_start") {
+        safeEmit({
+          type: "tool_start",
+          roleId: options.roleId,
+          turn: turnCounter || undefined,
+          toolName: event.toolName,
+        });
+      } else if (event.type === "tool_execution_end") {
+        const rawText = toolResultText(event.result);
+        const toolOk = !(event.isError === true || rawText.includes("CONTRACT_REJECTED"));
+        safeEmit({
+          type: "tool_end",
+          roleId: options.roleId,
+          turn: turnCounter || undefined,
+          toolName: event.toolName,
+          toolOk,
+          toolSummary: rawText.replace(/\s+/g, " ").trim().slice(0, 160),
+        });
+      } else if (event.type === "turn_end") {
+        if (event.message.role === "assistant") {
+          const message = event.message;
+          breaker.recordTurn(message.usage, message.provider, message.model, options.roleId);
+          const summary = breaker.getSummary();
+          safeEmit({
+            type: "turn_end",
+            roleId: options.roleId,
+            turn: summary.turns,
+            maxTurns: summary.limits.maxTurns,
+            inputTokens: message.usage?.input ?? 0,
+            outputTokens: message.usage?.output ?? 0,
+            estimatedUsd: summary.estimatedUsd,
+            maxTokens: summary.limits.maxTokens,
+            maxCostUsd: summary.limits.maxCostUsd,
+          });
+          const trip = breaker.check();
+          if (trip.tripped && trip.reason && !haltedReason) {
+            const acceptedNow =
+              options.getAcceptedContract?.() ?? options.contractState?.accepted ?? null;
+            // max_turns 回合上限：若達上限時本回合已成功提交有效契約，不視為失敗，不 abort。
+            if (!(trip.reason === "max_turns" && acceptedNow)) {
+              haltedReason = trip.reason;
+              agent.abort();
+            }
           }
         }
       }
@@ -313,20 +425,30 @@ export async function runIsolatedRole(options: RunIsolatedRoleOptions): Promise<
 
   let caughtError: string | undefined;
   try {
-    const images: ImageContent[] | undefined =
-      options.attachments && options.attachments.length > 0
-        ? options.attachments.map((attachment) => ({
-            type: "image" as const,
-            data: attachment.dataBase64,
-            mimeType: attachment.mimeType,
-          }))
-        : undefined;
-    await agent.prompt(options.userPrompt, images);
-    await agent.waitForIdle();
+    if (externalAborted) {
+      caughtError = "執行已中止";
+    } else {
+      const images: ImageContent[] | undefined =
+        options.attachments && options.attachments.length > 0
+          ? options.attachments.map((attachment) => ({
+              type: "image" as const,
+              data: attachment.dataBase64,
+              mimeType: attachment.mimeType,
+            }))
+          : undefined;
+      await agent.prompt(options.userPrompt, images);
+      await agent.waitForIdle();
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (!haltedReason) {
+    if (externalAborted) {
+      caughtError = "執行已中止";
+    } else if (!haltedReason) {
       caughtError = message;
+    }
+  } finally {
+    if (options.abortSignal) {
+      options.abortSignal.removeEventListener("abort", abortHandler);
     }
   }
 

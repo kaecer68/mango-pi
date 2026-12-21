@@ -11,6 +11,11 @@ import {
 } from "../core/tenant/workspace";
 import { CampaignEngine, type CampaignState } from "../core/engine/state-machine";
 import { SandboxFs, SandboxEscapeError } from "../core/runtime/sandbox-fs";
+import { RunManager, type RunEngineFactory } from "../core/runtime/run-manager";
+import { ConflictError, ValidationError } from "../core/runtime/yaml-guard";
+import { registerRegistryRoutes } from "./api/registry-routes";
+import { registerCampaignRoutes } from "./api/campaign-routes";
+import { registerRunRoutes } from "./api/run-routes";
 import {
   runDeterministicGate,
   type Fetcher,
@@ -84,11 +89,14 @@ function htmlPage(title: string, content: string): string {
 </html>`;
 }
 
-interface UiServerOptions {
+export interface UiServerOptions {
   tenantsRoot?: string;
   registryDir?: string;
   fetcher?: Fetcher;
   engine?: CampaignEngine;
+  runManager?: RunManager;
+  engineFactory?: RunEngineFactory;
+  homeSkillsDir?: string;
 }
 
 interface StartUiServerOptions extends UiServerOptions {
@@ -235,6 +243,14 @@ export function createUiApp(options: UiServerOptions = {}): Hono {
   const engine =
     options.engine ??
     new CampaignEngine({ tenantsRoot, registryDir, recordToCatalog: true });
+  const runManager =
+    options.runManager ??
+    new RunManager({
+      tenantsRoot,
+      registryDir,
+      engineFactory: options.engineFactory,
+      homeSkillsDir: options.homeSkillsDir,
+    });
   const app = new Hono();
 
   const campaignDirOf = (tenant: string, brand: string, campId: string): string =>
@@ -261,11 +277,72 @@ export function createUiApp(options: UiServerOptions = {}): Hono {
     if (error instanceof HttpError) {
       return c.json({ ok: false, error: error.message }, error.status);
     }
+    if (error instanceof ConflictError) {
+      return c.json({ ok: false, error: error.message, code: "CONFLICT" }, 409);
+    }
+    if (error instanceof ValidationError) {
+      return c.json(
+        {
+          ok: false,
+          error: error.message,
+          code: "VALIDATION_ERROR",
+          ...(error.detail !== undefined ? { detail: error.detail } : {}),
+        },
+        422,
+      );
+    }
     if (error instanceof SandboxEscapeError) {
-      return c.json({ ok: false, error: "路徑不合法或跨越沙箱邊界" }, 403);
+      return c.json(
+        { ok: false, error: "路徑不合法或跨越沙箱邊界", code: "PATH_TRAVERSAL" },
+        403,
+      );
+    }
+    const maybeHttp = error as Error & {
+      statusCode?: number;
+      code?: string;
+      detail?: unknown;
+    };
+    if (typeof maybeHttp.statusCode === "number") {
+      return c.json(
+        {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+          ...(maybeHttp.code ? { code: maybeHttp.code } : {}),
+          ...(maybeHttp.detail !== undefined ? { detail: maybeHttp.detail } : {}),
+        },
+        maybeHttp.statusCode as any,
+      );
     }
     const message = error instanceof Error ? error.message : String(error);
     return c.json({ ok: false, error: message }, 500);
+  });
+
+  registerRegistryRoutes(app, {
+    tenantsRoot,
+    registryDir,
+    workspace,
+    engine,
+    runManager,
+    fetcher: options.fetcher,
+    homeSkillsDir: options.homeSkillsDir,
+  });
+  registerCampaignRoutes(app, {
+    tenantsRoot,
+    registryDir,
+    workspace,
+    engine,
+    runManager,
+    fetcher: options.fetcher,
+    homeSkillsDir: options.homeSkillsDir,
+  });
+  registerRunRoutes(app, {
+    tenantsRoot,
+    registryDir,
+    workspace,
+    engine,
+    runManager,
+    fetcher: options.fetcher,
+    homeSkillsDir: options.homeSkillsDir,
   });
 
   app.get("/", (c) => {

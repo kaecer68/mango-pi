@@ -10,7 +10,7 @@ import {
   defaultTenantsRoot,
 } from "../tenant/workspace";
 import type { BrandConfig, GateRules, TenantConfig } from "../tenant/workspace";
-import { SandboxFs } from "../runtime/sandbox-fs";
+import { SandboxFs, SandboxEscapeError } from "../runtime/sandbox-fs";
 import {
   createContractState,
   createContractTools,
@@ -21,7 +21,10 @@ import {
   resolveModelAlias,
   resolveAliasThinking,
   defaultMarketingOsDir,
+  DEFAULT_MAKER_MAX_TURNS,
+  DEFAULT_CHECKER_MAX_TURNS,
   type MktConfig,
+  type RoleExecutionEvent,
 } from "../runtime/agent-factory";
 import { composeSkills } from "../runtime/skill-composer";
 import { loadPricingTable, type PricingTable } from "../runtime/circuit-breaker";
@@ -33,6 +36,12 @@ import {
 } from "../gates/deterministic-gate";
 import { runCheckerGate, type CheckerDraft } from "../gates/checker-gate";
 import { TraceLogger } from "./trace-logger";
+import {
+  ConflictError,
+  ValidationError,
+  assertExpectedSha256,
+  sha256Text,
+} from "../runtime/yaml-guard";
 import { CatalogDb } from "../db/catalog-db";
 import { indexAsset } from "../db/asset-indexer";
 import { runVisualProduction } from "./visual-production";
@@ -58,6 +67,7 @@ export type StageStatus =
   | "revised"
   | "stale"
   | "halted"
+  | "interrupted"
   | "skipped";
 
 export interface GateHistoryEntry {
@@ -147,6 +157,20 @@ export interface CampaignEngineOptions {
   recordToCatalog?: boolean;
   imageAdapter?: RenderAdapter;
   layoutRenderer?: LayoutRenderer;
+  onEvent?: (ev: RoleExecutionEvent & { stageId: string }) => void;
+  abortSignal?: AbortSignal;
+  overrideResolver?: CampaignOverrideResolver;
+}
+
+export interface CampaignOverrideResolver {
+  loadRoleProfile?: typeof loadRoleProfile;
+  loadRoleOverlay?: typeof loadRoleOverlay;
+  loadPipeline?: typeof loadPipeline;
+}
+
+export interface EngineRunControl {
+  onEvent?: (ev: RoleExecutionEvent & { stageId: string }) => void;
+  abortSignal?: AbortSignal;
 }
 
 export interface CreateCampaignOptions {
@@ -181,8 +205,31 @@ function validateJsonSchema(schema: Record<string, unknown>, data: unknown, labe
     const errors = (validate.errors ?? [])
       .map((e) => `${e.instancePath || "/"} ${e.message ?? "invalid"}`)
       .join("; ");
-    throw new Error(`${label} Schema 驗證失敗：${errors}`);
+    throw new ValidationError(`${label} Schema 驗證失敗：${errors}`, {
+      errors: validate.errors ?? [],
+    });
   }
+}
+
+function notFoundError(message: string): Error & { statusCode: number } {
+  const error = new Error(message) as Error & { statusCode: number };
+  error.statusCode = 404;
+  return error;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function deepMergeValue(current: unknown, patch: unknown): unknown {
+  if (isPlainObject(current) && isPlainObject(patch)) {
+    const out: Record<string, unknown> = { ...current };
+    for (const [key, value] of Object.entries(patch)) {
+      out[key] = deepMergeValue(current[key], value);
+    }
+    return out;
+  }
+  return patch;
 }
 
 function collectFilesFromPointers(data: unknown, pointerFields: string[] | undefined): string[] {
@@ -239,6 +286,9 @@ export class CampaignEngine {
   readonly recordToCatalog: boolean;
   readonly imageAdapter?: RenderAdapter;
   readonly layoutRenderer?: LayoutRenderer;
+  readonly onEvent?: (ev: RoleExecutionEvent & { stageId: string }) => void;
+  readonly abortSignal?: AbortSignal;
+  readonly overrideResolver?: CampaignOverrideResolver;
 
   constructor(options: CampaignEngineOptions = {}) {
     this.workspace =
@@ -260,6 +310,56 @@ export class CampaignEngine {
     this.recordToCatalog = options.recordToCatalog !== false;
     this.imageAdapter = options.imageAdapter;
     this.layoutRenderer = options.layoutRenderer;
+    this.onEvent = options.onEvent;
+    this.abortSignal = options.abortSignal;
+    this.overrideResolver = options.overrideResolver;
+  }
+
+  private resolveRoleProfile(roleRef: string, tenantDir?: string) {
+    const fn = this.overrideResolver?.loadRoleProfile ?? loadRoleProfile;
+    return fn(this.registryDir, roleRef, tenantDir);
+  }
+
+  private resolveRoleOverlay(roleRef: string, tenantDir?: string): string {
+    const fn = this.overrideResolver?.loadRoleOverlay ?? loadRoleOverlay;
+    return fn(this.registryDir, roleRef, tenantDir);
+  }
+
+  private resolvePipeline(pipelineId: string, tenantDir?: string): PipelineDefinition {
+    const fn = this.overrideResolver?.loadPipeline ?? loadPipeline;
+    return fn(this.registryDir, pipelineId, tenantDir);
+  }
+
+  private makeStageEventSink(
+    stageId: string,
+    onEvent?: (ev: RoleExecutionEvent & { stageId: string }) => void,
+  ): ((ev: RoleExecutionEvent) => void) | undefined {
+    const callback = onEvent ?? this.onEvent;
+    if (!callback) return undefined;
+    return (ev: RoleExecutionEvent) => {
+      try {
+        callback({ ...ev, stageId });
+      } catch {
+        // 遥測回呼不可影響引擎
+      }
+    };
+  }
+
+  private markStageInterrupted(
+    stageState: StageState,
+    sandbox: SandboxFs,
+    state: CampaignState,
+    note = "執行已中止",
+  ): void {
+    stageState.status = "interrupted";
+    stageState.last_error = note;
+    stageState.gate_history.push({
+      at: nowIso(),
+      action: "interrupted",
+      source: "engine",
+      note,
+    });
+    this.saveCampaignState(sandbox, state);
   }
 
   private openCatalog(tenantId: string): { db: CatalogDb | null; close: () => void } {
@@ -313,8 +413,12 @@ export class CampaignEngine {
     });
   }
 
-  private pipelineForMode(mode: "pro" | "lite"): PipelineDefinition {
-    return loadPipeline(this.registryDir, mode === "pro" ? "full-launch" : "quick-campaign");
+  private pipelineForMode(mode: "pro" | "lite", tenantId?: string): PipelineDefinition {
+    const tenantDir = tenantId ? this.workspace.tenantDir(tenantId) : undefined;
+    return this.resolvePipeline(
+      mode === "pro" ? "full-launch" : "quick-campaign",
+      tenantDir,
+    );
   }
 
   private initialStageState(stage: StageDefinition): StageState {
@@ -338,7 +442,7 @@ export class CampaignEngine {
   async createCampaign(opts: CreateCampaignOptions): Promise<{ state: CampaignState; campaignDir: string }> {
     const tenant = this.workspace.loadTenant(opts.tenantId);
     const brand = this.workspace.loadBrand(opts.tenantId, opts.brandId);
-    const pipeline = this.pipelineForMode(opts.mode);
+    const pipeline = this.pipelineForMode(opts.mode, opts.tenantId);
     const campaignId =
       opts.campaignId ?? `camp-${safeTimestamp()}-${Math.random().toString(36).slice(2, 6)}`;
     if (!/^[a-zA-Z0-9._-]+$/.test(campaignId)) {
@@ -718,12 +822,16 @@ export class CampaignEngine {
     state: CampaignState,
     campaignDir: string,
     db: CatalogDb | null = null,
+    control?: EngineRunControl,
   ): Promise<void> {
     const stageState = state.stages[stageDef.id]!;
     const sandbox = this.campaignSandbox(state.tenant_id, state.brand_id, state.campaign_id);
     const sources = this.resolveContractSources(state, pipeline, sandbox, stageDef);
     const inputHashes = this.collectStageInputHashes(state, sandbox, sources);
     const trace = new TraceLogger(path.join(campaignDir, "trace.jsonl"));
+    const tenantDir = this.workspace.tenantDir(state.tenant_id);
+    const abortSignal = control?.abortSignal ?? this.abortSignal;
+    const onEvent = this.makeStageEventSink(stageDef.id, control?.onEvent);
 
     stageState.status = "running";
     stageState.started_at = nowIso();
@@ -736,6 +844,11 @@ export class CampaignEngine {
     delete stageState.last_review;
     delete stageState.last_gate1a;
     this.saveCampaignState(sandbox, state);
+
+    if (abortSignal?.aborted) {
+      this.markStageInterrupted(stageState, sandbox, state);
+      return;
+    }
 
     if (stageDef.executor) {
       await this.executeExecutorStage(
@@ -752,16 +865,19 @@ export class CampaignEngine {
         trace,
         db,
       );
+      if (abortSignal?.aborted && (stageState.status as StageStatus) !== "interrupted") {
+        this.markStageInterrupted(stageState, sandbox, state);
+      }
       return;
     }
 
     const schema = loadSchemaFile(this.registryDir, stageDef.schema);
-    const roleOverlay = loadRoleOverlay(this.registryDir, stageDef.role);
-    const roleProfile = loadRoleProfile(this.registryDir, stageDef.role);
+    const roleOverlay = this.resolveRoleOverlay(stageDef.role, tenantDir);
+    const roleProfile = this.resolveRoleProfile(stageDef.role, tenantDir);
     const brandNonNegotiables = buildBrandNonNegotiables(brand, rules);
     const skillsToLoad = stageDef.skills?.length ? stageDef.skills : roleProfile.skills ?? [];
     const composed = composeSkills({
-      tenantDir: this.workspace.tenantDir(state.tenant_id),
+      tenantDir,
       registryDir: this.registryDir,
       homeSkillsDir: this.homeSkillsDir,
       names: skillsToLoad,
@@ -773,13 +889,23 @@ export class CampaignEngine {
       2;
     const totalAttempts = maxRevisions + 1;
     const breakerConfig = {
-      maxTurns: tenant.default_budget?.max_turns,
+      maxTurns:
+        stageDef.max_turns ?? tenant.default_budget?.max_turns ?? DEFAULT_MAKER_MAX_TURNS,
+      maxTokens: tenant.default_budget?.max_tokens,
+      maxCostUsd: tenant.default_budget?.max_cost_usd,
+    };
+    const checkerBreakerConfig = {
+      maxTurns: stageDef.checker_max_turns ?? DEFAULT_CHECKER_MAX_TURNS,
       maxTokens: tenant.default_budget?.max_tokens,
       maxCostUsd: tenant.default_budget?.max_cost_usd,
     };
 
     const localFeedback: RevisionNote[] = [...stageState.revision_notes];
     for (let attempt = 1; attempt <= totalAttempts; attempt += 1) {
+      if (abortSignal?.aborted) {
+        this.markStageInterrupted(stageState, sandbox, state);
+        return;
+      }
       stageState.attempts += 1;
       const contractState = createContractState();
       const contractBundle = createContractTools({
@@ -806,6 +932,8 @@ export class CampaignEngine {
         breakerConfig,
         contractState,
         thinkingLevel: makerSpecial.thinking,
+        onEvent,
+        abortSignal,
         sessionId: `maker-${stageDef.id}-${state.campaign_id}-${attempt}`,
       });
       db?.recordUsage({
@@ -819,6 +947,24 @@ export class CampaignEngine {
         media_units: 0,
         estimated_usd: run.circuit.estimatedUsd,
       });
+      if (abortSignal?.aborted) {
+        trace.log({
+          run_id: `${state.campaign_id}:${stageDef.id}:maker:${attempt}:${Date.now()}`,
+          role_id: stageDef.role,
+          model: makerSpecial.label,
+          skill_hashes: composed.hashes,
+          input_hashes: inputHashes,
+          turns: run.turns,
+          input_tokens: run.circuit.inputTokens,
+          output_tokens: run.circuit.outputTokens,
+          estimated_usd: run.circuit.estimatedUsd,
+          status: "interrupted",
+          output_hashes: {},
+          warnings: sandbox.warnings.slice(warnStart),
+        });
+        this.markStageInterrupted(stageState, sandbox, state);
+        return;
+      }
       if (run.status !== "completed" || !run.contract) {
         trace.log({
           run_id: `${state.campaign_id}:${stageDef.id}:maker:${attempt}:${Date.now()}`,
@@ -942,17 +1088,17 @@ export class CampaignEngine {
 
       // Gate 1B（獨立 Checker 子會話）
       if (stageDef.checker_role) {
-        const checkerProfile = loadRoleProfile(this.registryDir, stageDef.checker_role);
+        const checkerProfile = this.resolveRoleProfile(stageDef.checker_role, tenantDir);
         const checkerSkills = stageDef.checker_skills?.length
           ? stageDef.checker_skills
           : checkerProfile.skills ?? [];
         const checkerComposed = composeSkills({
-          tenantDir: this.workspace.tenantDir(state.tenant_id),
+          tenantDir,
           registryDir: this.registryDir,
           homeSkillsDir: this.homeSkillsDir,
           names: checkerSkills,
         });
-        const checkerOverlay = loadRoleOverlay(this.registryDir, stageDef.checker_role);
+        const checkerOverlay = this.resolveRoleOverlay(stageDef.checker_role, tenantDir);
         const reviewSchema = loadSchemaFile(this.registryDir, "review_verdict.schema.json");
         const drafts: CheckerDraft[] = collectFilesFromPointers(contract, stageDef.pointer_fields).map(
           (p) => ({ path: p, content: sandbox.readText(p) }),
@@ -975,7 +1121,9 @@ export class CampaignEngine {
           gate1aSummary: gate1a ? summarizeGateResult(gate1a) : undefined,
           streamFn: this.streamFn,
           pricing: this.pricing,
-          breakerConfig,
+          breakerConfig: checkerBreakerConfig,
+          onEvent,
+          abortSignal,
         });
         db?.recordUsage({
           campaign_id: state.campaign_id,
@@ -988,6 +1136,24 @@ export class CampaignEngine {
           media_units: 0,
           estimated_usd: checkerResult.run.circuit.estimatedUsd,
         });
+        if (abortSignal?.aborted) {
+          trace.log({
+            run_id: `${state.campaign_id}:${stageDef.id}:checker:${attempt}:${Date.now()}`,
+            role_id: stageDef.checker_role,
+            model: makerSpecial.label,
+            skill_hashes: checkerComposed.hashes,
+            input_hashes: outputHashes,
+            turns: checkerResult.run.turns,
+            input_tokens: checkerResult.run.circuit.inputTokens,
+            output_tokens: checkerResult.run.circuit.outputTokens,
+            estimated_usd: checkerResult.run.circuit.estimatedUsd,
+            status: "interrupted",
+            output_hashes: {},
+            warnings: sandbox.warnings.slice(checkerWarnStart),
+          });
+          this.markStageInterrupted(stageState, sandbox, state);
+          return;
+        }
         const reviewPath = `artifacts/reviews/${stageDef.id}_attempt${attempt}.json`;
         const reviewArtifact = checkerResult.contract ?? {
           status: checkerResult.status,
@@ -1319,13 +1485,20 @@ export class CampaignEngine {
     throw new Error(`未知的 executor：${String(stageDef.executor)}`);
   }
 
-  async resumeCampaign(tenantId: string, brandId: string, campaignId: string): Promise<CampaignState> {
+  async resumeCampaign(
+    tenantId: string,
+    brandId: string,
+    campaignId: string,
+    control?: EngineRunControl,
+  ): Promise<CampaignState> {
     const tenant = this.workspace.loadTenant(tenantId);
     const brand = this.workspace.loadBrand(tenantId, brandId);
     const rules = this.workspace.loadGateRules(tenantId, brandId);
     const sandbox = this.campaignSandbox(tenantId, brandId, campaignId);
     const state = sandbox.readJson<CampaignState>("campaign_state.json");
-    const pipeline = loadPipeline(this.registryDir, state.pipeline_id);
+    const tenantDir = this.workspace.tenantDir(tenantId);
+    const pipeline = this.resolvePipeline(state.pipeline_id, tenantDir);
+    const abortSignal = control?.abortSignal ?? this.abortSignal;
     if (this.refreshStale(state, pipeline, sandbox)) {
       this.saveCampaignState(sandbox, state);
     }
@@ -1337,9 +1510,21 @@ export class CampaignEngine {
         if (!st) continue;
         if (st.status === "approved" || st.status === "skipped") continue;
         if (st.status === "waiting_gate") break;
-        // pending / revised / stale / halted / running 皆重新執行
-        await this.executeStage(tenant, brand, rules, pipeline, stageDef, state, campaignDir, catalog.db);
+        if (abortSignal?.aborted) break;
+        // pending / revised / stale / halted / interrupted / running 皆重新執行
+        await this.executeStage(
+          tenant,
+          brand,
+          rules,
+          pipeline,
+          stageDef,
+          state,
+          campaignDir,
+          catalog.db,
+          control,
+        );
         this.syncCampaign(catalog.db, state);
+        if (abortSignal?.aborted) break;
         const after = state.stages[stageDef.id];
         if (!after || after.status !== "approved") break;
       }
@@ -1354,7 +1539,8 @@ export class CampaignEngine {
   async getCampaignStatus(tenantId: string, brandId: string, campaignId: string): Promise<CampaignState> {
     const sandbox = this.campaignSandbox(tenantId, brandId, campaignId);
     const state = sandbox.readJson<CampaignState>("campaign_state.json");
-    const pipeline = loadPipeline(this.registryDir, state.pipeline_id);
+    const tenantDir = this.workspace.tenantDir(tenantId);
+    const pipeline = this.resolvePipeline(state.pipeline_id, tenantDir);
     if (this.refreshStale(state, pipeline, sandbox)) {
       this.saveCampaignState(sandbox, state);
     }
@@ -1369,13 +1555,637 @@ export class CampaignEngine {
   ): { sandbox: SandboxFs; state: CampaignState; pipeline: PipelineDefinition; st: StageState } {
     const sandbox = this.campaignSandbox(tenantId, brandId, campaignId);
     const state = sandbox.readJson<CampaignState>("campaign_state.json");
-    const pipeline = loadPipeline(this.registryDir, state.pipeline_id);
+    const tenantDir = this.workspace.tenantDir(tenantId);
+    const pipeline = this.resolvePipeline(state.pipeline_id, tenantDir);
     if (this.refreshStale(state, pipeline, sandbox)) {
       this.saveCampaignState(sandbox, state);
     }
     const st = state.stages[stageId];
     if (!st) throw new Error(`campaign ${campaignId} 沒有階段 ${stageId}`);
     return { sandbox, state, pipeline, st };
+  }
+
+
+  async previewStaleImpact(
+    tenantId: string,
+    brandId: string,
+    campaignId: string,
+    targetStageId: string,
+  ): Promise<{ target: string; affected: string[] }> {
+    const sandbox = this.campaignSandbox(tenantId, brandId, campaignId);
+    const state = sandbox.readJson<CampaignState>("campaign_state.json");
+    const tenantDir = this.workspace.tenantDir(tenantId);
+    const pipeline = this.resolvePipeline(state.pipeline_id, tenantDir);
+    if (!pipeline.stages.some((stage) => stage.id === targetStageId)) {
+      throw Object.assign(new Error(`campaign ${campaignId} 沒有階段 ${targetStageId}`), {
+        statusCode: 404,
+      });
+    }
+    const affected: string[] = [];
+    const visited = new Set<string>();
+    const queue = [targetStageId];
+    while (queue.length > 0) {
+      const current = queue.shift()!;
+      const currentContract = normalizeContractName(
+        pipeline.stages.find((stage) => stage.id === current)?.provides ?? "",
+      );
+      for (const stage of pipeline.stages) {
+        if (visited.has(stage.id)) continue;
+        const requires = (stage.requires_contracts ?? []).map(normalizeContractName);
+        if (!requires.includes(currentContract)) continue;
+        visited.add(stage.id);
+        const st = state.stages[stage.id];
+        if (st && st.status !== "pending" && st.status !== "skipped") {
+          affected.push(stage.id);
+        }
+        queue.push(stage.id);
+      }
+    }
+    return { target: targetStageId, affected };
+  }
+
+  private validateDraftRelPath(draftRelPath: string): string {
+    if (typeof draftRelPath !== "string" || draftRelPath.trim().length === 0) {
+      throw new SandboxEscapeError("草稿路徑不可為空");
+    }
+    const normalized = draftRelPath.replace(/\\/g, "/");
+    if (
+      normalized.startsWith("/") ||
+      normalized.includes("\0") ||
+      normalized.split("/").some((segment) => segment === ".." || segment === ".") ||
+      !normalized.startsWith("drafts/") ||
+      !normalized.endsWith(".md")
+    ) {
+      throw new SandboxEscapeError(`草稿路徑不合法（必須位於 drafts/ 且為 .md）：${draftRelPath}`);
+    }
+    return normalized;
+  }
+
+  private async runTypographyOverlayGate(
+    briefId: string,
+    item: Record<string, unknown>,
+    brand: BrandConfig,
+    rules: GateRules,
+  ): Promise<GateResult | null> {
+    const overlay = item.typography_overlay;
+    if (!isPlainObject(overlay) || overlay.enabled === false) return null;
+    const content = ["headline", "subheadline", "cta_badge"]
+      .map((key) => (typeof overlay[key] === "string" ? (overlay[key] as string) : ""))
+      .filter((value) => value.length > 0)
+      .join("\n");
+    return await runDeterministicGate({
+      rules,
+      brand,
+      documents: [{ path: `art_brief:${briefId}:typography_overlay`, content }],
+      fetcher: this.fetcher,
+    });
+  }
+
+  async updateCopyDraft(
+    tenantId: string,
+    brandId: string,
+    campaignId: string,
+    draftRelPath: string,
+    content: string,
+    expectedSha256?: string,
+  ): Promise<{ path: string; sha256: string; gate1a: GateResult }> {
+    const normalized = this.validateDraftRelPath(draftRelPath);
+    const sandbox = this.campaignSandbox(tenantId, brandId, campaignId);
+    const state = sandbox.readJson<CampaignState>("campaign_state.json");
+    const tenantDir = this.workspace.tenantDir(tenantId);
+    const pipeline = this.resolvePipeline(state.pipeline_id, tenantDir);
+    const st = state.stages["S3_COPY"];
+    if (!st) throw notFoundError(`campaign ${campaignId} 沒有階段 S3_COPY`);
+    sandbox.resolve(normalized);
+    const currentContent = sandbox.exists(normalized) ? sandbox.readText(normalized) : "";
+    assertExpectedSha256(currentContent, expectedSha256, normalized);
+    const written = sandbox.writeText(normalized, content);
+    if (!st.output_paths.includes(normalized)) st.output_paths.push(normalized);
+    st.output_hashes[normalized] = written.sha256;
+
+    let channel: string | undefined;
+    if (sandbox.exists("artifacts/04_copy_bundle.json")) {
+      try {
+        const bundle = sandbox.readJson<Record<string, unknown>>("artifacts/04_copy_bundle.json");
+        const items = Array.isArray(bundle.copy_items)
+          ? (bundle.copy_items as Array<Record<string, unknown>>)
+          : [];
+        const found = items.find((item) => {
+          const contentPath =
+            typeof item.content_path === "string"
+              ? item.content_path.replace(/^\.\//, "")
+              : "";
+          return contentPath === normalized;
+        });
+        if (found && typeof found.channel === "string") channel = found.channel;
+      } catch {
+        // 索引檔無法解析時仍執行無 channel 的 Gate 1A
+      }
+    }
+
+    const brand = this.workspace.loadBrand(tenantId, brandId);
+    const rules = this.workspace.loadGateRules(tenantId, brandId);
+    const gate1a = await runDeterministicGate({
+      rules,
+      brand,
+      documents: [{ path: normalized, content, channel }],
+      fetcher: this.fetcher,
+    });
+    st.last_gate1a = {
+      verdict: gate1a.verdict,
+      blockingCount: gate1a.blockingCount,
+      warnCount: gate1a.warnCount,
+    };
+    st.gate_history.push({
+      at: nowIso(),
+      action: "copy_draft_update",
+      source: "human",
+      actor: "human",
+      verdict: gate1a.verdict,
+      note: gate1a.verdict === "BLOCK" ? summarizeGateResult(gate1a) : undefined,
+      detail: { path: normalized, sha256: written.sha256, channel: channel ?? null },
+    });
+
+    const changed = this.refreshStale(state, pipeline, sandbox);
+    if (!changed) this.markDownstreamStale(state, pipeline, "S3_COPY");
+    this.saveCampaignState(sandbox, state);
+    const catalog = this.openCatalog(tenantId);
+    try {
+      this.syncCampaign(catalog.db, state);
+    } finally {
+      catalog.close();
+    }
+    return { path: normalized, sha256: written.sha256, gate1a };
+  }
+
+  async updateArtBriefItem(
+    tenantId: string,
+    brandId: string,
+    campaignId: string,
+    briefId: string,
+    patch: Record<string, unknown>,
+    expectedSha256?: string,
+  ): Promise<{
+    state: CampaignState;
+    brief_id: string;
+    sha256: string;
+    brief_item: Record<string, unknown>;
+    gate1a: GateResult | null;
+  }> {
+    const artifactRel = "artifacts/05_art_brief.json";
+    const sandbox = this.campaignSandbox(tenantId, brandId, campaignId);
+    const state = sandbox.readJson<CampaignState>("campaign_state.json");
+    const tenantDir = this.workspace.tenantDir(tenantId);
+    const pipeline = this.resolvePipeline(state.pipeline_id, tenantDir);
+    if (!sandbox.exists(artifactRel)) throw notFoundError(`找不到 ${artifactRel}`);
+    const raw = sandbox.readText(artifactRel);
+    assertExpectedSha256(raw, expectedSha256, artifactRel);
+    const brief = JSON.parse(raw) as Record<string, unknown>;
+    const items = Array.isArray(brief.brief_items)
+      ? (brief.brief_items as Array<Record<string, unknown>>)
+      : [];
+    const targetIndex = items.findIndex((item) => item.brief_id === briefId);
+    if (targetIndex < 0) throw notFoundError(`找不到 brief item：${briefId}`);
+    if (!isPlainObject(patch)) {
+      throw new ValidationError("patch 必須為物件");
+    }
+
+    const editableFields = [
+      "asset_type",
+      "render_strategy",
+      "aspect_ratio",
+      "dimensions",
+      "layout_grammar",
+      "visual_concept",
+      "typography_overlay",
+      "selling_axis",
+    ];
+    const updatedItem: Record<string, unknown> = { ...items[targetIndex]! };
+    for (const field of editableFields) {
+      if (!Object.prototype.hasOwnProperty.call(patch, field)) continue;
+      const value = patch[field];
+      if (value === undefined) continue;
+      updatedItem[field] = deepMergeValue(updatedItem[field], value);
+    }
+    const nextItems = items.map((item, index) => (index === targetIndex ? updatedItem : item));
+    const nextBrief = { ...brief, brief_items: nextItems };
+    const schema = loadSchemaFile(this.registryDir, "art_brief.schema.json");
+    validateJsonSchema(schema, nextBrief, "art_brief");
+
+    const brand = this.workspace.loadBrand(tenantId, brandId);
+    const rules = this.workspace.loadGateRules(tenantId, brandId);
+    const gate1a = await this.runTypographyOverlayGate(briefId, updatedItem, brand, rules);
+    if (gate1a && gate1a.verdict === "BLOCK") {
+      throw new ValidationError(
+        `brief ${briefId} 的 typography_overlay 觸發 Gate 1A 阻擋`,
+        gate1a,
+      );
+    }
+
+    const written = sandbox.writeJson(artifactRel, nextBrief);
+    const st = state.stages["S4_CREATIVE"];
+    if (st) {
+      if (!st.output_paths.includes(artifactRel)) st.output_paths.push(artifactRel);
+      st.output_hashes[artifactRel] = written.sha256;
+      if (gate1a) {
+        st.last_gate1a = {
+          verdict: gate1a.verdict,
+          blockingCount: gate1a.blockingCount,
+          warnCount: gate1a.warnCount,
+        };
+      }
+      st.gate_history.push({
+        at: nowIso(),
+        action: "art_brief_update",
+        source: "human",
+        actor: "human",
+        verdict: gate1a?.verdict ?? "SKIPPED",
+        detail: { brief_id: briefId, sha256: written.sha256 },
+      });
+    }
+    const changed = this.refreshStale(state, pipeline, sandbox);
+    if (!changed) this.markDownstreamStale(state, pipeline, "S4_CREATIVE");
+    this.saveCampaignState(sandbox, state);
+    const catalog = this.openCatalog(tenantId);
+    try {
+      this.syncCampaign(catalog.db, state);
+    } finally {
+      catalog.close();
+    }
+    return {
+      state,
+      brief_id: briefId,
+      sha256: written.sha256,
+      brief_item: updatedItem,
+      gate1a,
+    };
+  }
+
+  async reviseArtBriefItem(
+    tenantId: string,
+    brandId: string,
+    campaignId: string,
+    briefId: string,
+    note: string,
+    opts?: { onEvent?: (ev: RoleExecutionEvent & { stageId: string }) => void; abortSignal?: AbortSignal },
+  ): Promise<CampaignState> {
+    const artifactRel = "artifacts/05_art_brief.json";
+    const tenant = this.workspace.loadTenant(tenantId);
+    const brand = this.workspace.loadBrand(tenantId, brandId);
+    const rules = this.workspace.loadGateRules(tenantId, brandId);
+    const sandbox = this.campaignSandbox(tenantId, brandId, campaignId);
+    const state = sandbox.readJson<CampaignState>("campaign_state.json");
+    const campaignDir = this.campaignDir(tenantId, brandId, campaignId);
+    const tenantDir = this.workspace.tenantDir(tenantId);
+    const pipeline = this.resolvePipeline(state.pipeline_id, tenantDir);
+    const stageDef = pipeline.stages.find((stage) => stage.id === "S4_CREATIVE");
+    const st = state.stages["S4_CREATIVE"];
+    if (!stageDef || !st) throw notFoundError(`campaign ${campaignId} 沒有階段 S4_CREATIVE`);
+    if (!sandbox.exists(artifactRel)) throw notFoundError(`找不到 ${artifactRel}`);
+    const briefRaw = sandbox.readJson<Record<string, unknown>>(artifactRel);
+    const originalItems = Array.isArray(briefRaw.brief_items)
+      ? (briefRaw.brief_items as Array<Record<string, unknown>>)
+      : [];
+    const targetOriginal = originalItems.find((item) => item.brief_id === briefId);
+    if (!targetOriginal) throw notFoundError(`找不到 brief item：${briefId}`);
+    const lockedItems = originalItems
+      .filter((item) => item.brief_id !== briefId)
+      .map((item) => structuredClone(item));
+    const lockedSummary = lockedItems.map((item) => ({
+      brief_id: item.brief_id,
+      asset_type: item.asset_type,
+      selling_axis: item.selling_axis,
+      aspect_ratio: item.aspect_ratio,
+      dimensions: item.dimensions,
+      typography_overlay: item.typography_overlay,
+    }));
+
+    const abortSignal = opts?.abortSignal ?? this.abortSignal;
+    const onEvent = this.makeStageEventSink("S4_CREATIVE", opts?.onEvent ?? this.onEvent);
+    const trace = new TraceLogger(path.join(campaignDir, "trace.jsonl"));
+    const previousStatus = st.status;
+    st.status = "running";
+    st.started_at = nowIso();
+    this.saveCampaignState(sandbox, state);
+    if (abortSignal?.aborted) {
+      this.markStageInterrupted(st, sandbox, state);
+      return state;
+    }
+
+    const schema = loadSchemaFile(this.registryDir, "art_brief.schema.json");
+    const roleOverlay = this.resolveRoleOverlay(stageDef.role, tenantDir);
+    const roleProfile = this.resolveRoleProfile(stageDef.role, tenantDir);
+    const skillsToLoad = stageDef.skills?.length ? stageDef.skills : roleProfile.skills ?? [];
+    const composed = composeSkills({
+      tenantDir,
+      registryDir: this.registryDir,
+      homeSkillsDir: this.homeSkillsDir,
+      names: skillsToLoad,
+    });
+    const brandNonNegotiables = buildBrandNonNegotiables(brand, rules);
+    const makerBreakerConfig = {
+      maxTurns: stageDef.max_turns ?? tenant.default_budget?.max_turns ?? DEFAULT_MAKER_MAX_TURNS,
+      maxTokens: tenant.default_budget?.max_tokens,
+      maxCostUsd: tenant.default_budget?.max_cost_usd,
+    };
+    const checkerBreakerConfig = {
+      maxTurns: stageDef.checker_max_turns ?? DEFAULT_CHECKER_MAX_TURNS,
+      maxTokens: tenant.default_budget?.max_tokens,
+      maxCostUsd: tenant.default_budget?.max_cost_usd,
+    };
+    const makerSpecial = this.resolveStageModel(stageDef, pipeline);
+    const contractState = createContractState();
+    const contractBundle = createContractTools({
+      sandbox,
+      schema,
+      schemaName: "art_brief.schema.json",
+      pointerFields: stageDef.pointer_fields,
+      allowedDirs: ["drafts"],
+      state: contractState,
+    });
+    const prompt = [
+      `[STAGE] S4_CREATIVE`,
+      `[ROLE_ID] ${stageDef.role}`,
+      `執行角色：${stageDef.role}`,
+      `品牌：${brand.display_name ?? brand.name}（${brand.brand_id}）`,
+      `產品：${state.product_id ?? "未指定"}`,
+      "",
+      "## 本次任務（局部修訂單張 Art Brief 卡片）",
+      `僅重寫目標卡片 brief_id=${briefId}。`,
+      `人類批註：${note}`,
+      "其他卡片已鎖定，禁止修改、刪除或重排；請勿更動其內容。",
+      "",
+      "## 目標卡片（可重寫）",
+      JSON.stringify(targetOriginal, null, 2),
+      "",
+      "## 唯讀鎖定卡片摘要（禁止修改）",
+      JSON.stringify(lockedSummary, null, 2),
+      "",
+      "## 輸出方式",
+      "1. 長文或更新後的簡報請用 write_draft 寫入 drafts/ 內的相對路徑。",
+      "2. 再以 submit_contract 提交完整 art_brief Manifest（符合 art_brief.schema.json）。",
+      "3. 程式層會將其他鎖定卡片原封不動合併回 brief_items[]。",
+      `4. 本階段指標欄位：${(stageDef.pointer_fields ?? []).join(", ") || "（無）"}`,
+    ].join("\n");
+
+    const makerRun = await runIsolatedRole({
+      roleId: stageDef.role,
+      model: makerSpecial.model,
+      tools: contractBundle.tools,
+      userPrompt: prompt,
+      brandNonNegotiables,
+      roleOverlay,
+      externalSkillMethodology: composed.combinedContent,
+      streamFn: this.streamFn,
+      pricing: this.pricing,
+      breakerConfig: makerBreakerConfig,
+      contractState,
+      thinkingLevel: makerSpecial.thinking,
+      onEvent,
+      abortSignal,
+      sessionId: `revise-brief-${state.campaign_id}-${briefId}-${Date.now()}`,
+    });
+    if (abortSignal?.aborted) {
+      this.markStageInterrupted(st, sandbox, state);
+      return state;
+    }
+    if (makerRun.status !== "completed" || !makerRun.contract) {
+      st.status = "halted";
+      st.last_error = `Art Brief 修訂 Maker 未完成：${makerRun.status}${
+        makerRun.error ? `（${makerRun.error}）` : ""
+      }`;
+      st.gate_history.push({
+        at: nowIso(),
+        action: "art_brief_revise_failed",
+        source: "engine",
+        verdict: makerRun.status,
+        note: st.last_error,
+      });
+      this.saveCampaignState(sandbox, state);
+      return state;
+    }
+
+    const submitted = makerRun.contract.data as Record<string, unknown>;
+    const submittedItems = Array.isArray(submitted.brief_items)
+      ? (submitted.brief_items as Array<Record<string, unknown>>)
+      : [];
+    const submittedTarget = submittedItems.find((item) => item.brief_id === briefId);
+    if (!submittedTarget) {
+      st.status = previousStatus;
+      st.last_error = `Maker 未提交目標卡片 ${briefId}`;
+      st.gate_history.push({
+        at: nowIso(),
+        action: "art_brief_revise_invalid",
+        source: "engine",
+        note: st.last_error,
+      });
+      this.saveCampaignState(sandbox, state);
+      throw new ValidationError(st.last_error);
+    }
+    // 程式層強制保留所有非目標卡片（不受 Maker 篡改或刪除影響）。
+    const mergedItems = originalItems.map((item) =>
+      item.brief_id === briefId ? structuredClone(submittedTarget) : structuredClone(item),
+    );
+    const mergedBrief = { ...submitted, brief_items: mergedItems };
+    try {
+      validateJsonSchema(schema, mergedBrief, "art_brief");
+    } catch (error) {
+      st.status = previousStatus;
+      st.last_error = error instanceof Error ? error.message : String(error);
+      st.gate_history.push({
+        at: nowIso(),
+        action: "art_brief_revise_invalid",
+        source: "engine",
+        note: st.last_error,
+      });
+      this.saveCampaignState(sandbox, state);
+      throw error;
+    }
+    const updatedTarget = mergedItems.find((item) => item.brief_id === briefId)!;
+    const gate1a = await this.runTypographyOverlayGate(briefId, updatedTarget, brand, rules);
+    st.gate_history.push({
+      at: nowIso(),
+      action: "art_brief_revise_gate1a",
+      source: "engine",
+      verdict: gate1a?.verdict ?? "SKIPPED",
+      note: gate1a ? summarizeGateResult(gate1a) : "目標卡片無 typography_overlay，無須 Gate 1A",
+      detail: {
+        brief_id: briefId,
+        gate1a: gate1a
+          ? {
+              verdict: gate1a.verdict,
+              blockingCount: gate1a.blockingCount,
+              warnCount: gate1a.warnCount,
+            }
+          : null,
+      },
+    });
+    if (gate1a) {
+      st.last_gate1a = {
+        verdict: gate1a.verdict,
+        blockingCount: gate1a.blockingCount,
+        warnCount: gate1a.warnCount,
+      };
+    }
+    if (gate1a && gate1a.verdict === "BLOCK") {
+      st.status = previousStatus;
+      st.last_error = `brief ${briefId} 的 typography_overlay 觸發 Gate 1A 阻擋`;
+      this.saveCampaignState(sandbox, state);
+      throw new ValidationError(st.last_error, gate1a);
+    }
+
+    const writtenBrief = sandbox.writeJson(artifactRel, mergedBrief);
+    const outputPaths = this.stageOutputPaths(mergedBrief, stageDef);
+    const outputHashes = hashPaths(sandbox, outputPaths);
+    st.output_paths = outputPaths;
+    st.output_hashes = outputHashes;
+    if (st.output_hashes[artifactRel] !== writtenBrief.sha256) {
+      st.output_hashes[artifactRel] = writtenBrief.sha256;
+    }
+    trace.log({
+      run_id: `${state.campaign_id}:S4_CREATIVE:revise-maker:${Date.now()}`,
+      role_id: stageDef.role,
+      model: makerSpecial.label,
+      skill_hashes: composed.hashes,
+      input_hashes: st.input_hashes,
+      turns: makerRun.turns,
+      input_tokens: makerRun.circuit.inputTokens,
+      output_tokens: makerRun.circuit.outputTokens,
+      estimated_usd: makerRun.circuit.estimatedUsd,
+      status: makerRun.status,
+      output_hashes: outputHashes,
+      warnings: [],
+    });
+
+    const checkerRole = stageDef.checker_role ?? "reviewers/brief-auditor";
+    const checkerProfile = this.resolveRoleProfile(checkerRole, tenantDir);
+    const checkerSkills = stageDef.checker_skills?.length
+      ? stageDef.checker_skills
+      : checkerProfile.skills ?? [];
+    const checkerComposed = composeSkills({
+      tenantDir,
+      registryDir: this.registryDir,
+      homeSkillsDir: this.homeSkillsDir,
+      names: checkerSkills,
+    });
+    const checkerOverlay = this.resolveRoleOverlay(checkerRole, tenantDir);
+    const reviewSchema = loadSchemaFile(this.registryDir, "review_verdict.schema.json");
+    const drafts_ = collectFilesFromPointers(mergedBrief, stageDef.pointer_fields)
+      .filter((rel) => sandbox.exists(rel))
+      .map((rel) => ({ path: rel, content: sandbox.readText(rel) }));
+    const upstreamContracts: Record<string, unknown> = {};
+    for (const [rel, key] of [
+      ["artifacts/02b_positioning.json", "positioning"],
+      ["artifacts/04_copy_bundle.json", "copy_bundle"],
+    ] as const) {
+      if (!sandbox.exists(rel)) continue;
+      try {
+        upstreamContracts[key] = sandbox.readJson<unknown>(rel);
+      } catch {
+        // ignore unreadable upstream
+      }
+    }
+    const checkerResult = await runCheckerGate({
+      sandbox,
+      roleId: checkerRole,
+      stageId: "S4_CREATIVE",
+      roleOverlay: checkerOverlay,
+      skillMethodology: checkerComposed.combinedContent,
+      brandNonNegotiables,
+      model: makerSpecial.model,
+      schema: reviewSchema,
+      upstreamContracts,
+      currentContract: mergedBrief,
+      drafts: drafts_,
+      gate1aSummary: gate1a ? summarizeGateResult(gate1a) : undefined,
+      streamFn: this.streamFn,
+      pricing: this.pricing,
+      breakerConfig: checkerBreakerConfig,
+      onEvent,
+      abortSignal,
+    });
+    if (abortSignal?.aborted) {
+      this.markStageInterrupted(st, sandbox, state);
+      return state;
+    }
+    const reviewPath = `artifacts/reviews/S4_CREATIVE_revise_${Date.now()}.json`;
+    const reviewArtifact = checkerResult.contract ?? {
+      status: checkerResult.status,
+      verdict: checkerResult.verdict ?? null,
+      summary: checkerResult.summary ?? checkerResult.run.error ?? "",
+      issues: checkerResult.issues ?? [],
+    };
+    sandbox.writeJson(reviewPath, reviewArtifact);
+    const reviewHash = hashPaths(sandbox, [reviewPath]);
+    trace.log({
+      run_id: `${state.campaign_id}:S4_CREATIVE:revise-checker:${Date.now()}`,
+      role_id: checkerRole,
+      model: makerSpecial.label,
+      skill_hashes: checkerComposed.hashes,
+      input_hashes: outputHashes,
+      turns: checkerResult.run.turns,
+      input_tokens: checkerResult.run.circuit.inputTokens,
+      output_tokens: checkerResult.run.circuit.outputTokens,
+      estimated_usd: checkerResult.run.circuit.estimatedUsd,
+      status:
+        checkerResult.status === "completed"
+          ? `checker_${checkerResult.verdict}`
+          : checkerResult.status,
+      output_hashes: reviewHash,
+      warnings: [],
+    });
+    if (checkerResult.status !== "completed" || !checkerResult.verdict) {
+      st.status = "halted";
+      st.last_error = `Art Brief 修訂 Checker 未完成：${checkerResult.status}${
+        checkerResult.run.error ? `（${checkerResult.run.error}）` : ""
+      }`;
+      st.gate_history.push({
+        at: nowIso(),
+        action: "checker_failed",
+        source: "engine",
+        verdict: checkerResult.status,
+        note: st.last_error,
+      });
+      this.saveCampaignState(sandbox, state);
+      return state;
+    }
+    st.last_review = {
+      verdict: checkerResult.verdict,
+      summary: checkerResult.summary ?? "",
+      issues: checkerResult.issues,
+      artifact_path: reviewPath,
+    };
+    st.gate_history.push({
+      at: nowIso(),
+      action: "checker_review",
+      source: "engine",
+      verdict: checkerResult.verdict,
+      note: checkerResult.summary ?? "",
+      detail: { revise: true, brief_id: briefId, review_path: reviewPath },
+    });
+    st.revision_notes.push({ at: nowIso(), source: "human", note });
+    st.revision_count = (st.revision_count ?? 0) + 1;
+    st.completed_at = nowIso();
+    st.status = "waiting_gate";
+    delete st.last_error;
+    st.gate_history.push({
+      at: nowIso(),
+      action: "art_brief_revise",
+      source: "engine",
+      verdict: checkerResult.verdict,
+      note,
+      detail: { brief_id: briefId, locked_count: lockedItems.length },
+    });
+    this.markDownstreamStale(state, pipeline, "S4_CREATIVE");
+    st.status = "waiting_gate";
+    this.saveCampaignState(sandbox, state);
+    const catalog = this.openCatalog(tenantId);
+    try {
+      this.syncCampaign(catalog.db, state);
+    } finally {
+      catalog.close();
+    }
+    return state;
   }
 
   async approveStage(

@@ -1,6 +1,6 @@
 # Marketing OS（基於 `pi-agent-core` + `pi-ai`）完整開發規格書
 
-**文件版本：** v2.1.0（SSOT 基準版 — 整合 Google Gemini 同儕審查修補與定案決策）
+**文件版本：** v2.2.0（SSOT 基準版 — 整合 Google Gemini 審查與 M4 Control Plane UI 拍板定案）
 **最後更新：** 2026-12-21
 **架構定位：** Local-First、多租戶／多品牌／多產品、契約驅動（Artifact-Driven DAG）、純血行銷專屬 Agent 作業系統
 **核心底座：** `@mariozechner/pi-ai`（v0.73.1+）＋ `@mariozechner/pi-agent-core`（v0.73.1+）
@@ -296,6 +296,15 @@ tenants/
 - `publish-postiz.ts`（嚴格 `credential_namespace`＋僅建 Draft）＋ `publish-export-pack.ts`（單檔離線 HTML 審批包）。
 - `loop-scheduler.ts`（`mkt loops tick`＋`loop_locks`＋Kill Switch）＋ 首發迴圈（`weekly-seo-ai-check`、`campaign-postmortem`）。
 - `learning-promoter.ts`（退回 ≥2 次自動提議規則）＋ `mkt eval` 回歸測試套件。
+
+### Phase 4 — M4（Control Plane UI 可視化控制中心）
+
+> **原則：** 在 `S0 → S4` 瀏覽器主幹完全透明跑通前，暫停外部真實生圖 API（Gemini/ComfyUI）與發文憑證對接。
+> **拍板定案（6 題全 A）：** Q1 前端採 React + TS + Vite + Tailwind + Hono 單一進程伺服（禁用 Redux / React Flow / 重型富文本，共用 `shared/types.ts`）；Q2 雙層 Scope（預設租戶覆寫層 `overrides/` Patch/Append + 公開引擎範本切換橘色警示橫幅）；Q3 結構化階段管線編輯器（非自由畫布）；Q4 新增自訂角色放 M4B 且強制繼承既有 Schema（優先支援自訂 Reviewer）；Q5 `max_turns` 預設 Maker 14 / Checker 10 + 即時進度條與工具燈號 + Abort；Q6 專注 CLI + 瀏覽器 UI，不做 TUI。
+
+- **M4A（先跑通主幹與透明）：** `RunManager`（`run_lock.json` 防併發 `409`、啟動巡檢死進程修復 `interrupted`、`events.jsonl` 歷史重播 SSE、每步工具名稱與成敗燈號、Abort）＋ `override-resolver.ts`（Patch/Append 合併與 `forbidden_tools` 不可覆寫聯集）＋ `/launch` 啟動精靈（Dry-Run 路由預覽）＋ `S0 → S4` 全關卡統一審批工作台（含 S4 Art Brief 卡片編輯強制重跑 Gate 1A＋樂觀鎖 `409`＋單張 `brief_id` 局部退回不洗掉他卡）＋ `/roles`、`/skills`、`/workflows` 唯讀透明檢視頁。
+- **M4B（線上寫回編輯）：** 角色 Profile/Overlay 線上編輯、工作流覆寫與複製另存、品牌 `brand.yaml` / `gate-rules.yaml` 表單（強制使用 `yaml` `parseDocument()` 保留原檔 `# 註解`＋SHA-256 樂觀鎖）、新增自訂角色（強制綁定既有 Schema）。
+- **M4C（整合收尾）：** 將 S5 視覺畫廊、S6 血緣視圖、`/assets/:tenant` 納入新版 UI 殼層；補齊單點任務頁、Loops 狀態與開關頁、`/ledger` 帳本與 `trace.jsonl` 時間軸、E2E 自動化測試。
 
 ---
 

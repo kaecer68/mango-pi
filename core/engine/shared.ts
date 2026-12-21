@@ -2,6 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { parse as parseYaml } from "yaml";
 import type { BrandConfig, GateRules } from "../tenant/workspace";
+import {
+  loadEffectivePipeline,
+  loadEffectiveRoleOverlay,
+  loadEffectiveRoleProfile,
+} from "./override-resolver";
 
 export interface StageDefinition {
   id: string;
@@ -23,6 +28,8 @@ export interface StageDefinition {
   model_alias?: string;
   instructions?: string;
   max_auto_revisions?: number;
+  max_turns?: number;
+  checker_max_turns?: number;
 }
 
 export interface PipelineDefinition {
@@ -62,20 +69,20 @@ export interface RoleProfile {
   [key: string]: unknown;
 }
 
-export function loadRoleOverlay(registryDir: string, roleRef: string): string {
-  const file = path.join(registryDir, "roles", roleRef, "overlay.md");
-  if (!fs.existsSync(file)) {
-    throw new Error(`找不到角色 overlay（${roleRef}）：${file}`);
-  }
-  return fs.readFileSync(file, "utf8");
+export function loadRoleOverlay(
+  registryDir: string,
+  roleRef: string,
+  tenantDir?: string,
+): string {
+  return loadEffectiveRoleOverlay(registryDir, roleRef, tenantDir).overlay;
 }
 
-export function loadRoleProfile(registryDir: string, roleRef: string): RoleProfile {
-  const file = path.join(registryDir, "roles", roleRef, "profile.yaml");
-  if (!fs.existsSync(file)) {
-    throw new Error(`找不到角色 profile（${roleRef}）：${file}`);
-  }
-  return (parseYaml(fs.readFileSync(file, "utf8")) ?? {}) as RoleProfile;
+export function loadRoleProfile(
+  registryDir: string,
+  roleRef: string,
+  tenantDir?: string,
+): RoleProfile {
+  return loadEffectiveRoleProfile(registryDir, roleRef, tenantDir).profile;
 }
 
 export function loadSchemaFile(registryDir: string, schemaName: string): Record<string, unknown> {
@@ -86,16 +93,12 @@ export function loadSchemaFile(registryDir: string, schemaName: string): Record<
   return JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
 }
 
-export function loadPipeline(registryDir: string, pipelineId: string): PipelineDefinition {
-  const file = path.join(registryDir, "pipelines", `${pipelineId}.yaml`);
-  if (!fs.existsSync(file)) {
-    throw new Error(`找不到 pipeline 定義：${file}`);
-  }
-  const parsed = parseYaml(fs.readFileSync(file, "utf8")) as PipelineDefinition | null;
-  if (!parsed || !Array.isArray(parsed.stages) || parsed.stages.length === 0) {
-    throw new Error(`pipeline 定義缺少 stages：${file}`);
-  }
-  return parsed;
+export function loadPipeline(
+  registryDir: string,
+  pipelineId: string,
+  tenantDir?: string,
+): PipelineDefinition {
+  return loadEffectivePipeline(registryDir, pipelineId, tenantDir);
 }
 
 export function loadTaskDefinition(registryDir: string, taskName: string): TaskDefinition {

@@ -7,6 +7,7 @@ import {
 import {
   runIsolatedRole,
   type ImageAttachment,
+  type RoleExecutionEvent,
   type RoleRunResult,
   type RoleRunStatus,
 } from "../runtime/agent-factory";
@@ -37,6 +38,8 @@ export interface CheckerGateOptions {
   modelLabel?: string;
   attachments?: ImageAttachment[];
   schemaName?: string;
+  onEvent?: (ev: RoleExecutionEvent) => void;
+  abortSignal?: AbortSignal;
 }
 
 export interface CheckerIssue {
@@ -110,6 +113,8 @@ export async function runCheckerGate(options: CheckerGateOptions): Promise<Check
     breakerConfig: options.breakerConfig,
     contractState,
     attachments: options.attachments,
+    onEvent: options.onEvent,
+    abortSignal: options.abortSignal,
     sessionId: `checker-${options.stageId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
   });
 
