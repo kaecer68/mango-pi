@@ -42,6 +42,8 @@ MKT_TENANTS_ROOT=/path/to/your-private-tenants
 ```
 
 > 預設模型別名定義於 [mkt.config.yaml](./mkt.config.yaml)（`reasoning-high` / `general-balanced` / `creative-copy` / `fast-json` / `vlm-qa`），本地單價表位於 [pricing.yaml](./pricing.yaml)。
+>
+> 本地可建立 gitignored 的 `mkt.config.local.yaml` 或設定 `MKT_CONFIG_PATH` 覆寫模型路由（不會改動公開 repo 的 `mkt.config.yaml`）。
 
 ---
 

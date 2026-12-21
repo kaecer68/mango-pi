@@ -8,6 +8,7 @@ dist/
 .env
 .env.*
 !.env.example
+mkt.config.local.yaml
 
 # OS / Editor / Logs
 .DS_Store

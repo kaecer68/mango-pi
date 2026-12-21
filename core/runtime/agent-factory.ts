@@ -60,6 +60,8 @@ export interface ModelAliasConfig {
   provider: string;
   model: string;
   thinking?: string;
+  baseUrl?: string;
+  api?: Api;
 }
 
 export interface MktConfig {
@@ -76,28 +78,78 @@ export function defaultMarketingOsDir(): string {
   return path.resolve(here, "..", "..");
 }
 
-export function loadMktConfig(configPath?: string): MktConfig {
-  const file = configPath ?? path.join(defaultMarketingOsDir(), "mkt.config.yaml");
-  if (!fs.existsSync(file)) return {};
-  const parsed = parseYaml(fs.readFileSync(file, "utf8"));
-  return (parsed && typeof parsed === "object" ? parsed : {}) as MktConfig;
+function parseConfigFile(file: string, label: string): MktConfig {
+  try {
+    const parsed = parseYaml(fs.readFileSync(file, "utf8"));
+    return (parsed && typeof parsed === "object" ? parsed : {}) as MktConfig;
+  } catch (error) {
+    throw new Error(
+      `無法解析${label}（${file}）：${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
 }
 
-function fallbackModel(provider: string, modelId: string): Model<any> {
-  const api: Api =
-    provider === "anthropic"
-      ? "anthropic-messages"
-      : provider === "google"
-        ? "google-generative-ai"
-        : "openai-completions";
-  const baseUrl =
-    provider === "anthropic"
-      ? "https://api.anthropic.com"
-      : provider === "google"
-        ? "https://generativelanguage.googleapis.com/v1beta"
-        : provider === "openai"
-          ? "https://api.openai.com/v1"
-          : "https://api.openai.com/v1";
+export function loadMktConfig(configPath?: string): MktConfig {
+  const baseDir = defaultMarketingOsDir();
+
+  // (1) 明確傳入的 configPath（維持既有寬鬆行為：不存在時回傳 {}）
+  if (configPath !== undefined) {
+    if (!fs.existsSync(configPath)) return {};
+    return parseConfigFile(configPath, "指定設定檔");
+  }
+
+  // (2) 環境變數 MKT_CONFIG_PATH（設錯必須明確報錯，避免靜默退回錯誤模型）
+  const envConfigPath = process.env.MKT_CONFIG_PATH?.trim();
+  if (envConfigPath) {
+    if (!fs.existsSync(envConfigPath)) {
+      throw new Error(
+        `MKT_CONFIG_PATH 指定的設定檔不存在：${envConfigPath}`,
+      );
+    }
+    return parseConfigFile(envConfigPath, "MKT_CONFIG_PATH 設定檔");
+  }
+
+  // (3) 本地 gitignored 覆寫檔
+  const localFile = path.join(baseDir, "mkt.config.local.yaml");
+  if (fs.existsSync(localFile)) {
+    return parseConfigFile(localFile, "本地設定檔");
+  }
+
+  // (4) 公開預設設定
+  const defaultFile = path.join(baseDir, "mkt.config.yaml");
+  if (!fs.existsSync(defaultFile)) return {};
+  return parseConfigFile(defaultFile, "預設設定檔");
+}
+
+function providerDefaults(provider: string): { api: Api; baseUrl: string } {
+  switch (provider) {
+    case "anthropic":
+      return { api: "anthropic-messages", baseUrl: "https://api.anthropic.com" };
+    case "google":
+      return {
+        api: "google-generative-ai",
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      };
+    case "deepseek":
+      return { api: "openai-completions", baseUrl: "https://api.deepseek.com" };
+    case "kimi-coding":
+      return { api: "anthropic-messages", baseUrl: "https://api.kimi.com/coding" };
+    case "minimax":
+      return { api: "anthropic-messages", baseUrl: "https://api.minimax.io/anthropic" };
+    case "openai":
+    default:
+      return { api: "openai-completions", baseUrl: "https://api.openai.com/v1" };
+  }
+}
+
+function fallbackModel(
+  provider: string,
+  modelId: string,
+  entry?: ModelAliasConfig,
+): Model<any> {
+  const defaults = providerDefaults(provider);
+  const api: Api = entry?.api ?? defaults.api;
+  const baseUrl = entry?.baseUrl ?? defaults.baseUrl;
   return {
     id: modelId,
     name: modelId,
@@ -117,11 +169,18 @@ export function resolveModelAlias(alias: string, config: MktConfig = loadMktConf
   if (!entry) {
     throw new Error(`未知模型別名：${alias}（請檢查 mkt.config.yaml）`);
   }
-  try {
-    return getModel(entry.provider as any, entry.model as any) as unknown as Model<any>;
-  } catch {
-    return fallbackModel(entry.provider, entry.model);
+  if (entry.baseUrl || entry.api) {
+    return fallbackModel(entry.provider, entry.model, entry);
   }
+  let found: Model<any> | undefined;
+  try {
+    // 注意：pi-ai 的 getModel 在找不到模型時會回傳 undefined（而非 throw）。
+    found = getModel(entry.provider as any, entry.model as any) as unknown as Model<any> | undefined;
+  } catch {
+    found = undefined;
+  }
+  if (found) return found;
+  return fallbackModel(entry.provider, entry.model, entry);
 }
 
 export function resolveAliasThinking(alias: string, config: MktConfig = loadMktConfig()): AgentThinkingLevel {
