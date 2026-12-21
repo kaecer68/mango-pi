@@ -77,6 +77,7 @@ describe("UI server（hono + @hono/node-server）", () => {
       registryDir,
       port: 0,
       hostname: "127.0.0.1",
+      serveSpa: false,
     });
   }, 30000);
 

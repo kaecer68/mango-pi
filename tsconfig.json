@@ -18,5 +18,10 @@
   "include": [
     "core/**/*.ts",
     "tests/**/*.ts"
+  ],
+  "exclude": [
+    "ui/web",
+    "node_modules",
+    "dist"
   ]
 }

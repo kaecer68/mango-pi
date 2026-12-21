@@ -1,0 +1,172 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans TC",
+    "PingFang TC", "Microsoft JhengHei", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --color-canvas: #070a0f;
+  --color-surface: #0d121a;
+  --color-surface-2: #131a24;
+  --color-line: #222c3a;
+  --color-muted: #8d9aad;
+  --color-accent: #45e6b4;
+  --color-accent-2: #62b6ff;
+  --color-warn: #f5c45e;
+  --color-danger: #ff7b72;
+  --color-violet: #b795ff;
+}
+
+:root {
+  color-scheme: dark;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+  background:
+    radial-gradient(1200px 600px at 15% -10%, rgba(69, 230, 180, 0.09), transparent 55%),
+    radial-gradient(900px 500px at 90% 0%, rgba(98, 182, 255, 0.08), transparent 50%),
+    #070a0f;
+  color: #eaf2f6;
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #2a3647 transparent;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: #2a3647;
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+button,
+a,
+input,
+select,
+textarea {
+  outline-color: #45e6b4;
+}
+
+::selection {
+  background: rgba(69, 230, 180, 0.28);
+}
+
+@keyframes soft-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.pulse-dot {
+  animation: soft-pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes slide-up {
+  from {
+    transform: translateY(8px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+.slide-up {
+  animation: slide-up 0.18s ease-out;
+}
+
+.stage-connector {
+  flex: 0 0 18px;
+  height: 2px;
+  background: linear-gradient(90deg, #2b3748, #222c3a);
+  align-self: center;
+}
+
+.markdown-preview h1,
+.markdown-preview h2,
+.markdown-preview h3 {
+  color: #f4fbff;
+  font-weight: 700;
+  line-height: 1.35;
+  margin: 1rem 0 0.5rem;
+}
+.markdown-preview h1 {
+  font-size: 1.25rem;
+}
+.markdown-preview h2 {
+  font-size: 1.1rem;
+}
+.markdown-preview h3 {
+  font-size: 1rem;
+}
+.markdown-preview p {
+  margin: 0.55rem 0;
+  color: #cbd7e2;
+  line-height: 1.75;
+}
+.markdown-preview ul,
+.markdown-preview ol {
+  margin: 0.55rem 0;
+  padding-left: 1.35rem;
+  color: #cbd7e2;
+  line-height: 1.75;
+}
+.markdown-preview ul {
+  list-style: disc;
+}
+.markdown-preview ol {
+  list-style: decimal;
+}
+.markdown-preview code {
+  background: #101722;
+  border: 1px solid #222c3a;
+  border-radius: 6px;
+  padding: 0.1rem 0.35rem;
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+}
+.markdown-preview pre {
+  background: #0a0f16;
+  border: 1px solid #222c3a;
+  border-radius: 10px;
+  padding: 0.9rem;
+  overflow-x: auto;
+  margin: 0.75rem 0;
+}
+.markdown-preview pre code {
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+.markdown-preview a {
+  color: #62b6ff;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.markdown-preview blockquote {
+  border-left: 3px solid #45e6b4;
+  padding-left: 0.85rem;
+  margin: 0.7rem 0;
+  color: #9fb0c1;
+}

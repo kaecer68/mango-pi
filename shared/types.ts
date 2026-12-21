@@ -28,6 +28,7 @@ export interface BrandSummary {
   domain?: string;
   compliance_level?: string;
   product_count?: number;
+  campaigns?: CampaignSummary[];
 }
 
 export interface BrandDetail extends BrandSummary {
@@ -45,6 +46,25 @@ export interface BrandDetail extends BrandSummary {
   sources?: string[];
 }
 
+export interface UsageSummaryDto {
+  input_tokens: number;
+  cached_tokens?: number;
+  output_tokens: number;
+  media_units: number;
+  estimated_usd: number;
+  entries_count?: number;
+  by_role?: Record<
+    string,
+    {
+      input_tokens?: number;
+      output_tokens?: number;
+      media_units?: number;
+      estimated_usd?: number;
+      calls?: number;
+    }
+  >;
+}
+
 export interface TenantSummary {
   tenant_id: string;
   name?: string;
@@ -53,6 +73,8 @@ export interface TenantSummary {
   compliance_level?: string;
   default_budget?: Record<string, unknown>;
   brands: BrandSummary[];
+  campaigns?: CampaignSummary[];
+  usage?: UsageSummaryDto | null;
 }
 
 export interface GateCheckItem {
@@ -154,7 +176,7 @@ export interface CampaignSummary {
   updated_at?: string;
   url?: string | null;
   product_id?: string | null;
-  stages?: Record<string, { status: StageStatus } & Record<string, unknown>>;
+  stages?: Record<string, { status: StageStatus }>;
   waiting_stages?: string[];
 }
 
@@ -215,6 +237,13 @@ export interface LaunchPreviewRequest {
   productId?: string;
 }
 
+export interface StageBudgetHint {
+  max_turns?: number;
+  checker_max_turns?: number;
+  max_tokens?: number;
+  max_cost_usd?: number;
+}
+
 export interface LaunchPreviewStage {
   id: string;
   stage_id: string;
@@ -226,6 +255,17 @@ export interface LaunchPreviewStage {
   provides?: string;
   human_gate?: boolean;
   checker_role?: string | null;
+  checker_skills?: string[];
+  deterministic_gate?: boolean;
+  schema?: string;
+  artifact?: string;
+  model_alias?: string;
+  max_auto_revisions?: number;
+  max_turns?: number;
+  checker_max_turns?: number;
+  budget?: StageBudgetHint;
+  instructions?: string;
+  gate_group?: string;
   satisfied?: boolean;
   skipped?: boolean;
   blocker?: string;
@@ -280,6 +320,7 @@ export interface RoleDetail extends RoleSummary {
   append_override_path?: string | null;
   overridden_fields: string[];
   forbidden_tools_locked: string[];
+  referenced_by?: string[];
 }
 
 export interface SkillSummary {
@@ -308,8 +349,53 @@ export interface WorkflowStageDto {
   provides?: string;
   human_gate?: boolean;
   checker_role?: string | null;
+  checker_skills?: string[];
+  deterministic_gate?: boolean;
+  schema?: string;
+  artifact?: string;
+  model_alias?: string;
+  max_auto_revisions?: number;
   max_turns?: number;
   checker_max_turns?: number;
+  instructions?: string;
+  gate_group?: string;
+}
+
+export interface TaskFlowItem {
+  id: string;
+  kind?: "task";
+  name?: string;
+  role: string;
+  skills: string[];
+  schema: string;
+  artifact: string;
+  pointer_fields?: string[];
+  deterministic_gate?: boolean;
+  checker_role?: string | null;
+  checker_skills?: string[];
+  max_auto_revisions?: number;
+  model_alias?: string;
+  description?: string;
+  instructions?: string;
+}
+
+export interface LoopFlowItem {
+  id: string;
+  kind?: "loop";
+  name?: string;
+  check_cadence?: string;
+  acts_when?: string;
+  purpose?: string;
+  skills?: string[];
+  steps?: string[];
+  self_check?: string;
+  state_idempotency?: string;
+  stop_bailout?: string;
+  output?: string;
+  cooldown_sec?: number;
+  handler?: string;
+  probe?: string;
+  [key: string]: unknown;
 }
 
 export interface WorkflowSummary {
@@ -318,6 +404,8 @@ export interface WorkflowSummary {
   name?: string;
   mode?: string;
   description?: string;
+  default_model_alias?: string;
+  max_auto_revisions?: number;
   stage_count: number;
   stages: WorkflowStageDto[];
 }
@@ -326,6 +414,8 @@ export interface WorkflowsResponse {
   ok: true;
   tenant?: string | null;
   workflows: WorkflowSummary[];
+  tasks?: TaskFlowItem[];
+  loops?: LoopFlowItem[];
 }
 
 export interface StalePreviewResponse {

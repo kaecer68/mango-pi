@@ -18,3 +18,7 @@ mkt.config.local.yaml
 # Local tool caches
 .gitnexus/
 .opencode/
+
+# Web UI
+ui/web/node_modules/
+ui/web/dist/

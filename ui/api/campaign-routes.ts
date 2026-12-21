@@ -414,8 +414,11 @@ export function registerCampaignRoutes(app: Hono, deps: ApiDeps): void {
       throw apiError(404, `找不到品牌：${params.tenantId}/${params.brandId}`, "NOT_FOUND");
     }
     const tenantDir = deps.workspace.tenantDir(params.tenantId);
+    const tenantConfig = deps.workspace.loadTenant(params.tenantId);
+    const budget = tenantConfig.default_budget ?? {};
     const pipelineId = params.mode === "pro" ? "full-launch" : "quick-campaign";
     const pipeline = loadEffectivePipeline(deps.registryDir, pipelineId, tenantDir);
+    const defaultAlias = pipeline.default_model_alias ?? "reasoning-high";
     const warnings: string[] = [];
     const errors: string[] = [];
     let startIndex = 0;
@@ -465,6 +468,22 @@ export function registerCampaignRoutes(app: Hono, deps: ApiDeps): void {
         provides: stage.provides,
         human_gate: stage.human_gate,
         checker_role: stage.checker_role ?? null,
+        checker_skills: stage.checker_skills ?? [],
+        deterministic_gate: stage.deterministic_gate ?? false,
+        schema: stage.schema,
+        artifact: stage.artifact,
+        model_alias: stage.model_alias ?? defaultAlias,
+        max_auto_revisions: stage.max_auto_revisions,
+        max_turns: stage.max_turns ?? budget.max_turns ?? 14,
+        checker_max_turns: stage.checker_max_turns ?? 10,
+        budget: {
+          max_turns: stage.max_turns ?? budget.max_turns ?? 14,
+          checker_max_turns: stage.checker_max_turns ?? 10,
+          max_tokens: budget.max_tokens ?? 60000,
+          max_cost_usd: budget.max_cost_usd ?? 0.5,
+        },
+        instructions: stage.instructions,
+        gate_group: stage.gate_group,
         satisfied,
         skipped,
         blocker: blockers.length > 0 ? blockers.join("；") : undefined,
@@ -521,6 +540,47 @@ export function registerCampaignRoutes(app: Hono, deps: ApiDeps): void {
       },
       202,
     );
+  });
+
+  app.get("/api/campaigns", (c) => {
+    const tenantFilter = c.req.query("tenant") ?? c.req.query("tenantId");
+    const brandFilter = c.req.query("brand") ?? c.req.query("brandId");
+    const statusFilter = c.req.query("status");
+    const campaigns: CampaignSummary[] = [];
+    if (fs.existsSync(deps.tenantsRoot)) {
+      for (const tenantEntry of fs.readdirSync(deps.tenantsRoot, { withFileTypes: true })) {
+        if (!tenantEntry.isDirectory() || tenantEntry.name.startsWith(".")) continue;
+        const tenantId = tenantEntry.name;
+        if (tenantFilter && tenantFilter !== tenantId) continue;
+        const campaignsRoot = path.join(deps.tenantsRoot, tenantId, "campaigns");
+        if (!fs.existsSync(campaignsRoot)) continue;
+        for (const brandEntry of fs.readdirSync(campaignsRoot, { withFileTypes: true })) {
+          if (!brandEntry.isDirectory() || brandEntry.name.startsWith(".")) continue;
+          const brandId = brandEntry.name;
+          if (brandFilter && brandFilter !== brandId) continue;
+          const brandDir = path.join(campaignsRoot, brandId);
+          for (const campEntry of fs.readdirSync(brandDir, { withFileTypes: true })) {
+            if (!campEntry.isDirectory() || campEntry.name.startsWith(".")) continue;
+            const stateFile = path.join(brandDir, campEntry.name, "campaign_state.json");
+            if (!fs.existsSync(stateFile)) continue;
+            try {
+              const state = JSON.parse(fs.readFileSync(stateFile, "utf8")) as CampaignState;
+              const summary = buildCampaignSummary(deps, state);
+              if (statusFilter && summary.status !== statusFilter) continue;
+              campaigns.push(summary);
+            } catch {
+              // skip corrupted state
+            }
+          }
+        }
+      }
+    }
+    campaigns.sort((a, b) =>
+      String(b.updated_at ?? b.created_at ?? "").localeCompare(
+        String(a.updated_at ?? a.created_at ?? ""),
+      ),
+    );
+    return c.json({ ok: true, campaigns });
   });
 
   app.get("/api/campaigns/:tenant/:brand/:campId", async (c) => {

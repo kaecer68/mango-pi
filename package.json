@@ -10,8 +10,10 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "build": "tsc -p tsconfig.build.json",
-    "mkt": "tsx core/cli.ts"
+    "build": "tsc -p tsconfig.build.json && node -e \"const fs=require('node:fs');const cp=require('node:child_process');if(fs.existsSync('ui/web/node_modules')){cp.execSync('npm run build:web',{stdio:'inherit'});}else{console.log('skip build:web (ui/web/node_modules not installed)');}\"",
+    "mkt": "tsx core/cli.ts",
+    "typecheck:web": "npm --prefix ui/web run typecheck",
+    "build:web": "npm --prefix ui/web run build"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.13",

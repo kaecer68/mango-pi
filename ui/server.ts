@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { Hono, type Context } from "hono";
 import { serve } from "@hono/node-server";
 import Ajv from "ajv";
@@ -97,6 +98,8 @@ export interface UiServerOptions {
   runManager?: RunManager;
   engineFactory?: RunEngineFactory;
   homeSkillsDir?: string;
+  serveSpa?: boolean;
+  spaDistDir?: string;
 }
 
 interface StartUiServerOptions extends UiServerOptions {
@@ -236,6 +239,40 @@ function assetFilterFromQuery(query: Record<string, string | undefined>): AssetQ
   return filter;
 }
 
+function defaultSpaDistDir(): string {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    path.resolve(here, "web", "dist"),
+    path.resolve(process.cwd(), "ui", "web", "dist"),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(path.join(candidate, "index.html"))) return candidate;
+  }
+  return candidates[0]!;
+}
+
+const STATIC_CONTENT_TYPES: Record<string, string> = {
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".html": "text/html; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".map": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".ico": "image/x-icon",
+  ".avif": "image/avif",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
+  ".otf": "font/otf",
+  ".txt": "text/plain; charset=utf-8",
+};
+
 export function createUiApp(options: UiServerOptions = {}): Hono {
   const tenantsRoot = path.resolve(options.tenantsRoot ?? defaultTenantsRoot());
   const registryDir = options.registryDir ?? defaultRegistryDir();
@@ -252,6 +289,77 @@ export function createUiApp(options: UiServerOptions = {}): Hono {
       homeSkillsDir: options.homeSkillsDir,
     });
   const app = new Hono();
+  const spaDistDir = path.resolve(options.spaDistDir ?? defaultSpaDistDir());
+  const spaEnabled =
+    options.serveSpa !== false && fs.existsSync(path.join(spaDistDir, "index.html"));
+  const staticRootDir = path.join(spaDistDir, "static");
+
+  const serveSpaIndex = (c: Context) => {
+    const indexFile = path.join(spaDistDir, "index.html");
+    if (!spaEnabled || !fs.existsSync(indexFile)) {
+      return c.json({ ok: false, error: "控制中心前端尚未建置" }, 404);
+    }
+    const html = fs.readFileSync(indexFile, "utf8");
+    return c.html(html, 200, { "Cache-Control": "no-cache" });
+  };
+
+  app.get("/favicon.ico", (c) => c.body(null, 204));
+
+  app.get("/static/*", (c) => {
+    const rawUrl = new URL(c.req.url).pathname;
+    const prefix = "/static/";
+    if (!rawUrl.startsWith(prefix)) return c.json({ ok: false, error: "路徑不合法" }, 400);
+    const rawRel = rawUrl.slice(prefix.length);
+    if (!rawRel) return c.json({ ok: false, error: "缺少靜態檔案路徑" }, 400);
+    if (/%2e|%2f|%5c/i.test(rawRel)) {
+      return c.json({ ok: false, error: "禁止 encoded 路徑穿越" }, 403);
+    }
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(rawRel);
+    } catch {
+      return c.json({ ok: false, error: "URL 編碼不合法" }, 400);
+    }
+    if (
+      decoded.startsWith("/") ||
+      decoded.includes("\\") ||
+      decoded.includes("\u0000") ||
+      decoded.split("/").some((part) => part === ".." || part === ".")
+    ) {
+      return c.json({ ok: false, error: "路徑穿越被拒絕" }, 403);
+    }
+    if (!fs.existsSync(staticRootDir)) {
+      return c.json({ ok: false, error: "找不到靜態檔案" }, 404);
+    }
+    const staticRootAbs = path.resolve(staticRootDir);
+    const abs = path.resolve(staticRootAbs, decoded);
+    if (abs !== staticRootAbs && !abs.startsWith(staticRootAbs + path.sep)) {
+      return c.json({ ok: false, error: "路徑穿越被拒絕" }, 403);
+    }
+    try {
+      if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+        return c.json({ ok: false, error: "找不到靜態檔案" }, 404);
+      }
+      const realRoot = fs.realpathSync(staticRootAbs);
+      const realFile = fs.realpathSync(abs);
+      if (realFile !== realRoot && !realFile.startsWith(realRoot + path.sep)) {
+        return c.json({ ok: false, error: "路徑穿越被拒絕" }, 403);
+      }
+      const ext = path.extname(realFile).toLowerCase();
+      const contentType = STATIC_CONTENT_TYPES[ext] ?? "application/octet-stream";
+      const data = fs.readFileSync(realFile);
+      return new Response(new Uint8Array(data), {
+        status: 200,
+        headers: {
+          "Content-Type": contentType,
+          "X-Content-Type-Options": "nosniff",
+          "Cache-Control": "public, max-age=3600",
+        },
+      });
+    } catch {
+      return c.json({ ok: false, error: "讀取靜態檔案失敗" }, 400);
+    }
+  });
 
   const campaignDirOf = (tenant: string, brand: string, campId: string): string =>
     path.join(tenantsRoot, tenant, "campaigns", brand, campId);
@@ -345,7 +453,7 @@ export function createUiApp(options: UiServerOptions = {}): Hono {
     homeSkillsDir: options.homeSkillsDir,
   });
 
-  app.get("/", (c) => {
+  const renderLegacyHome = (c: Context) => {
     const tenantIds = workspace.listTenantIds();
     let body = `<h2>租戶總覽</h2>`;
     if (tenantIds.length === 0) {
@@ -423,7 +531,24 @@ export function createUiApp(options: UiServerOptions = {}): Hono {
       </section>`;
     }
     return c.html(htmlPage("Marketing OS 總覽", body));
+  };
+
+  app.get("/legacy", renderLegacyHome);
+  app.get("/", (c) => {
+    if (spaEnabled) return serveSpaIndex(c);
+    return renderLegacyHome(c);
   });
+  if (spaEnabled) {
+    for (const spaPath of [
+      "/launch",
+      "/roles",
+      "/skills",
+      "/workflows",
+      "/campaigns/:tenant/:brand/:campId",
+    ]) {
+      app.get(spaPath, (c) => serveSpaIndex(c));
+    }
+  }
 
   app.get("/campaigns/:tenant/:brand/:campId/s0", (c) => {
     const tenant = requireParam(c, "tenant", "tenant");

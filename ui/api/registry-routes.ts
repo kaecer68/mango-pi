@@ -15,15 +15,22 @@ import {
   loadEffectiveRoleOverlay,
   loadEffectiveRoleProfile,
 } from "../../core/engine/override-resolver";
+import { loadTaskDefinition } from "../../core/engine/shared";
+import { CatalogDb } from "../../core/db/catalog-db";
 import type {
   BrandDetail,
   BrandSummary,
+  CampaignSummary,
+  LoopFlowItem,
   ProductCatalogItem,
   RoleDetail,
   RoleSummary,
   SkillDetail,
   SkillSummary,
+  StageStatus,
+  TaskFlowItem,
   TenantSummary,
+  UsageSummaryDto,
   WorkflowSummary,
   WorkflowsResponse,
 } from "../../shared/types";
@@ -259,6 +266,172 @@ function collectReferenceFiles(skillDir: string): string[] {
   return out.sort();
 }
 
+
+function summarizeCampaignState(
+  state: Record<string, unknown>,
+  tenantId: string,
+  brandId: string,
+): CampaignSummary | null {
+  const campaignId = state.campaign_id;
+  if (typeof campaignId !== "string") return null;
+  const stages = (state.stages ?? {}) as Record<string, { status?: string }>;
+  const entries = Object.entries(stages);
+  const statuses = entries.map(([, st]) => String(st?.status ?? "pending"));
+  let status = "in_progress";
+  if (statuses.includes("halted")) status = "halted";
+  else if (statuses.includes("waiting_gate")) status = "waiting_gate";
+  else if (statuses.includes("interrupted")) status = "interrupted";
+  else if (statuses.includes("revised")) status = "revised";
+  else if (statuses.includes("stale")) status = "stale";
+  else if (entries.length > 0 && statuses.every((s) => s === "approved" || s === "skipped")) {
+    status = "completed";
+  }
+  const current = entries.find(([, st]) => st?.status !== "approved" && st?.status !== "skipped");
+  const waiting = entries
+    .filter(([, st]) => st?.status === "waiting_gate")
+    .map(([id]) => id);
+  return {
+    campaign_id: campaignId,
+    tenant_id: tenantId,
+    brand_id: brandId,
+    mode: state.mode === "lite" ? "lite" : "pro",
+    pipeline_id: typeof state.pipeline_id === "string" ? state.pipeline_id : "full-launch",
+    status,
+    current_stage: current ? current[0] : null,
+    created_at: typeof state.created_at === "string" ? state.created_at : undefined,
+    updated_at: typeof state.updated_at === "string" ? state.updated_at : undefined,
+    url: typeof state.url === "string" ? state.url : null,
+    product_id: typeof state.product_id === "string" ? state.product_id : null,
+    waiting_stages: waiting,
+    stages: Object.fromEntries(
+      entries.map(([id, st]) => [
+        id,
+        { status: String(st?.status ?? "pending") as StageStatus },
+      ]),
+    ),
+  };
+}
+
+function scanTenantCampaigns(deps: ApiDeps, tenantId: string, brandFilter?: string): CampaignSummary[] {
+  const out: CampaignSummary[] = [];
+  const campaignsRoot = path.join(deps.tenantsRoot, tenantId, "campaigns");
+  if (!fs.existsSync(campaignsRoot)) return out;
+  const brandIds = fs.existsSync(campaignsRoot)
+    ? fs
+        .readdirSync(campaignsRoot, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
+        .map((entry) => entry.name)
+    : [];
+  for (const brandId of brandIds) {
+    if (brandFilter && brandFilter !== brandId) continue;
+    const brandCampaignsDir = path.join(campaignsRoot, brandId);
+    for (const entry of fs.readdirSync(brandCampaignsDir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+      const stateFile = path.join(brandCampaignsDir, entry.name, "campaign_state.json");
+      if (!fs.existsSync(stateFile)) continue;
+      try {
+        const state = JSON.parse(fs.readFileSync(stateFile, "utf8")) as Record<string, unknown>;
+        const summary = summarizeCampaignState(state, tenantId, brandId);
+        if (summary) out.push(summary);
+      } catch {
+        // skip corrupted campaign state
+      }
+    }
+  }
+  out.sort((a, b) => String(b.updated_at ?? b.created_at ?? "").localeCompare(String(a.updated_at ?? a.created_at ?? "")));
+  return out;
+}
+
+function loadTenantUsage(deps: ApiDeps, tenantId: string): UsageSummaryDto | null {
+  const dbFile = path.join(deps.tenantsRoot, tenantId, "assets", "catalog.db");
+  if (!fs.existsSync(dbFile)) return null;
+  let db: CatalogDb | null = null;
+  try {
+    db = CatalogDb.open(deps.workspace.tenantDir(tenantId));
+    const summary = db.summarizeUsage();
+    const byRole: NonNullable<UsageSummaryDto["by_role"]> = {};
+    for (const [role, data] of Object.entries(summary.byRole ?? {})) {
+      byRole[role] = data as NonNullable<UsageSummaryDto["by_role"]>[string];
+    }
+    return {
+      input_tokens: summary.input_tokens,
+      cached_tokens: summary.cached_tokens,
+      output_tokens: summary.output_tokens,
+      media_units: summary.media_units,
+      estimated_usd: summary.estimated_usd,
+      entries_count: sumEntriesCount(summary.byRole) || undefined,
+      by_role: byRole,
+    };
+  } catch {
+    return null;
+  } finally {
+    db?.close();
+  }
+}
+
+function sumEntriesCount(byRole: Record<string, unknown> | undefined): number {
+  if (!byRole) return 0;
+  let count = 0;
+  for (const data of Object.values(byRole)) {
+    if (data && typeof data === "object" && typeof (data as { calls?: unknown }).calls === "number") {
+      count += (data as { calls: number }).calls;
+    }
+  }
+  return count;
+}
+
+function scanRoleReferences(
+  deps: ApiDeps,
+  roleRef: string,
+  tenantDir: string | undefined,
+): string[] {
+  const refs = new Set<string>();
+  const pipelineIds = new Set<string>();
+  const baseDir = path.join(deps.registryDir, "pipelines");
+  if (fs.existsSync(baseDir)) {
+    for (const file of fs.readdirSync(baseDir)) {
+      if (file.endsWith(".yaml") || file.endsWith(".yml")) {
+        pipelineIds.add(file.replace(/\.(yaml|yml)$/, ""));
+      }
+    }
+  }
+  if (tenantDir) {
+    const overrideDir = path.join(tenantDir, "overrides", "pipelines");
+    if (fs.existsSync(overrideDir)) {
+      for (const file of fs.readdirSync(overrideDir)) {
+        if (file.endsWith(".yaml") || file.endsWith(".yml")) {
+          pipelineIds.add(file.replace(/\.(yaml|yml)$/, ""));
+        }
+      }
+    }
+  }
+  for (const id of pipelineIds) {
+    try {
+      const pipeline = loadEffectivePipeline(deps.registryDir, id, tenantDir);
+      for (const stage of pipeline.stages) {
+        if (stage.role === roleRef) refs.add(`workflow:${pipeline.id ?? id}#${stage.id}`);
+        if (stage.checker_role === roleRef) refs.add(`workflow:${pipeline.id ?? id}#${stage.id}:checker`);
+      }
+    } catch {
+      // skip broken pipeline
+    }
+  }
+  const tasksDir = path.join(deps.registryDir, "tasks");
+  if (fs.existsSync(tasksDir)) {
+    for (const file of fs.readdirSync(tasksDir)) {
+      if (!file.endsWith(".yaml") && !file.endsWith(".yml")) continue;
+      try {
+        const task = loadTaskDefinition(deps.registryDir, file.replace(/\.(yaml|yml)$/, ""));
+        if (task.role === roleRef) refs.add(`task:${task.id}`);
+        if (task.checker_role === roleRef) refs.add(`task:${task.id}:checker`);
+      } catch {
+        // skip broken task
+      }
+    }
+  }
+  return [...refs].sort();
+}
+
 export function registerRegistryRoutes(app: Hono, deps: ApiDeps): void {
   app.get("/api/tenants", (c) => {
     const tenants: TenantSummary[] = [];
@@ -270,6 +443,7 @@ export function registerRegistryRoutes(app: Hono, deps: ApiDeps): void {
         continue;
       }
       const brands: BrandSummary[] = [];
+      const campaigns = scanTenantCampaigns(deps, tenantId);
       for (const brandId of deps.workspace.listBrands(tenantId)) {
         try {
           const brand = deps.workspace.loadBrand(tenantId, brandId) as unknown as Record<
@@ -289,9 +463,15 @@ export function registerRegistryRoutes(app: Hono, deps: ApiDeps): void {
             compliance_level:
               typeof brand.compliance_level === "string" ? brand.compliance_level : undefined,
             product_count: products.length,
+            campaigns: campaigns.filter((campaign) => campaign.brand_id === brandId),
           });
         } catch {
-          brands.push({ tenant_id: tenantId, brand_id: brandId, name: brandId });
+          brands.push({
+            tenant_id: tenantId,
+            brand_id: brandId,
+            name: brandId,
+            campaigns: campaigns.filter((campaign) => campaign.brand_id === brandId),
+          });
         }
       }
       tenants.push({
@@ -309,6 +489,8 @@ export function registerRegistryRoutes(app: Hono, deps: ApiDeps): void {
             ? (tenant.default_budget as Record<string, unknown>)
             : undefined,
         brands,
+        campaigns,
+        usage: loadTenantUsage(deps, tenantId),
       });
     }
     return c.json({ ok: true, tenants });
@@ -350,6 +532,13 @@ export function registerRegistryRoutes(app: Hono, deps: ApiDeps): void {
       products_catalog: products,
       products,
       product_count: products.length,
+      gate_rules: (() => {
+        try {
+          return deps.workspace.loadGateRules(tenant, brandId) as unknown as Record<string, unknown>;
+        } catch {
+          return undefined;
+        }
+      })(),
     };
     return c.json({ ok: true, tenant_id: tenant, brand_id: detail.brand_id, brand: detail });
   });
@@ -402,6 +591,7 @@ export function registerRegistryRoutes(app: Hono, deps: ApiDeps): void {
       append_override_path: overlayResult.overridePath,
       overridden_fields: profileResult.overriddenFields,
       forbidden_tools_locked: profileResult.forbiddenToolsLocked,
+      referenced_by: scanRoleReferences(deps, ref, tenantDir),
     };
     return c.json({ ok: true, role: detail });
   });
@@ -457,12 +647,15 @@ export function registerRegistryRoutes(app: Hono, deps: ApiDeps): void {
     const workflows: WorkflowSummary[] = [];
     for (const id of [...pipelineIds].sort()) {
       const pipeline = loadEffectivePipeline(deps.registryDir, id, tenantDir);
+      const defaultAlias = pipeline.default_model_alias ?? "reasoning-high";
       workflows.push({
         id: pipeline.id ?? id,
         pipeline_id: pipeline.id ?? id,
         name: pipeline.name,
         mode: pipeline.mode,
         description: pipeline.description,
+        default_model_alias: defaultAlias,
+        max_auto_revisions: pipeline.max_auto_revisions,
         stage_count: pipeline.stages.length,
         stages: pipeline.stages.map((stage) => ({
           id: stage.id,
@@ -474,15 +667,77 @@ export function registerRegistryRoutes(app: Hono, deps: ApiDeps): void {
           provides: stage.provides,
           human_gate: stage.human_gate,
           checker_role: stage.checker_role ?? null,
+          checker_skills: stage.checker_skills ?? [],
+          deterministic_gate: stage.deterministic_gate ?? false,
+          schema: stage.schema,
+          artifact: stage.artifact,
+          model_alias: stage.model_alias ?? defaultAlias,
+          max_auto_revisions: stage.max_auto_revisions,
           max_turns: stage.max_turns,
           checker_max_turns: stage.checker_max_turns,
+          instructions: stage.instructions,
+          gate_group: stage.gate_group,
         })),
       });
+    }
+    const tasks: TaskFlowItem[] = [];
+    const tasksDir = path.join(deps.registryDir, "tasks");
+    if (fs.existsSync(tasksDir)) {
+      for (const file of fs.readdirSync(tasksDir).sort()) {
+        if (!file.endsWith(".yaml") && !file.endsWith(".yml")) continue;
+        const taskName = file.replace(/\.(yaml|yml)$/, "");
+        try {
+          const task = loadTaskDefinition(deps.registryDir, taskName);
+          tasks.push({
+            id: task.id ?? taskName,
+            kind: "task",
+            name: task.name,
+            role: task.role,
+            skills: task.skills ?? [],
+            schema: task.schema,
+            artifact: task.artifact,
+            pointer_fields: task.pointer_fields,
+            deterministic_gate: task.deterministic_gate ?? false,
+            checker_role: task.checker_role ?? null,
+            checker_skills: task.checker_skills ?? [],
+            max_auto_revisions: task.max_auto_revisions,
+            model_alias: task.model_alias ?? "reasoning-high",
+            description: task.description,
+            instructions: task.instructions,
+          });
+        } catch {
+          // skip broken task definition
+        }
+      }
+    }
+    const loops: LoopFlowItem[] = [];
+    const loopsDir = path.join(deps.registryDir, "loops");
+    if (fs.existsSync(loopsDir)) {
+      for (const file of fs.readdirSync(loopsDir).sort()) {
+        if (!file.endsWith(".yaml") && !file.endsWith(".yml")) continue;
+        try {
+          const parsed = parseYaml(fs.readFileSync(path.join(loopsDir, file), "utf8")) as Record<
+            string,
+            unknown
+          > | null;
+          if (!parsed || typeof parsed !== "object") continue;
+          const loopId = typeof parsed.id === "string" ? parsed.id : file.replace(/\.(yaml|yml)$/, "");
+          loops.push({
+            ...(parsed as LoopFlowItem),
+            id: loopId,
+            kind: "loop",
+          });
+        } catch {
+          // skip broken loop definition
+        }
+      }
     }
     const response: WorkflowsResponse = {
       ok: true,
       tenant: tenant ?? null,
       workflows,
+      tasks,
+      loops,
     };
     return c.json(response);
   });
