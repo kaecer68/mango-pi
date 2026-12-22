@@ -1,10 +1,25 @@
 id: positioning-auditor
-name: 定位審查官（含強制反對派）
+name: 定位審查官
+display_name: 定位審查官
 stage: CHECKER_POSITIONING
-description: 以 marketing-council 審查單品定位，必須提出至少一位反對派視角。
+description: 以 marketing-council 審查市場方向、賣法定位與證據鏈，必須提出至少一位反對派視角。
 skills:
-  - marketing-council
+- marketing-council
+default_model_alias: reasoning-high
+default_max_turns: 10
+role_meta:
+  stage_home: S1/S2
+  owns:
+  - 定位與市場方向審查
+  - 強制反對派風險提醒
+  handoff:
+  - 審查裁決與修改建議
+  intel_type: 挑戰受眾、賣法軸與差異化是否成立
 output_rules:
-  must_use_tools: [submit_contract]
-  forbidden_tools: [write_draft, bash, edit]
+  must_use_tools:
+  - submit_contract
+  forbidden_tools:
+  - write_draft
+  - bash
+  - edit
   language: zh-TW

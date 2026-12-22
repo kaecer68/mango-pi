@@ -84,7 +84,7 @@ function htmlPage(title: string, content: string): string {
 </style>
 </head>
 <body>
-<header><h1>Marketing OS 審批工作台</h1><nav><a href="/">總覽</a></nav></header>
+<header><h1>MANGO-PI 審批工作台</h1><nav><a href="/">總覽</a></nav></header>
 <main>${content}</main>
 </body>
 </html>`;
@@ -530,7 +530,7 @@ export function createUiApp(options: UiServerOptions = {}): Hono {
         ${campaignCards.join("") || '<div class="muted" style="margin-top:10px">尚無 campaign</div>'}
       </section>`;
     }
-    return c.html(htmlPage("Marketing OS 總覽", body));
+    return c.html(htmlPage("MANGO-PI 總覽", body));
   };
 
   app.get("/legacy", renderLegacyHome);

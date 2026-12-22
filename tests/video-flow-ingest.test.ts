@@ -87,7 +87,7 @@ describe("影音四步鏈 E2E 與 Flow 交付包", () => {
         temp.tenantsRoot,
         "demo-tenant",
         "campaigns",
-        "acme-saas",
+        "nordic-roast",
         "camp-video",
       );
       fs.mkdirSync(path.join(campaignDir, "artifacts"), { recursive: true });
@@ -97,12 +97,12 @@ describe("影音四步鏈 E2E 與 Flow 交付包", () => {
       const narrative = {
         storyboard_id: "sb_camp-video",
         report_path: "drafts/video_narrative.md",
-        title: "AI 能見度體檢 30 秒",
+        title: "北歐烘焙咖啡體驗盒 30 秒",
         target_duration_sec: 30,
         hook: "你的網站，AI 讀得懂嗎？",
         script_segments: [
-          { id: "seg_1", timecode: "00:00-00:08", narration: "先看 AI 讀到什麼", subtitle: "AI 讀到什麼？", visual_cue: "辦公室桌面" },
-          { id: "seg_2", timecode: "00:08-00:30", narration: "用證據修好每一個問題", subtitle: "附證據的修法", visual_cue: "報告畫面" },
+          { id: "seg_1", timecode: "00:00-00:08", narration: "先看看這週的咖啡風味", subtitle: "這週喝什麼？", visual_cue: "手沖咖啡桌面" },
+          { id: "seg_2", timecode: "00:08-00:30", narration: "每盒四款單品豆附風味卡與沖煮建議", subtitle: "附風味卡與沖煮建議", visual_cue: "咖啡豆與風味卡" },
         ],
         story_beats: [
           { beat_id: "beat_1", phase: "hook", emotion: "好奇", summary: "提出疑問" },
@@ -260,9 +260,9 @@ describe("影音四步鏈 E2E 與 Flow 交付包", () => {
 
       let state = await engine.start({
         tenantId: "demo-tenant",
-        brandId: "acme-saas",
+        brandId: "nordic-roast",
         campaignId: "camp-video",
-        brief: "AI 能見度體檢",
+        brief: "精品咖啡體驗盒",
       });
       expect(state.status).toBe("waiting_gate_v1");
       expect(fs.existsSync(path.join(campaignDir, "artifacts/video/video_narrative.json"))).toBe(true);
@@ -271,9 +271,9 @@ describe("影音四步鏈 E2E 與 Flow 交付包", () => {
       expect(v1Checker?.toolNames).not.toContain("write_draft");
       expect(v1Checker?.toolNames.sort()).toEqual(["read_input", "submit_contract"]);
 
-      state = await engine.approveGate("demo-tenant", "acme-saas", "camp-video", "v1");
+      state = await engine.approveGate("demo-tenant", "nordic-roast", "camp-video", "v1");
       expect(state.status).toBe("v1_approved");
-      state = await engine.resume("demo-tenant", "acme-saas", "camp-video");
+      state = await engine.resume("demo-tenant", "nordic-roast", "camp-video");
       expect(state.status).toBe("waiting_gate_v2");
       expect(state.keyframes).toHaveLength(3);
       const vlmCalls = captures.filter((c) => c.kind === "vlm-qa");
@@ -291,9 +291,9 @@ describe("影音四步鏈 E2E 與 Flow 交付包", () => {
         expect(parseImageDimensions(buf)).toEqual({ width: 270, height: 480 });
       }
 
-      state = await engine.approveGate("demo-tenant", "acme-saas", "camp-video", "v2");
+      state = await engine.approveGate("demo-tenant", "nordic-roast", "camp-video", "v2");
       expect(state.status).toBe("v2_approved");
-      state = await engine.resume("demo-tenant", "acme-saas", "camp-video");
+      state = await engine.resume("demo-tenant", "nordic-roast", "camp-video");
       expect(state.status).toBe("packaged");
       expect(state.package_id).toBeTruthy();
       const packageDir = path.join(campaignDir, "flow_package", state.package_id!);
@@ -404,11 +404,11 @@ describe("mkt ingest：真實 ffmpeg/ffprobe 媒體回流與去重", () => {
       const temp = makeTempTenantsCopy();
       cleanups.push(temp.cleanup);
       const tenantDir = path.join(temp.tenantsRoot, "demo-tenant");
-      const campaignDir = path.join(tenantDir, "campaigns", "acme-saas", "camp-ingest");
+      const campaignDir = path.join(tenantDir, "campaigns", "nordic-roast", "camp-ingest");
       fs.mkdirSync(path.join(campaignDir, "artifacts"), { recursive: true });
       packageVideoFlow({
         tenantId: "demo-tenant",
-        brandId: "acme-saas",
+        brandId: "nordic-roast",
         campaignId: "camp-ingest",
         campaignDir,
         narrative: { title: "ingest test" },
@@ -447,21 +447,21 @@ describe("mkt ingest：真實 ffmpeg/ffprobe 媒體回流與去重", () => {
       expect(first.processed_media).toHaveLength(1);
       const ingested = first.processed_media[0]!;
       expect(ingested.deduplicated).toBe(false);
-      expect(ingested.brand_id).toBe("acme-saas");
+      expect(ingested.brand_id).toBe("nordic-roast");
       expect(ingested.campaign_id).toBe("camp-ingest");
       expect(ingested.brief_id).toBe("story-01");
       expect(ingested.media_type).toBe("video/mp4");
       expect(ingested.width).toBe(320);
       expect(ingested.height).toBe(240);
       expect(ingested.duration_sec).toBeGreaterThan(0.5);
-      expect(ingested.file_path).toMatch(/^assets\/approved\/acme-saas\//);
+      expect(ingested.file_path).toMatch(/^assets\/approved\/nordic-roast\//);
       expect(fs.existsSync(path.join(tenantDir, ingested.file_path))).toBe(true);
       expect(fs.existsSync(path.join(inboxDir, "processed", videoName))).toBe(true);
       expect(fs.existsSync(videoPath)).toBe(false);
 
       const db = CatalogDb.open(tenantDir);
       try {
-        const assets = db.queryAssets({ brandId: "acme-saas", campaignId: "camp-ingest" });
+        const assets = db.queryAssets({ brandId: "nordic-roast", campaignId: "camp-ingest" });
         expect(assets).toHaveLength(1);
         const asset = assets[0]!;
         expect(asset.brief_id).toBe("story-01");

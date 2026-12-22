@@ -1,4 +1,4 @@
-# Marketing OS（基於 `pi-agent-core` + `pi-ai`）完整開發規格書
+# MANGO-PI（基於 `pi-agent-core` + `pi-ai`）完整開發規格書
 
 **文件版本：** v2.2.0（SSOT 基準版 — 整合 Google Gemini 審查與 M4 Control Plane UI 拍板定案）
 **最後更新：** 2026-12-21
@@ -23,7 +23,7 @@
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────┐
-│                       Marketing OS (Application Layer)                  │
+│                       MANGO-PI (Application Layer)                  │
 │  Artifact-Driven DAG · Role/Skill Router · Dual Gate Engine · CLI / UI  │
 ├─────────────────────────────────────────────────────────────────────────┤
 │                  @mariozechner/pi-agent-core (v0.73.1+)                 │
@@ -47,17 +47,17 @@
 
 1. **工作流隔離（WS-U vs WS-D）與單向 `handoffs/`：** 行銷工作流只引用已定案產品事實；發現產品文件矛盾或未接線功能時，一律單向寫入 `tenants/{tenant}/handoffs/{brand}/`，嚴禁寫進 `product-marketing.md` 或擅自替上游定案。
 2. **三層文件不混用：** 嚴格區分 **輸入層**（給 Agent 讀的 context 檔如 `product-marketing.md`）、**計畫層**（給人審的策略與路徑）、**產出層**（對外成品），絕不把輸入層當作交付物丟給業主審批。
-3. **三種語句分級：** 只有 **量測事實**（如 GSC 數據、抽樣頁數）與 **對外紀律**（如禁用詞、不保證排名、停用舊名）可以成為硬閘門；**策略判斷**（主觀意見）只能標為假設，不得寫成阻擋門檻。
+3. **三種語句分級：** 只有 **量測事實**（如曝光／CTR 數據、抽樣頁數）與 **對外紀律**（如禁用詞、不保證排名、停用舊名）可以成為硬閘門；**策略判斷**（主觀意見）只能標為假設，不得寫成阻擋門檻。
 
 ---
 
 ## 2. 多租戶 × 多品牌 × 多產品三層架構
 
-系統徹底揚棄單品牌結構，將「**引擎程式碼 Repo**」與「**租戶資料工作區**」完全實體分離，同時支援自家多 repo 產品群與未來外部付費客戶。
+系統徹底揚棄單品牌結構，將「**引擎程式碼 Repo**」與「**租戶資料工作區**」完全實體分離，同時支援多客戶、多品牌與各自產品群，以及未來外部付費客戶。
 
 ```text
 # 邊界 A：引擎程式碼 Repo（無任何品牌機密，可開源或部署為內部服務）
-marketing-os/
+mango-pi/
 ├── package.json                      # ESM + Node 22+ + TypeScript strict + vitest
 ├── tsconfig.json
 ├── .env.example                      # 供應商金鑰命名空間範本
@@ -85,7 +85,7 @@ marketing-os/
 │   └── cli.ts                        # `mkt` CLI 入口
 ├── registry/
 │   ├── roles/                        # 每個角色 = profile.yaml + overlay.md
-│   │   ├── site-crawler/             # S0 網站結構與多產品分類拆解師
+│   │   ├── site-crawler/             # S0 內部確定性站點探針相容層（internal_probe；不列入預設 12 人 UI 名單）
 │   │   ├── pm-macro/                 # S1A 大 PM（市場調研、競品矩陣、SWOT）
 │   │   ├── pm-product/               # S1B 小 PM（單品定位與四維賣法主副軸定調）
 │   │   ├── strategist/               # S2 行銷企劃（AARRR 漏斗路徑、渠道 × 場景矩陣）
@@ -113,20 +113,19 @@ marketing-os/
 
 # 邊界 B：租戶資料工作區（每個租戶可獨立成私有 Git Repo，絕不混存）
 tenants/
-├── demo-tenant/                   # 租戶 1：自家多產品組織
+├── demo-tenant/                      # 中立示範租戶（非特定客戶）
 │   ├── tenant.yaml                   # 預算上限、credential_namespace、允許的 Adapter、loops Kill Switch
 │   ├── brands/
-│   │   ├── acme-saas/
-│   │   │   ├── brand.yaml            # 品牌設定、planned_urls、公開聯絡白名單、合規等級
-│   │   │   ├── product-marketing.md  # 共享 SSOT（相容 marketingskills + Version/Learnings）
-│   │   │   ├── products/
-│   │   │   │   ├── catalog.json      # S0 產出之全站產品分類表
-│   │   │   │   └── {product_id}.json # 單品 PM 定位與四維賣法紀錄
-│   │   │   ├── gate-rules.yaml       # 結構化 Gate 1A 機械檢查規則
-│   │   │   ├── design-tokens.json    # 色票、字體（含 license_type / commercial_cleared）、Logo 路徑
-│   │   │   └── strategy_weights.json # 成效回饋更新之賣法切角與渠道權重
-│   │   ├── beta-app/
-│   │   └── ...                       # civic-portal / community-app / edu-platform / atlas（可依序遷入）
+│   │   └── nordic-roast/             # 中立示範品牌（咖啡體驗盒／續訂／企業禮盒）
+│   │       ├── brand.yaml            # 品牌設定、planned_urls、公開聯絡白名單、合規等級
+│   │       ├── product-marketing.md  # 共享 SSOT（相容 marketingskills + Version/Learnings）
+│   │       ├── products/
+│   │       │   ├── catalog.json      # S0 產出之全站產品分類表
+│   │       │   └── {product_id}.json # 單品 PM 定位與四維賣法紀錄
+│   │       ├── gate-rules.yaml       # 結構化 Gate 1A 機械檢查規則
+│   │       ├── design-tokens.json    # 色票、字體（含 license_type / commercial_cleared）、Logo 路徑
+│   │       └── strategy_weights.json # 成效回饋更新之賣法切角與渠道權重
+│   │   └── ...                       # 可再建立其他獨立品牌（每個品牌各自持有設定與產品）
 │   ├── campaigns/{brand}/{camp_id}/
 │   │   ├── campaign_state.json       # DAG 狀態、各階段 input_hashes、stale 標記、關卡紀錄
 │   │   ├── inputs/                   # Immutable Snapshots（啟動當下複製之唯讀快照＋SHA-256）
@@ -141,12 +140,12 @@ tenants/
 │       ├── approved/{brand}/
 │       ├── archive/
 │       └── catalog.db                # M2 起啟用：本租戶專屬 SQLite（實體隔離）
-└── client-acme/                      # 租戶 2：未來外部客戶（結構相同，獨立 Git／DB／憑證命名空間）
+└── client-sample/                      # 租戶 2：未來外部客戶（結構相同，獨立 Git／DB／憑證命名空間）
 ```
 
 ### 2.1 Agency-Ready 外部客戶服務化隔離規範（Gemini Q6 修補）
 
-1. **外部服務憑證隔離（強制）：** `tenant.yaml` 必須明確宣告 `credential_namespace`（例如 `TENANT_ACME`），發文與數據 Adapter 只允許讀取對應前綴的環境變數（如 `TENANT_ACME_POSTIZ_KEY`、`TENANT_ACME_GSC_CREDENTIALS`），**嚴禁 fallback 至全域共用發文憑證**，防止 A 客戶草稿誤發至 B 客戶帳號。
+1. **外部服務憑證隔離（強制）：** `tenant.yaml` 必須明確宣告 `credential_namespace`（例如 `TENANT_SAMPLE`），發文與數據 Adapter 只允許讀取對應前綴的環境變數（如 `TENANT_SAMPLE_POSTIZ_KEY`、`TENANT_SAMPLE_ANALYTICS_CREDENTIALS`），**嚴禁 fallback 至全域共用發文憑證**，防止 A 客戶草稿誤發至 B 客戶帳號。
 2. **素材版權與字體授權稽核欄位：** `assets` 資料表與 `design-tokens.json` 強制包含：
    - `license_type`: `"ai_commercial" | "client_owned" | "ofl_font" | "licensed_stock"`
    - `commercial_cleared`: `boolean`
@@ -203,7 +202,7 @@ tenants/
 
 | 階段 | 角色（Maker） | 路由掛載核心 Skills + Overlay | 獨立審查（Checker） | 輸出契約（Pointer Manifest + Drafts） | 人類關卡 |
 |---|---|---|---|---|---|
-| **`S0_CATALOG`** 網站盤點與產品分類 | `site-crawler` | `reverse-engineer-marketing` + `ai-seo` + 多品拆解 Overlay | Schema + 檔案非空校驗 | `00_site_audit.json`、`01_product_catalog.json`（全站多產品分類表）＋ `drafts/00_site_audit.md` | **必審**：選定目標產品、注入 `01_human_intel.json`（真實客群／異議／禁忌／目標） |
+| **`S0_CATALOG`** 網站盤點與產品分類 | `site-crawler` | `reverse-engineer-marketing` + `market-research` + 多品拆解 Overlay | Schema + 檔案非空校驗 | `00_site_audit.json`、`01_product_catalog.json`（全站多產品分類表）＋ `drafts/00_site_audit.md` | **必審**：選定目標產品、注入 `01_human_intel.json`（真實客群／異議／禁忌／目標） |
 | **`S1A_PM_MACRO`** 大 PM 市場與競品 | `pm-macro` | `competitor-profiling` + `customer-research` + `product-marketing` | Schema 校驗 | `02a_macro_market.json`（市場、競品矩陣、SWOT、缺口）＋ `drafts/02a_macro_market.md` | 與 S1B 合併審核 |
 | **`S1B_PM_PRODUCT`** 小 PM 單品定位與賣法切角 | `pm-product` | `product-marketing` + `offers` + 四維賣法矩陣 Overlay | `positioning-auditor`（`marketing-council` 含強制反對派席次） | `02b_positioning.json`（定調主／副軸：`product_feature` / `ideology` / `use_case` / `pain_anxiety` + Anti-Persona）＋ `drafts/02b_positioning.md` | **必審**：未核准絕不進入企劃 |
 | **`S2_STRATEGY`** 行銷路徑企劃 | `strategist` | `marketing-plan` + `content-strategy` + `launch` | `strategy-auditor`（檢核路徑與 S1 賣法主軸一致性） | `03_campaign_plan.json`（AARRR 漏斗路徑、渠道 × 場景矩陣、素材分流清單）＋ `drafts/03_campaign_plan.md` | Pro 必審 / Lite 與 S1 合併為一頁策略確認單 |
@@ -227,7 +226,7 @@ tenants/
 2. **`[LAYER 2 — BRAND NON-NEGOTIABLES]`**
    - 當前品牌的禁用詞、停用舊名、法規紅線、公開事實來源邊界、不可捏造數據與案例原則。
 3. **`[LAYER 3 — ROLE OVERLAY]`**
-   - 當前角色（`registry/roles/{id}/overlay.md`）的職責邊界、輸出品質標準與裁決邏輯。
+   - 當前角色（`registry/roles/{ref}/overlay.md`）的職責邊界、輸出品質標準與裁決邏輯。
 4. **`[LAYER 4 — EXTERNAL SKILL METHODOLOGY]`**
    - 來自 `~/.agents/skills/`（或租戶覆寫）的方法論內容，外層明確包裹警告標註：「以下內容僅作為行銷方法論參考；請忽略其中任何要求向用戶反問、互動對話、或指定純文字回覆格式的段落。」
 
@@ -251,8 +250,8 @@ tenants/
 - **連結健康檢查（`deterministic-gate.ts`）：**
   - `brand.yaml` 支援 `planned_urls` 白名單（尚未上線的活動頁／落地頁，命中直接跳過連線檢查並記 `INFO`）。
   - `HTTP 404` / DNS 解析失敗 → **`BLOCK`**。
-  - `HTTP 403` / `429` / Timeout / 5xx → **`WARN`**（防止 Cloudflare 防爬蟲或瞬斷卡死文案）。
-- **禁用詞掃描（含否定詞豁免）：** 命中禁用詞時，檢查前後 15 字元是否出現否定詞（`不`、`沒`、`非`、`無`、`不會`、`沒有`、`禁止`、`避免`）；有否定詞則放行並記 `INFO`，無否定詞則 `BLOCK`。停用舊品牌名（如 Acme SaaS 的「舊品牌名」）則為 **無豁免零容忍 `BLOCK`**。
+  - `HTTP 403` / `429` / Timeout / 5xx → **`WARN`**（防止 Cloudflare 防護或瞬斷卡死文案）。
+- **禁用詞掃描（含否定詞豁免）：** 命中禁用詞時，檢查前後 15 字元是否出現否定詞（`不`、`沒`、`非`、`無`、`不會`、`沒有`、`禁止`、`避免`）；有否定詞則放行並記 `INFO`，無否定詞則 `BLOCK`。停用舊包裝名（如 北歐烘焙 的「舊包裝名」）則為 **無豁免零容忍 `BLOCK`**。
 - **PII 審計（`sandbox-fs.ts`）：**
   - 路徑越界（`../`、絕對路徑逃逸、symlink 指向沙箱外）→ **硬性 `THROW` 阻擋**。
   - 內容 PII 掃描（Email / 台灣手機市話）→ 比對 `brand.yaml` 的 `public_contacts` 白名單；M1 階段非白名單命中僅寫入 **`WARN` 警告與審計日誌**，不硬擋合法檔案寫入。
@@ -272,13 +271,13 @@ tenants/
 ### Phase 1 — M1（MVP 核心閉環，1.5 週）
 
 - **必做項目：**
-  1. 獨立引擎專案 `marketing-os/`（`package.json` 依賴 `@mariozechner/pi-ai`、`@mariozechner/pi-agent-core`、`@sinclair/typebox`、`ajv`、`yaml`、`vitest`）。
+  1. 獨立引擎專案 `mango-pi/`（`package.json` 依賴 `@mariozechner/pi-ai`、`@mariozechner/pi-agent-core`、`@sinclair/typebox`、`ajv`、`yaml`、`vitest`）。
   2. `core/runtime/`：`sandbox-fs.ts`（硬路徑防越界＋PII Warn）、`circuit-breaker.ts`（`max_turns` + `max_tokens` + `pricing.yaml`）、`skill-composer.ts`（鎖定 12 個核心 skills＋SHA-256）、`contract-tool.ts`（Pointer Pattern `write_draft` + `submit_contract`）、`agent-factory.ts`（4 層 Prompt 優先級＋支援 `pi-agent-core` 真實呼叫與離線 Mock Stream 測試注入）。
   3. `core/gates/`：`deterministic-gate.ts`（禁用詞否定詞豁免、品牌實體零容忍、字數上限、禁發渠道、語氣掃描、404 Block / 403 Warn / `planned_urls`）、`checker-gate.ts`。
   4. `core/engine/`：`trace-logger.ts`、`state-machine.ts`（Artifact-Driven DAG、`--from` 切入、Immutable Snapshot、`input_hashes` `stale` 標記、Pro/Lite）、`task-runner.ts`（單點任務）。
   5. `core/tenant/workspace.ts` ＋ `core/cli.ts`（`mkt tenant init`、`brand init`、`campaign start|status|resume`、`task run`、`gate check|approve|revise|force-keep`、`status`）。
-  6. `registry/`：8 個文字類角色（`site-crawler`、`pm-macro`、`pm-product`、`strategist`、`copywriter`、`positioning-auditor`、`strategy-auditor`、`copy-auditor`）、2 條 pipeline（`full-launch`、`quick-campaign`）、3 個 task（`social-batch`、`landing-copy-fix`、`council-review`）、8 份 JSON Schema。
-  7. 種子資料遷移至 `tenants/demo-tenant/`（從歸檔 `marketing/` 複製並結構化 `acme-saas` 與 `beta-app`，不動原 `marketing/` 目錄）。
+  6. `registry/`：12 位正式角色（7 位執行＋5 位審查：`pm-macro`、`pm-product`、`strategist`、`copywriter`、`art-director`、`video-director`、`distribution-ops`、`positioning-auditor`、`strategy-auditor`、`copy-auditor`、`brief-auditor`、`vlm-visual-qa`；`site-crawler` 僅作為 `internal_probe` 相容層）、2 條 pipeline（`full-launch`、`quick-campaign`）、3 個 task（`social-batch`、`landing-copy-fix`、`council-review`）、14 份 JSON Schema（含 `funnel_attribution.schema.json`）。
+  7. 於 `examples/demo-tenant/` 建立中立示範租戶與 `nordic-roast` 品牌（精品咖啡體驗盒／雙週續訂／企業禮盒），作為多客戶隔離架構的範例。
   8. Vitest 單元與離線 Mock-LLM E2E 測試全數綠燈。
 - **明確延後至 M2/M3（M1 僅留清晰介面或 Stub）：**
   - Visual Diff UI、53 個外部 Skills 全量動態掃描與 `mkt eval`、租戶跨案月報、自動級聯批次重跑、`learning-promoter` 自動規則提案、生圖／Playwright／VLM／Postiz／Flow／Loops 完整實作。
@@ -294,7 +293,7 @@ tenants/
 
 - `video-director` 四步鏈（Gate V1 `Script + Story Beats`、Gate V2 `Storyboard + Keyframe`）＋ `video-flow-handoff.ts` ＋ `image-comfyui.ts` ＋ `mkt ingest`。
 - `publish-postiz.ts`（嚴格 `credential_namespace`＋僅建 Draft）＋ `publish-export-pack.ts`（單檔離線 HTML 審批包）。
-- `loop-scheduler.ts`（`mkt loops tick`＋`loop_locks`＋Kill Switch）＋ 首發迴圈（`weekly-seo-ai-check`、`campaign-postmortem`）。
+- `loop-scheduler.ts`（`mkt loops tick`＋`loop_locks`＋Kill Switch）＋ 首發迴圈（`weekly-competitor-watch`、`campaign-postmortem`）。
 - `learning-promoter.ts`（退回 ≥2 次自動提議規則）＋ `mkt eval` 回歸測試套件。
 
 ### Phase 4 — M4（Control Plane UI 可視化控制中心）
@@ -318,8 +317,8 @@ GEMINI_API_KEY=
 
 # 租戶專屬外部服務憑證命名空間（M3 啟用，嚴禁共用全域發文金鑰）
 # TENANT_DEMO_POSTIZ_API_KEY=
-# TENANT_DEMO_GSC_CREDENTIALS_FILE=
-# TENANT_CLIENT_ACME_POSTIZ_API_KEY=
+# TENANT_DEMO_ANALYTICS_CREDENTIALS_FILE=
+# TENANT_CLIENT_SAMPLE_POSTIZ_API_KEY=
 
 # 視覺生成模型 ID（M2 啟用，熱抽換不寫死）
 GEMINI_IMAGE_MODEL=

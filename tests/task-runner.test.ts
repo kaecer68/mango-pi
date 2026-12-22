@@ -13,7 +13,7 @@ afterEach(() => {
 });
 
 describe("TaskRunner 單點任務（Mode 2）", () => {
-  it("demo-tenant / beta-app 執行 social-batch：Maker → Gate 1A → Gate 1B，產出 drafts/artifacts/trace", async () => {
+  it("demo-tenant / nordic-roast 執行 social-batch：Maker → Gate 1A → Gate 1B，產出 drafts/artifacts/trace", async () => {
     const temp = makeTempTenantsCopy();
     cleanups.push(temp.cleanup);
     const mock = createMockLLM();
@@ -26,7 +26,7 @@ describe("TaskRunner 單點任務（Mode 2）", () => {
 
     const result = await runner.runTask({
       tenantId: "demo-tenant",
-      brandId: "beta-app",
+      brandId: "nordic-roast",
       taskName: "social-batch",
       params: { platforms: "linkedin,threads" },
       taskId: "task-social-1",
@@ -41,7 +41,7 @@ describe("TaskRunner 單點任務（Mode 2）", () => {
       temp.tenantsRoot,
       "demo-tenant",
       "tasks",
-      "beta-app",
+      "nordic-roast",
       "task-social-1",
     );
     expect(result.taskDir).toBe(taskDir);

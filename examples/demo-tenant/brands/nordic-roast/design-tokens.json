@@ -1,0 +1,38 @@
+{
+  "brand_name": "Nordic Roast",
+  "brand_domain": "nordic-roast.example",
+  "theme": {
+    "bg": "#0b1114",
+    "surface": "#121a1f",
+    "surface2": "#1a252c",
+    "fg": "#f5f1e8",
+    "muted": "#a8a49a",
+    "accent": "#d6a85f",
+    "accent_fg": "#241703",
+    "font": "'Noto Sans TC', 'PingFang TC', 'Heiti TC', sans-serif"
+  },
+  "colors": {
+    "bg": "#0b1114",
+    "surface": "#121a1f",
+    "surface2": "#1a252c",
+    "fg": "#f5f1e8",
+    "muted": "#a8a49a",
+    "accent": "#d6a85f",
+    "accent_fg": "#241703",
+    "gold": "#e8c98a"
+  },
+  "fonts": [
+    {
+      "family": "Noto Sans TC",
+      "license_type": "ofl_font",
+      "commercial_cleared": true
+    }
+  ],
+  "logo": {
+    "path": "https://nordic-roast.example/brand/logo.svg",
+    "license_type": "client_owned",
+    "commercial_cleared": true
+  },
+  "license_type": "ofl_font",
+  "commercial_cleared": true
+}

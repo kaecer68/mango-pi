@@ -362,7 +362,7 @@ export async function runDeterministicGate(options: DeterministicGateOptions): P
             severity: "WARN",
             path: pathLabel,
             channel,
-            message: `連結回傳 ${status}（可能是防爬或瞬斷，WARN 不阻擋）：${url}`,
+            message: `連結回傳 ${status}（可能是防護或瞬斷，WARN 不阻擋）：${url}`,
             evidence: url,
           });
         } else if (status >= 400) {

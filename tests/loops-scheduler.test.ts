@@ -40,7 +40,7 @@ function setupTenant(): { temp: ReturnType<typeof makeTempTenantsCopy>; tenantYa
       temp.tenantsRoot,
       "demo-tenant",
       "brands",
-      "acme-saas",
+      "nordic-roast",
       "brand.yaml",
     ),
   };
@@ -68,14 +68,14 @@ output: report.md
     );
     const scheduler = new DefaultLoopScheduler({ tenantsRoot: temp.tenantsRoot, registryDir: registry });
     await expect(
-      scheduler.tick("demo-tenant", "acme-saas", "broken-loop", { signals: [{ key: "s1" }] }),
+      scheduler.tick("demo-tenant", "nordic-roast", "broken-loop", { signals: [{ key: "s1" }] }),
     ).rejects.toThrow(/stop_bailout|9 要素/);
   });
 
   it("tenant.yaml loops_enabled=false 時回 skipped_disabled（Kill Switch）", async () => {
     const { temp } = setupTenant();
     const scheduler = new DefaultLoopScheduler({ tenantsRoot: temp.tenantsRoot, registryDir });
-    const result = await scheduler.tick("demo-tenant", "acme-saas", "weekly-seo-ai-check", {
+    const result = await scheduler.tick("demo-tenant", "nordic-roast", "weekly-competitor-watch", {
       probe: () => [{ key: "should-not-run" }],
     });
     expect(result.status).toBe("skipped_disabled");
@@ -88,39 +88,39 @@ output: report.md
     try {
       const t0 = new Date("2026-12-21T00:00:00.000Z");
       expect(
-        db.acquireLoopLock("demo-tenant", "acme-saas", "weekly-seo-ai-check", "owner-1", 300, t0),
+        db.acquireLoopLock("demo-tenant", "nordic-roast", "weekly-competitor-watch", "owner-1", 300, t0),
       ).toBe(true);
       expect(
-        db.acquireLoopLock("demo-tenant", "acme-saas", "weekly-seo-ai-check", "owner-2", 300, t0),
+        db.acquireLoopLock("demo-tenant", "nordic-roast", "weekly-competitor-watch", "owner-2", 300, t0),
       ).toBe(false);
       const later = new Date(t0.getTime() + 301_000);
       expect(
-        db.acquireLoopLock("demo-tenant", "acme-saas", "weekly-seo-ai-check", "owner-2", 300, later),
+        db.acquireLoopLock("demo-tenant", "nordic-roast", "weekly-competitor-watch", "owner-2", 300, later),
       ).toBe(true);
-      db.releaseLoopLock("demo-tenant", "acme-saas", "weekly-seo-ai-check", "owner-1");
+      db.releaseLoopLock("demo-tenant", "nordic-roast", "weekly-competitor-watch", "owner-1");
       const stillOwner2 = db.db
         .prepare("SELECT owner FROM loop_locks WHERE loop_id = ?")
-        .get("weekly-seo-ai-check") as any;
+        .get("weekly-competitor-watch") as any;
       expect(stillOwner2.owner).toBe("owner-2");
-      db.releaseLoopLock("demo-tenant", "acme-saas", "weekly-seo-ai-check", "owner-2");
+      db.releaseLoopLock("demo-tenant", "nordic-roast", "weekly-competitor-watch", "owner-2");
       expect(
-        db.acquireLoopLock("demo-tenant", "acme-saas", "weekly-seo-ai-check", "owner-3", 300, later),
+        db.acquireLoopLock("demo-tenant", "nordic-roast", "weekly-competitor-watch", "owner-3", 300, later),
       ).toBe(true);
-      db.releaseLoopLock("demo-tenant", "acme-saas", "weekly-seo-ai-check", "owner-3");
+      db.releaseLoopLock("demo-tenant", "nordic-roast", "weekly-competitor-watch", "owner-3");
 
       setLoopsEnabled(tenantYaml, true);
       expect(
-        db.acquireLoopLock("demo-tenant", "acme-saas", "campaign-postmortem", "holder", 300),
+        db.acquireLoopLock("demo-tenant", "nordic-roast", "campaign-postmortem", "holder", 300),
       ).toBe(true);
       const scheduler = new DefaultLoopScheduler({ tenantsRoot: temp.tenantsRoot, registryDir, db });
       const locked = await scheduler.tick(
         "demo-tenant",
-        "acme-saas",
+        "nordic-roast",
         "campaign-postmortem",
         { signals: [{ key: "should-be-locked" }] },
       );
       expect(locked.status).toBe("locked");
-      db.releaseLoopLock("demo-tenant", "acme-saas", "campaign-postmortem", "holder");
+      db.releaseLoopLock("demo-tenant", "nordic-roast", "campaign-postmortem", "holder");
     } finally {
       db.close();
     }
@@ -131,40 +131,40 @@ output: report.md
     setLoopsEnabled(tenantYaml, true);
     const scheduler = new DefaultLoopScheduler({ tenantsRoot: temp.tenantsRoot, registryDir });
     const t0 = new Date("2026-12-21T10:00:00.000Z");
-    const signals = [{ key: "seo-issue-1", severity: "warn" as const, message: "robots.txt 擋住 AI 爬蟲" }];
+    const signals = [{ key: "competitor-issue-1", severity: "warn" as const, message: "競品推出新的體驗盒方案" }];
     const first = await scheduler.tick(
       "demo-tenant",
-      "acme-saas",
-      "weekly-seo-ai-check",
+      "nordic-roast",
+      "weekly-competitor-watch",
       { signals, now: t0 },
     );
     expect(first.status).toBe("completed");
     expect(first.output_path).toBeTruthy();
     const tenantDir = path.join(temp.tenantsRoot, "demo-tenant");
     expect(fs.existsSync(path.join(tenantDir, first.output_path!))).toBe(true);
-    const runsDir = path.join(tenantDir, "loops", "acme-saas", "weekly-seo-ai-check", "runs");
+    const runsDir = path.join(tenantDir, "loops", "nordic-roast", "weekly-competitor-watch", "runs");
     expect(fs.readdirSync(runsDir)).toHaveLength(1);
 
     const second = await scheduler.tick(
       "demo-tenant",
-      "acme-saas",
-      "weekly-seo-ai-check",
+      "nordic-roast",
+      "weekly-competitor-watch",
       { signals, now: new Date(t0.getTime() + 60_000) },
     );
     expect(second.status).toBe("skipped_cooldown");
 
     const third = await scheduler.tick(
       "demo-tenant",
-      "acme-saas",
-      "weekly-seo-ai-check",
+      "nordic-roast",
+      "weekly-competitor-watch",
       { signals, now: new Date(t0.getTime() + 7 * 3600 * 1000) },
     );
     expect(third.status).toBe("skipped_noop");
     expect(fs.readdirSync(runsDir)).toHaveLength(1);
     const state = JSON.parse(
-      fs.readFileSync(path.join(tenantDir, "loops", "acme-saas", "weekly-seo-ai-check", "state.json"), "utf8"),
+      fs.readFileSync(path.join(tenantDir, "loops", "nordic-roast", "weekly-competitor-watch", "state.json"), "utf8"),
     );
-    expect(state.handled_keys).toContain("seo-issue-1");
+    expect(state.handled_keys).toContain("competitor-issue-1");
   });
 
   it("compliance_level=strict_financial 強制回 escalated，僅寫入待人工確認報告", async () => {
@@ -176,7 +176,7 @@ output: report.md
     );
     fs.writeFileSync(brandYaml, brandText, "utf8");
     const scheduler = new DefaultLoopScheduler({ tenantsRoot: temp.tenantsRoot, registryDir });
-    const result = await scheduler.tick("demo-tenant", "acme-saas", "weekly-seo-ai-check", {
+    const result = await scheduler.tick("demo-tenant", "nordic-roast", "weekly-competitor-watch", {
       signals: [{ key: "strict-1", severity: "critical", message: "需人工確認的金融合規異常" }],
       now: new Date("2026-12-21T11:00:00.000Z"),
     });
@@ -189,7 +189,7 @@ output: report.md
   });
 
   it("2 個首發迴圈 YAML 通過 9 要素校驗；campaign-postmortem 可讀 metrics 產出提案且不覆寫原檔", async () => {
-    for (const loopId of ["weekly-seo-ai-check", "campaign-postmortem"]) {
+    for (const loopId of ["weekly-competitor-watch", "campaign-postmortem"]) {
       const spec = parseYaml(
         fs.readFileSync(path.join(registryDir, "loops", `${loopId}.yaml`), "utf8"),
       );
@@ -198,12 +198,12 @@ output: report.md
     const { temp, tenantYaml } = setupTenant();
     setLoopsEnabled(tenantYaml, true);
     const tenantDir = path.join(temp.tenantsRoot, "demo-tenant");
-    const strategyFile = path.join(tenantDir, "brands", "acme-saas", "strategy_weights.json");
+    const strategyFile = path.join(tenantDir, "brands", "nordic-roast", "strategy_weights.json");
     const originalStrategy = fs.readFileSync(strategyFile, "utf8");
     const db = CatalogDb.open(tenantDir);
     try {
       db.recordPerformanceMetric({
-        brand_id: "acme-saas",
+        brand_id: "nordic-roast",
         channel: "threads",
         selling_axis: "pain_anxiety",
         impressions: 120,
@@ -212,7 +212,7 @@ output: report.md
         recorded_at: "2026-12-20T00:00:00.000Z",
       });
       db.recordPerformanceMetric({
-        brand_id: "acme-saas",
+        brand_id: "nordic-roast",
         channel: "threads",
         selling_axis: "use_case",
         impressions: 30,
@@ -221,7 +221,7 @@ output: report.md
         recorded_at: "2026-12-20T00:00:00.000Z",
       });
       const scheduler = new DefaultLoopScheduler({ tenantsRoot: temp.tenantsRoot, registryDir, db });
-      const result = await scheduler.tick("demo-tenant", "acme-saas", "campaign-postmortem", {
+      const result = await scheduler.tick("demo-tenant", "nordic-roast", "campaign-postmortem", {
         now: new Date("2026-12-21T12:00:00.000Z"),
       });
       expect(result.status).toBe("completed");

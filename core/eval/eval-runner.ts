@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import type { StreamFn } from "@mariozechner/pi-agent-core";
 import type { Model } from "@mariozechner/pi-ai";
-import { loadMktConfig, resolveModelAlias, resolveAliasThinking, defaultMarketingOsDir, type MktConfig } from "../runtime/agent-factory";
+import { loadMktConfig, resolveModelAlias, resolveAliasThinking, defaultMangoPiDir, type MktConfig } from "../runtime/agent-factory";
 import { SandboxFs } from "../runtime/sandbox-fs";
 import { createContractState, createContractTools } from "../runtime/contract-tool";
 import { runIsolatedRole } from "../runtime/agent-factory";
@@ -242,7 +242,7 @@ export async function runEvalFile(options: EvalRunnerOptions): Promise<EvalRepor
   }
   let pricing = options.pricing;
   if (pricing === undefined) {
-    const pricingPath = path.join(defaultMarketingOsDir(), "pricing.yaml");
+    const pricingPath = path.join(defaultMangoPiDir(), "pricing.yaml");
     if (fs.existsSync(pricingPath)) pricing = loadPricingTable(pricingPath);
   }
   const { evalFile } = loadEvalFile(options.evalFile);

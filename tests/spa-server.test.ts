@@ -41,7 +41,7 @@ describe("SPA static serving", () => {
       "/roles",
       "/skills",
       "/workflows",
-      "/campaigns/demo-tenant/acme/camp-1",
+      "/campaigns/demo-tenant/nordic-roast/camp-1",
     ]) {
       const res = await app.request(route);
       expect(res.status, route).toBe(200);
@@ -50,7 +50,7 @@ describe("SPA static serving", () => {
     }
     const legacy = await app.request("/legacy");
     expect(legacy.status).toBe(200);
-    expect(await legacy.text()).toContain("Marketing OS");
+    expect(await legacy.text()).toContain("MANGO-PI");
   });
 
   it("serveSpa:false keeps SSR at / and static files still serve with safe content types", async () => {
@@ -59,7 +59,7 @@ describe("SPA static serving", () => {
     expect(home.status).toBe(200);
     const html = await home.text();
     expect(html).not.toContain("SPA_SHELL");
-    expect(html).toContain("Marketing OS");
+    expect(html).toContain("MANGO-PI");
 
     const js = await app.request("/static/app.js");
     expect(js.status).toBe(200);
@@ -75,7 +75,7 @@ describe("SPA static serving", () => {
 
   it("legacy campaign sub-routes are not swallowed by SPA route", async () => {
     const { app } = makeAppFixture({ serveSpa: true });
-    const res = await app.request("/campaigns/demo-tenant/acme/camp-1/s0");
+    const res = await app.request("/campaigns/demo-tenant/nordic-roast/camp-1/s0");
     expect([200, 404]).toContain(res.status);
     const html = await res.text();
     expect(html).not.toContain("SPA_SHELL");

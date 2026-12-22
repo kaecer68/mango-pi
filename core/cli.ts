@@ -34,7 +34,7 @@ import {
 } from "./gates/learning-promoter";
 import { runEvalFile } from "./eval/eval-runner";
 import { loadLocalEnv } from "./runtime/env-loader";
-import { defaultMarketingOsDir } from "./runtime/agent-factory";
+import { defaultMangoPiDir } from "./runtime/agent-factory";
 
 function tenantsRoot(opts: { root?: string }): string {
   return opts.root ?? process.env.MKT_TENANTS_ROOT ?? defaultTenantsRoot();
@@ -83,13 +83,13 @@ function parseParams(list: string[] | undefined): Record<string, string> {
 
 async function main(): Promise<void> {
   loadLocalEnv([
-    path.join(defaultMarketingOsDir(), ".env"),
+    path.join(defaultMangoPiDir(), ".env"),
     path.join(process.cwd(), ".env"),
   ]);
   const program = new Command();
   program
     .name("mkt")
-    .description("Marketing OS CLI（pi-agent-core + pi-ai 多租戶行銷作業系統）")
+    .description("MANGO-PI CLI（pi-agent-core + pi-ai 多客戶隔離行銷作業系統）")
     .version("1.0.0");
 
   const tenantCmd = program.command("tenant").description("租戶管理");

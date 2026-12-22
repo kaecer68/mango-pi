@@ -26,3 +26,15 @@ model_aliases:
     provider: google
     model: gemini-2.5-pro
     thinking: medium
+  balanced:
+    provider: openai
+    model: gpt-4.1
+    thinking: medium
+  fast-cheap:
+    provider: google
+    model: gemini-2.5-flash
+    thinking: off
+  vision-qa:
+    provider: google
+    model: gemini-2.5-pro
+    thinking: medium

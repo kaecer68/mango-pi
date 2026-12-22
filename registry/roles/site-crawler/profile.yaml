@@ -1,11 +1,28 @@
 id: site-crawler
-name: 網站結構與多產品分類拆解師
+name: 站點探針（內部確定性工具）
+display_name: 站點探針（內部）
 stage: S0_CATALOG
-description: 盤點網站、抽樣頁面與站點檔，拆解全站產品並選定本次目標產品。
+description: 內部相容用的確定性站點探針角色：抽樣站點公開資訊、拆解全站產品並選定本次目標產品，不列入預設 12 人 UI 團隊名單。
 skills:
-  - reverse-engineer-marketing
-  - ai-seo
+- reverse-engineer-marketing
+- market-research
+default_model_alias: reasoning-high
+default_max_turns: 14
+internal_probe: true
+role_meta:
+  stage_home: S0
+  owns:
+  - 站點中繼資訊抽樣
+  - 全站多產品拆解
+  - 目標產品選擇
+  handoff:
+  - 產品目錄與站點盤點報告
+  intel_type: 站點公開結構與產品入口
 output_rules:
-  must_use_tools: [write_draft, submit_contract]
-  forbidden_tools: [bash, edit]
+  must_use_tools:
+  - write_draft
+  - submit_contract
+  forbidden_tools:
+  - bash
+  - edit
   language: zh-TW

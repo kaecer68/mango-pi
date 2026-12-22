@@ -1,0 +1,28 @@
+{
+  "products": [
+    {
+      "product_id": "prod_starter_box",
+      "name": "精品咖啡體驗盒",
+      "product_name": "精品咖啡體驗盒",
+      "category": "咖啡體驗盒",
+      "description": "4 款單品咖啡豆，附風味卡與沖煮建議。",
+      "url": "https://nordic-roast.example/box"
+    },
+    {
+      "product_id": "prod_subscription",
+      "name": "雙週續訂",
+      "product_name": "雙週續訂",
+      "category": "訂閱服務",
+      "description": "依風味偏好每兩週配送，可隨時調整或暫停。",
+      "url": "https://nordic-roast.example/subscription"
+    },
+    {
+      "product_id": "prod_corporate_gift",
+      "name": "企業禮盒",
+      "product_name": "企業禮盒",
+      "category": "企業贈禮",
+      "description": "可搭配品牌卡片與客製化說明卡的咖啡禮盒。",
+      "url": "https://nordic-roast.example/corporate"
+    }
+  ]
+}

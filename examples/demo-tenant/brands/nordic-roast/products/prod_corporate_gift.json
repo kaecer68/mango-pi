@@ -1,0 +1,22 @@
+{
+  "product_id": "prod_corporate_gift",
+  "product_name": "企業禮盒",
+  "primary_axis": "product_feature",
+  "secondary_axis": "ideology",
+  "positioning_statement": "以可客製說明卡的精品咖啡禮盒，傳遞正式而不誇張的企業心意。",
+  "target_segment": "需要準備得體企業贈禮的行政與福委團隊。",
+  "anti_persona": "只追求最低價大量贈品、不在意收禮體驗的採購者。",
+  "value_props": [
+    "可搭配品牌卡片與客製化說明卡",
+    "可選不同產區組合",
+    "提供企業批次出貨資訊"
+  ],
+  "proof_points": [
+    "每盒可放品牌卡片與客製化說明卡",
+    "提供企業批次出貨資訊"
+  ],
+  "cta_primary": "https://nordic-roast.example/corporate",
+  "cta_secondary": "https://nordic-roast.example/box",
+  "report_path": "product-marketing.md",
+  "source": "examples/demo-tenant/brands/nordic-roast/product-marketing.md"
+}

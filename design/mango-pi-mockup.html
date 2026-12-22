@@ -1,0 +1,2202 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MANGO-PI — Marketing Agent Network for Growth &amp; Operations</title>
+  <style>
+    :root {
+      --bg-canvas: #0f0f11;
+      --bg-chrome: #141418;
+      --bg-card: #1b1b20;
+      --bg-elevated: #24242b;
+      --bg-hover: rgba(255, 255, 255, 0.06);
+      --border: rgba(255, 255, 255, 0.085);
+      --border-strong: rgba(255, 255, 255, 0.17);
+      --ink: #f5f5f4;
+      --ink-secondary: rgba(245, 245, 244, 0.72);
+      --ink-muted: rgba(245, 245, 244, 0.48);
+
+      --grad: linear-gradient(135deg, #fe7b02 0%, #ff0105 35%, #ff66f4 70%, #4b73ff 100%);
+      --grad-soft: radial-gradient(760px 260px at 50% -10%, rgba(255, 102, 244, 0.14), transparent 62%),
+                   radial-gradient(620px 250px at 14% -5%, rgba(254, 123, 2, 0.13), transparent 60%),
+                   radial-gradient(620px 250px at 86% -5%, rgba(75, 115, 255, 0.16), transparent 60%);
+
+      --exec: #38bdf8;
+      --exec-bg: rgba(56, 189, 248, 0.14);
+      --exec-border: rgba(14, 165, 233, 0.55);
+
+      --review: #fb923c;
+      --review-bg: rgba(251, 146, 60, 0.14);
+      --review-border: rgba(249, 115, 22, 0.55);
+
+      --purple: #c084fc;
+      --purple-bg: rgba(192, 132, 252, 0.14);
+      --purple-border: rgba(192, 132, 252, 0.42);
+
+      --green: #4ade80;
+      --green-bg: rgba(74, 222, 128, 0.13);
+      --green-border: rgba(74, 222, 128, 0.36);
+      --amber: #fbbf24;
+      --amber-bg: rgba(251, 191, 36, 0.13);
+      --amber-border: rgba(251, 191, 36, 0.38);
+      --red: #f87171;
+      --red-bg: rgba(248, 113, 113, 0.14);
+      --red-border: rgba(248, 113, 113, 0.44);
+
+      --text-xs: 12px;
+      --text-sm: 13.5px;
+      --text-base: 15px;
+      --text-lg: 17px;
+      --text-2xl: 24px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", "Segoe UI", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+      --left-w: 214px;
+      --right-w: 368px;
+      --r-sm: 9px;
+      --r-md: 12px;
+      --r-lg: 15px;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; height: 100%; overflow: hidden;
+      background: var(--bg-canvas); color: var(--ink);
+      font-family: var(--font-sans); font-size: var(--text-base); line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input, select, textarea { font-family: inherit; font-size: inherit; color: inherit; }
+    button { cursor: pointer; }
+    svg { display: block; flex-shrink: 0; }
+    .hidden { display: none !important; }
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.14); border-radius: 999px; }
+
+    .shell { display: grid; grid-template-rows: 62px minmax(0, 1fr); height: 100vh; }
+
+    /* Top Bar */
+    .topbar {
+      background: rgba(20, 20, 24, 0.94); backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; gap: 10px; padding: 0 14px; z-index: 40;
+    }
+    .brand-left { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    .brand-logo-btn { border: none; background: transparent; padding: 3px; border-radius: 9px; display: inline-flex; align-items: center; }
+    .brand-logo-btn:hover { background: var(--bg-hover); }
+
+    .context-pill {
+      display: inline-flex; align-items: center; gap: 4px;
+      background: var(--bg-card); border: 1px solid var(--border);
+      border-radius: 10px; padding: 3px 10px; flex-shrink: 0;
+    }
+    .context-sep { color: var(--ink-muted); font-size: 14px; }
+
+    .topnav {
+      display: flex; align-items: center; gap: 2px; margin: 0 auto;
+      background: rgba(255,255,255,0.035); border: 1px solid var(--border);
+      border-radius: 12px; padding: 3px; overflow-x: auto; scrollbar-width: none;
+    }
+    .topnav::-webkit-scrollbar { display: none; }
+    .nav-btn {
+      border: 1px solid transparent; background: transparent; color: var(--ink-secondary);
+      padding: 6px 10px; border-radius: 9px; font-size: 13.5px; font-weight: 650;
+      display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; transition: all 0.14s;
+    }
+    .nav-btn:hover { background: var(--bg-hover); color: #fff; }
+    .nav-btn.active { background: var(--bg-elevated); color: #fff; border-color: var(--border-strong); }
+    .nav-btn.active svg { color: #ff8ef5; }
+    .nav-arrow { color: rgba(255,255,255,0.20); user-select: none; font-size: 12px; }
+
+    .topbar-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    .icon-only {
+      width: 36px; height: 36px; border-radius: 10px;
+      border: 1px solid var(--border); background: var(--bg-card); color: var(--ink-secondary);
+      display: grid; place-items: center; transition: all 0.14s;
+    }
+    .icon-only:hover { border-color: var(--border-strong); color: #fff; background: var(--bg-elevated); }
+    .icon-only.active { border-color: rgba(255,102,244,0.48); color: #fff; background: rgba(255,102,244,0.13); }
+
+    /* 3-Column Workspace */
+    .workspace-body {
+      display: grid; grid-template-columns: var(--left-w) minmax(0, 1fr) var(--right-w);
+      min-height: 0; transition: grid-template-columns 0.18s ease;
+    }
+    .workspace-body.left-collapsed { --left-w: 64px; }
+    .workspace-body.right-collapsed { --right-w: 0px; }
+
+    /* Left Persistent Rail */
+    .left-rail {
+      background: var(--bg-chrome); border-right: 1px solid var(--border);
+      display: flex; flex-direction: column; min-height: 0; overflow: hidden; transition: opacity 0.18s;
+    }
+    .left-rail.rail-dimmed { opacity: 0.56; }
+    .left-rail.rail-dimmed:hover { opacity: 0.94; }
+    .rail-dim-note {
+      font-size: var(--text-xs); color: var(--ink-secondary);
+      background: rgba(255,255,255,0.04); border-bottom: 1px solid var(--border);
+      padding: 7px 11px; line-height: 1.45;
+    }
+    .left-collapsed .rail-dim-note { display: none; }
+    .rail-head { padding: 10px 11px 7px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; }
+    .rail-title { font-size: var(--text-xs); font-weight: 800; color: var(--ink-muted); letter-spacing: 0.05em; }
+    .rail-all-link { border: none; background: transparent; color: var(--ink-muted); font-size: var(--text-xs); font-weight: 700; padding: 2px 6px; border-radius: 6px; }
+    .rail-all-link:hover { color: #fff; background: var(--bg-hover); }
+    .rail-all-link.active { color: var(--ink); }
+
+    .left-collapsed .rail-title, .left-collapsed .rail-all-link, .left-collapsed .bot-name,
+    .left-collapsed .bot-badge, .left-collapsed .bot-group-label, .left-collapsed .bot-del-mini,
+    .left-collapsed .add-bot-text { display: none; }
+    .left-collapsed .rail-head { justify-content: center; }
+    .left-collapsed .bot-item { justify-content: center; padding: 6px 0; }
+
+    .bot-list { flex: 1; overflow-y: auto; padding: 4px 7px 10px; display: flex; flex-direction: column; gap: 2px; }
+    .bot-group-label { font-size: var(--text-xs); font-weight: 700; padding: 8px 8px 3px; display: flex; justify-content: space-between; }
+    .bot-group-label.exec { color: var(--exec); }
+    .bot-group-label.review { color: var(--review); }
+    .bot-row { position: relative; display: flex; align-items: center; }
+    .bot-item {
+      width: 100%; border: 1px solid transparent; background: transparent;
+      border-radius: 10px; padding: 5.5px 7px;
+      display: flex; align-items: center; gap: 9px; text-align: left; transition: all 0.13s;
+    }
+    .bot-item:hover { background: var(--bg-hover); }
+    .bot-item.selected { background: var(--bg-elevated); border-color: var(--border-strong); }
+    .bot-item.hl-exec { background: var(--exec-bg); border-color: var(--exec-border); }
+    .bot-item.hl-review { background: var(--review-bg); border-color: var(--review-border); }
+    .bot-avatar {
+      width: 29px; height: 29px; border-radius: 8px;
+      display: grid; place-items: center; flex-shrink: 0; position: relative; border: 1px solid var(--border);
+    }
+    .bot-avatar.exec { color: var(--exec); background: var(--exec-bg); border-color: rgba(56,189,248,0.32); }
+    .bot-avatar.review { color: var(--review); background: var(--review-bg); border-color: rgba(251,146,60,0.34); }
+    .bot-dot {
+      position: absolute; right: -2px; bottom: -2px; width: 8px; height: 8px;
+      border-radius: 999px; border: 2px solid var(--bg-chrome); background: rgba(255,255,255,0.22);
+    }
+    .bot-dot.ok { background: var(--green); }
+    .bot-dot.warn { background: var(--amber); }
+    .bot-name { font-size: 13.5px; font-weight: 600; color: var(--ink); flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .bot-badge { font-size: var(--text-xs); font-weight: 800; padding: 1px 6px; border-radius: 999px; flex-shrink: 0; }
+    .bot-badge.warn { background: var(--amber-bg); color: var(--amber); }
+    .bot-badge.exec { background: var(--exec-bg); color: var(--exec); }
+    .bot-badge.review { background: var(--review-bg); color: var(--review); }
+    .bot-badge.count { background: rgba(255,255,255,0.08); color: var(--ink-secondary); }
+    .bot-del-mini {
+      position: absolute; right: 5px; top: 50%; transform: translateY(-50%);
+      border: 1px solid var(--red-border); background: #261618; color: var(--red);
+      border-radius: 6px; width: 21px; height: 21px; display: none; place-items: center; font-size: 13px; padding: 0;
+    }
+    .bot-row:hover .bot-del-mini { display: grid; }
+    .bot-row:hover .bot-badge { opacity: 0; }
+    .rail-foot { border-top: 1px solid var(--border); padding: 8px; }
+    .add-bot-btn {
+      width: 100%; border: 1px dashed var(--border-strong); background: transparent;
+      color: var(--ink-secondary); border-radius: 9px; padding: 6.5px; font-size: var(--text-sm); font-weight: 600;
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    }
+    .add-bot-btn:hover { border-color: rgba(255,102,244,0.65); color: #fff; background: rgba(255,102,244,0.08); }
+
+    /* Center Canvas */
+    .center { overflow-y: auto; min-width: 0; padding: 18px 22px 54px; background: var(--bg-canvas); }
+    .center.home-glow { background: var(--grad-soft), var(--bg-canvas); }
+    .page-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 13px; flex-wrap: wrap; }
+    .page-bar h1 { margin: 0; font-size: var(--text-2xl); font-weight: 800; letter-spacing: -0.02em; line-height: 1.25; }
+    h2 { margin: 0; font-size: var(--text-lg); font-weight: 750; }
+    h3 { margin: 0; font-size: var(--text-base); font-weight: 700; }
+    .sub { margin: 0; font-size: var(--text-sm); color: var(--ink-secondary); }
+    .tiny { font-size: var(--text-xs); color: var(--ink-muted); }
+
+    /* Cards & Controls */
+    .card { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--r-lg); padding: 15px 17px; }
+    .card-sm { padding: 12px 14px; border-radius: var(--r-md); }
+    .card-upstream { background: rgba(255,255,255,0.025); border: 1px dashed var(--border-strong); border-radius: var(--r-md); padding: 12px 15px; }
+    .card-evolution { background: rgba(192,132,252,0.06); border: 1px solid var(--purple-border); border-radius: var(--r-md); padding: 12px 15px; }
+    .card-hl-exec { border-color: var(--exec-border); box-shadow: inset 0 0 0 1px rgba(56,189,248,0.16); }
+    .card-hl-review { border-color: var(--review-border); box-shadow: inset 0 0 0 1px rgba(251,146,60,0.16); }
+
+    .btn {
+      border: 1px solid var(--border-strong); background: var(--bg-elevated); color: var(--ink);
+      border-radius: var(--r-sm); padding: 7px 12px; font-size: 13.5px; font-weight: 600;
+      display: inline-flex; align-items: center; justify-content: center; gap: 5px; white-space: nowrap; transition: all 0.14s;
+    }
+    .btn:hover { background: #2d2d36; border-color: rgba(255,255,255,0.28); }
+    .btn-grad { border: none; background: var(--grad); color: #fff; font-weight: 700; box-shadow: 0 4px 16px rgba(255,102,244,0.22); }
+    .btn-grad:hover { filter: brightness(1.08); }
+    .btn-green { background: var(--green-bg); border-color: var(--green-border); color: var(--green); }
+    .btn-amber { background: var(--amber-bg); border-color: var(--amber-border); color: var(--amber); }
+    .btn-red { background: var(--red-bg); border-color: var(--red-border); color: var(--red); }
+    .btn-purple { background: var(--purple-bg); border-color: var(--purple-border); color: #e9d5ff; }
+    .btn-ghost { background: transparent; border-color: transparent; color: var(--ink-secondary); }
+    .btn-ghost:hover { background: var(--bg-hover); color: #fff; }
+    .btn-sm { padding: 5px 10px; font-size: var(--text-sm); border-radius: 8px; }
+    .btn-lg { padding: 9px 17px; font-size: 14.5px; border-radius: 11px; }
+
+    .pill {
+      display: inline-flex; align-items: center; gap: 4px; font-size: var(--text-xs); font-weight: 700;
+      padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border);
+      background: rgba(255,255,255,0.05); color: var(--ink-secondary); white-space: nowrap;
+    }
+    .pill-green { background: var(--green-bg); border-color: var(--green-border); color: var(--green); }
+    .pill-amber { background: var(--amber-bg); border-color: var(--amber-border); color: var(--amber); }
+    .pill-red { background: var(--red-bg); border-color: var(--red-border); color: var(--red); }
+    .pill-exec { background: var(--exec-bg); border-color: var(--exec-border); color: var(--exec); }
+    .pill-review { background: var(--review-bg); border-color: var(--review-border); color: var(--review); }
+    .pill-purple { background: var(--purple-bg); border-color: var(--purple-border); color: #e9d5ff; }
+
+    .banner {
+      border-radius: var(--r-md); padding: 9px 13px; border: 1px solid var(--border);
+      font-size: var(--text-sm); display: flex; align-items: center; justify-content: space-between; gap: 9px; flex-wrap: wrap;
+    }
+    .banner-exec { background: var(--exec-bg); border-color: var(--exec-border); color: #bae6fd; }
+    .banner-amber { background: var(--amber-bg); border-color: var(--amber-border); color: #fde68a; }
+    .banner-red { background: var(--red-bg); border-color: var(--red-border); color: #fecaca; }
+    .banner-green { background: var(--green-bg); border-color: var(--green-border); color: #bbf7d0; }
+    .banner-purple { background: var(--purple-bg); border-color: var(--purple-border); color: #e9d5ff; }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 11px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+    .grid-6 { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
+    .split-60-40 { display: grid; grid-template-columns: minmax(0, 1.38fr) minmax(0, 1fr); gap: 11px; align-items: start; }
+    .stack { display: flex; flex-direction: column; gap: 11px; }
+    .row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+    .between { display: flex; align-items: center; justify-content: space-between; gap: 9px; flex-wrap: wrap; }
+
+    .field { display: flex; flex-direction: column; gap: 4px; }
+    .field label { font-size: var(--text-xs); font-weight: 700; color: var(--ink-secondary); }
+    input[type="text"], input[type="url"], input[type="number"], select, textarea {
+      width: 100%; background: var(--bg-elevated); border: 1px solid var(--border);
+      border-radius: 9px; padding: 7.5px 10px; font-size: 14px; outline: none; color: var(--ink);
+    }
+    .context-pill select {
+      width: auto; max-width: 185px; padding: 4px 2px; font-size: 13.5px; font-weight: 650;
+      background: transparent; border: none; border-radius: 0;
+    }
+    .context-pill select option { background: #1b1b20; color: #f5f5f4; }
+    input:focus, select:focus, textarea:focus { border-color: rgba(255,102,244,0.58); box-shadow: 0 0 0 3px rgba(255,102,244,0.14); }
+    textarea { resize: vertical; line-height: 1.55; }
+
+    .tabs {
+      display: inline-flex; gap: 3px; background: rgba(255,255,255,0.035);
+      border: 1px solid var(--border); padding: 3px; border-radius: 10px; margin-bottom: 11px; flex-wrap: wrap;
+    }
+    .tab-btn { border: none; background: transparent; color: var(--ink-secondary); padding: 5.5px 12px; border-radius: 8px; font-size: var(--text-sm); font-weight: 650; }
+    .tab-btn.active { background: var(--bg-elevated); color: #fff; }
+    .tab-btn:hover { color: #fff; }
+
+    .chip-wrap { display: flex; flex-wrap: wrap; gap: 6px; }
+    .chip {
+      display: inline-flex; align-items: center; gap: 5px; font-size: var(--text-xs); font-weight: 650;
+      padding: 3px 9px; border-radius: 999px; background: rgba(255,255,255,0.06);
+      border: 1px solid var(--border); color: var(--ink);
+    }
+    .chip button { border: none; background: transparent; color: var(--ink-muted); padding: 0; font-size: 13px; }
+    .chip button:hover { color: var(--red); }
+    .chip.exec { background: var(--exec-bg); border-color: var(--exec-border); color: var(--exec); }
+    .chip.review { background: var(--review-bg); border-color: var(--review-border); color: var(--review); }
+    .chip.red { background: var(--red-bg); border-color: var(--red-border); color: #fecaca; }
+
+    .kpi {
+      background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px;
+      padding: 12px 13px; display: flex; flex-direction: column; gap: 3px; text-align: left; transition: all 0.14s;
+    }
+    button.kpi:hover { border-color: var(--border-strong); background: var(--bg-elevated); }
+    .kpi.kpi-alert { border-color: var(--red-border); background: var(--red-bg); }
+    .kpi-label { font-size: var(--text-xs); color: var(--ink-muted); font-weight: 700; }
+    .kpi-val { font-size: 22px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.15; }
+    .kpi-sub { font-size: var(--text-xs); color: var(--ink-secondary); }
+
+    .home-hero {
+      padding: 22px 24px; border-radius: 18px; border: 1px solid var(--border);
+      background: rgba(27,27,32,0.74); text-align: center;
+      display: flex; flex-direction: column; align-items: center; gap: 9px; margin-bottom: 13px;
+    }
+    .home-hero h1 { font-size: 29px; letter-spacing: 0.04em; margin: 0; }
+    .home-tagline { font-size: 14.5px; font-weight: 600; color: var(--ink-secondary); margin: 0; }
+
+    .bar-track { height: 7px; background: rgba(255,255,255,0.08); border-radius: 999px; overflow: hidden; }
+    .bar-fill { height: 100%; border-radius: 999px; }
+
+    /* Target Tree */
+    .tree-branch {
+      margin-left: 14px; padding-left: 16px;
+      border-left: 2px solid var(--border-strong);
+      position: relative;
+    }
+    .tree-branch::before {
+      content: ""; position: absolute; left: -2px; top: 22px; width: 14px; height: 2px; background: var(--border-strong);
+    }
+
+    /* Workflow */
+    .preset-strip { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+    .preset-btn {
+      border: 1px solid var(--border); background: var(--bg-card); color: var(--ink-secondary);
+      border-radius: 9px; padding: 5.5px 11px; font-size: var(--text-sm); font-weight: 650; transition: all 0.14s;
+    }
+    .preset-btn:hover { border-color: var(--border-strong); color: #fff; }
+    .preset-btn.active { border-color: rgba(255,102,244,0.58); background: rgba(255,102,244,0.12); color: #fff; }
+    .wf-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(215px, 1fr)); gap: 10px; }
+    .wf-node {
+      background: var(--bg-card); border: 1.5px solid var(--border); border-radius: 13px;
+      padding: 12px 13px; cursor: pointer; display: flex; flex-direction: column; gap: 7px; transition: all 0.14s;
+    }
+    .wf-node:hover { border-color: var(--border-strong); }
+    .wf-node.selected { border-color: rgba(255,255,255,0.58); background: var(--bg-elevated); }
+    .wf-node.hl-exec { border-color: var(--exec-border); background: var(--exec-bg); }
+    .wf-node.hl-review { border-color: var(--review-border); background: var(--review-bg); }
+
+    /* Verify */
+    .telemetry-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+      background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px;
+      padding: 6px 11px; margin-bottom: 9px; font-size: var(--text-xs);
+    }
+    .verify-rail {
+      display: flex; align-items: center; gap: 4px; overflow-x: auto;
+      padding: 7px 9px; background: var(--bg-card); border: 1px solid var(--border);
+      border-radius: 11px; margin-bottom: 12px;
+    }
+    .v-node {
+      border: 1px solid var(--border); background: rgba(255,255,255,0.03);
+      border-radius: 7px; padding: 4px 7px; display: inline-flex; align-items: center; gap: 4px;
+      font-size: 12.5px; font-weight: 650; color: var(--ink-secondary); white-space: nowrap; flex-shrink: 0;
+    }
+    .v-node.active { border-color: #fff; color: #fff; background: var(--bg-elevated); }
+    .v-node.ok { border-color: var(--green-border); color: var(--green); }
+    .v-node.warn { border-color: var(--amber-border); background: var(--amber-bg); color: #fde68a; }
+
+    .check-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 9px;
+      padding: 8px 11px; background: var(--bg-elevated); border: 1px solid var(--border);
+      border-radius: 9px; font-size: var(--text-sm);
+    }
+    .ammo-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+    .ammo-box { background: rgba(56,189,248,0.07); border: 1px solid rgba(56,189,248,0.26); border-radius: 9px; padding: 8px 10px; font-size: var(--text-xs); }
+    .ammo-box strong { color: #bae6fd; display: block; margin-bottom: 2px; }
+
+    .stage-footer-nav {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      margin-top: 13px; padding-top: 12px; border-top: 1px solid var(--border); flex-wrap: wrap;
+    }
+
+    .block-tag {
+      font-size: 11px; font-weight: 800; letter-spacing: 0.04em; padding: 2px 7px;
+      border-radius: 6px; background: rgba(255,255,255,0.08); color: var(--ink-secondary);
+    }
+
+    .swatch { width: 24px; height: 24px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.24); flex-shrink: 0; }
+    .prod-card {
+      background: var(--bg-card); border: 1.5px solid var(--border); border-radius: 13px;
+      padding: 13px 14px; display: flex; flex-direction: column; gap: 8px;
+    }
+    .prod-card.active-prod { border-color: var(--green-border); background: rgba(74,222,128,0.05); }
+
+    /* Posters & Assets */
+    .poster-box {
+      height: 130px; border-radius: 10px; padding: 13px;
+      display: flex; flex-direction: column; justify-content: flex-end; color: #fff; position: relative;
+    }
+    .poster-1 { background: linear-gradient(135deg, #271a14 0%, #7c3f21 55%, #1c1310 100%); }
+    .poster-2 { background: linear-gradient(135deg, #102a38 0%, #0e7490 55%, #082f49 100%); }
+    .poster-3 { background: linear-gradient(135deg, #1e1b4b 0%, #4338ca 55%, #1e293b 100%); }
+    .poster-4 { background: linear-gradient(135deg, #2d1b2e 0%, #831843 55%, #1f2937 100%); }
+    .poster-pill { position: absolute; top: 8px; left: 8px; font-size: var(--text-xs); font-weight: 700; padding: 2px 8px; border-radius: 999px; background: rgba(0,0,0,0.5); }
+    .lineage-mini { display: flex; align-items: center; gap: 3px; flex-wrap: wrap; }
+    .lineage-dot {
+      border: 1px solid var(--border); background: rgba(255,255,255,0.04); color: var(--ink-secondary);
+      border-radius: 5px; font-size: var(--text-xs); font-weight: 700; padding: 1px 6px;
+    }
+    .lineage-dot.ok { border-color: var(--green-border); color: var(--green); background: var(--green-bg); }
+    .lineage-dot.warn { border-color: var(--amber-border); color: var(--amber); background: var(--amber-bg); }
+
+    /* Right Harness AI Rail */
+    .right-rail {
+      background: var(--bg-chrome); border-left: 1px solid var(--border);
+      display: flex; flex-direction: column; min-height: 0; overflow: hidden;
+    }
+    .right-collapsed .right-rail { border-left: none; }
+    .chat-head { padding: 10px 12px 8px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 7px; }
+    .harness-card {
+      background: rgba(255,255,255,0.03); border: 1px solid rgba(255,102,244,0.32);
+      border-radius: 10px; padding: 8px 10px; font-size: 12px; display: flex; flex-direction: column; gap: 3px; line-height: 1.45;
+    }
+    .harness-row { display: flex; gap: 6px; align-items: flex-start; }
+    .harness-k { color: var(--ink-muted); font-weight: 700; width: 54px; flex-shrink: 0; }
+    .harness-v { color: var(--ink-secondary); flex: 1; }
+    .right-tabs {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 3px;
+      background: rgba(255,255,255,0.035); border: 1px solid var(--border); padding: 2px; border-radius: 9px;
+    }
+    .right-tab {
+      border: none; background: transparent; color: var(--ink-secondary);
+      padding: 5px 6px; border-radius: 7px; font-size: 12.5px; font-weight: 700;
+    }
+    .right-tab.active { background: var(--bg-elevated); color: #fff; }
+
+    .chat-messages { flex: 1; overflow-y: auto; padding: 11px 12px; display: flex; flex-direction: column; gap: 9px; }
+    .msg { border-radius: 11px; padding: 9px 11px; font-size: var(--text-sm); line-height: 1.5; border: 1px solid var(--border); }
+    .msg.user { background: var(--bg-elevated); align-self: flex-end; max-width: 92%; border-color: var(--border-strong); }
+    .msg.ai { background: rgba(255,255,255,0.035); }
+    .msg-label { font-size: 11.5px; font-weight: 700; color: var(--ink-muted); margin-bottom: 3px; }
+    .proposal-card {
+      margin-top: 8px; background: #15151a; border: 1px solid rgba(255,102,244,0.42);
+      border-radius: 10px; padding: 9px 10px; font-size: 12.5px; display: flex; flex-direction: column; gap: 6px;
+    }
+    .proposal-card.guard { border-color: var(--amber-border); background: rgba(251,191,36,0.07); }
+    .chat-quick { padding: 7px 12px 0; display: flex; flex-wrap: wrap; gap: 5px; }
+    .quick-chip {
+      border: 1px solid var(--border); background: rgba(255,255,255,0.035);
+      color: var(--ink-secondary); border-radius: 999px; padding: 3.5px 9px; font-size: 12px; text-align: left;
+    }
+    .quick-chip:hover { border-color: rgba(255,102,244,0.5); color: #fff; }
+    .chat-input-wrap { padding: 8px 12px 12px; border-top: 1px solid var(--border); margin-top: 6px; }
+    .chat-input-row { display: flex; gap: 6px; align-items: flex-end; }
+    .chat-input-row textarea { min-height: 44px; max-height: 100px; padding: 8px 10px; font-size: 13.5px; }
+
+    /* Table */
+    .hist-table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
+    .hist-table th { text-align: left; padding: 8px 8px; color: var(--ink-muted); font-weight: 700; border-bottom: 1px solid var(--border); font-size: var(--text-xs); }
+    .hist-table td { padding: 8.5px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+    .hist-table tr.cur-row td { background: rgba(74,222,128,0.05); }
+
+    /* Overlay & Toast */
+    .backdrop {
+      position: fixed; inset: 0; background: rgba(0,0,0,0.62); backdrop-filter: blur(4px);
+      z-index: 80; display: flex; justify-content: flex-end;
+    }
+    .backdrop.center-modal { justify-content: center; align-items: center; padding: 20px; }
+    .drawer { width: min(460px, 95vw); height: 100%; background: var(--bg-card); border-left: 1px solid var(--border-strong); display: flex; flex-direction: column; }
+    .drawer-head { padding: 15px 18px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
+    .drawer-body { padding: 14px 18px; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 8px; }
+    .drawer-foot { padding: 12px 18px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; gap: 8px; }
+    .modal { width: min(520px, 95vw); background: var(--bg-card); border: 1px solid var(--border-strong); border-radius: 17px; padding: 20px; }
+    .opt-card { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--border); background: var(--bg-elevated); border-radius: 10px; padding: 9px 12px; cursor: pointer; }
+    .opt-card.checked { border-color: rgba(255,102,244,0.58); background: rgba(255,102,244,0.10); }
+
+    .toast {
+      position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+      background: #24242c; border: 1px solid var(--border-strong); color: #fff;
+      padding: 9px 17px; border-radius: 999px; font-size: var(--text-sm); font-weight: 600; z-index: 100;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+    }
+    .toast.ok { border-color: var(--green-border); color: #bbf7d0; }
+    .toast.warn { border-color: var(--amber-border); color: #fde68a; }
+    .toast.err { border-color: var(--red-border); color: #fecaca; }
+
+    @media (max-width: 1240px) {
+      .grid-6 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .grid-3, .split-60-40, .ammo-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <!-- Top Bar: Team BACK in main nav! -->
+    <header class="topbar">
+      <div class="brand-left">
+        <button class="brand-logo-btn" onclick="goTab('home')" title="MANGO-PI 首頁" aria-label="MANGO-PI 首頁" id="logoSlot"></button>
+        <button class="icon-only" id="toggleLeftBtn" onclick="toggleLeftRail()" title="收合／展開 AI 團隊" aria-label="切換團隊欄"></button>
+      </div>
+
+      <div class="context-pill">
+        <select id="clientSel" onchange="onClientSelectChange(this.value)" aria-label="選擇客戶"></select>
+        <span class="context-sep">›</span>
+        <select id="targetSel" onchange="switchProject(this.value)" aria-label="選擇專案名稱"></select>
+      </div>
+
+      <nav class="topnav" id="topnav" aria-label="核心導覽"></nav>
+
+      <div class="topbar-right">
+        <button class="icon-only" id="setupNavBtn" onclick="goTab('setup')" title="系統設定與備份（含原儲存目錄）" aria-label="系統設定與備份"></button>
+        <button class="icon-only active" id="toggleRightBtn" onclick="toggleRightRail()" title="AI Harness 與情報回填 (⌘J)" aria-label="AI 對話"></button>
+      </div>
+    </header>
+
+    <div class="workspace-body" id="workspaceBody">
+      <!-- Left Persistent 12-Bot Rail -->
+      <aside class="left-rail" id="leftRail">
+        <div class="rail-head">
+          <span class="rail-title">AI 團隊</span>
+          <button class="rail-all-link active" id="clearBotBtn" onclick="selectBot(null)" title="取消選取角色">全部</button>
+        </div>
+        <div class="rail-dim-note hidden" id="railDimNote">系統設定為全域範圍；點角色會切至「Team」編輯該角色。</div>
+        <div class="bot-list" id="botList"></div>
+        <div class="rail-foot">
+          <button class="add-bot-btn" id="addBotBtn" onclick="openAddBotModal()" title="新增角色"></button>
+        </div>
+      </aside>
+
+      <!-- Center Dynamic Canvas -->
+      <main class="center home-glow" id="centerCanvas"></main>
+
+      <!-- Right Scoped Harness AI & Intelligence Parameter Backfill -->
+      <aside class="right-rail">
+        <div class="chat-head">
+          <div class="between">
+            <strong style="font-size:13.5px;" id="rightTitle">AI Harness 控制台</strong>
+            <div class="row" style="gap:4px;">
+              <button class="icon-only" style="width:27px;height:27px;" id="clearChatBtn" onclick="clearChat()" title="清空對話" aria-label="清空對話"></button>
+              <button class="icon-only" style="width:27px;height:27px;" id="closeChatBtn" onclick="toggleRightRail()" title="收合 (⌘J)" aria-label="收合"></button>
+            </div>
+          </div>
+
+          <!-- Always-Visible Harness Scope Card -->
+          <div class="harness-card" id="harnessCard"></div>
+
+          <div class="right-tabs">
+            <button class="right-tab" id="rtIntel" onclick="state.rightMode='intel';renderChat()">情報消化回填</button>
+            <button class="right-tab" id="rtCollab" onclick="state.rightMode='collab';renderChat()">協作修訂／建技能</button>
+          </div>
+        </div>
+        <div class="chat-messages" id="chatMessages"></div>
+        <div class="chat-quick" id="chatQuick"></div>
+        <div class="chat-input-wrap">
+          <div class="chat-input-row">
+            <textarea id="chatInput" placeholder="貼上原始情報或輸入指令…" onkeydown="if(event.key==='Enter'&&(event.metaKey||event.ctrlKey)){sendChat();}"></textarea>
+            <button class="btn btn-grad" style="height:44px;" onclick="sendChat()" title="發送 (⌘Enter)">送出</button>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <div id="overlayRoot" class="hidden"></div>
+  <div id="toastRoot" class="hidden"></div>
+
+  <script>
+    const MANGO_MARK = (size = 28) => `
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="${size}" height="${size}" aria-hidden="true">
+        <defs>
+          <linearGradient id="mgG_${size}" x1="18%" y1="8%" x2="86%" y2="86%">
+            <stop offset="0%" stop-color="#fe8700" /><stop offset="30%" stop-color="#ff1a24" />
+            <stop offset="60%" stop-color="#ff52c8" /><stop offset="100%" stop-color="#4b73ff" />
+          </linearGradient>
+          <mask id="mgM_${size}">
+            <rect width="512" height="512" fill="black" />
+            <path d="M294 64 C394 64, 444 156, 424 268 C404 382, 314 452, 168 456 C130 456, 98 440, 82 414 C68 392, 68 360, 82 326 C100 284, 118 242, 130 198 C150 122, 200 64, 294 64 Z" fill="white" />
+            <path d="M108 238 C156 172, 216 170, 292 174 C364 178, 408 162, 434 128" fill="none" stroke="black" stroke-width="38" stroke-linecap="round" />
+            <path d="M226 184 C214 286, 190 374, 116 440" fill="none" stroke="black" stroke-width="36" stroke-linecap="round" />
+            <path d="M326 184 C308 278, 298 358, 344 418" fill="none" stroke="black" stroke-width="36" stroke-linecap="round" />
+          </mask>
+        </defs>
+        <g mask="url(#mgM_${size})"><rect width="512" height="512" fill="url(#mgG_${size})" /></g>
+      </svg>`;
+
+    const ICONS = {
+      menu: `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg>`,
+      home: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/></svg>`,
+      team: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 19.5c0-3.2 2.9-5.5 6.5-5.5s6.5 2.3 6.5 5.5"/><circle cx="17" cy="9" r="2.5"/><path d="M18 14.5c2 .5 3.5 2.2 3.5 4.5"/></svg>`,
+      target: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/></svg>`,
+      workflow: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="6" height="6" rx="1.5"/><rect x="15" y="4" width="6" height="6" rx="1.5"/><rect x="9" y="14" width="6" height="6" rx="1.5"/><path d="M9 7h6M18 10v2a2 2 0 0 1-2 2h-1M6 10v2a2 2 0 0 0 2 2h1"/></svg>`,
+      verify: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7.5 3.5V12c0 4.8-3.2 8-7.5 9.5C7.7 20 4.5 16.8 4.5 12V6.5L12 3z"/><path d="M8.5 12.5l2.3 2.3 4.7-4.8"/></svg>`,
+      assets: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 15l-4.5-4.5L7 20"/></svg>`,
+      setup: `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
+      chat: `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-8 8H5l-2 2v-4a8 8 0 1 1 18-6z"/></svg>`,
+      trash: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>`,
+      close: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`,
+      plus: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`,
+      personExec: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="7.5" r="3.5"/><path d="M5 19.5c0-3.6 3.1-6 7-6s7 2.4 7 6"/></svg>`,
+      personReview: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="7.5" r="3.3"/><path d="M3.5 19.5c0-3.4 2.9-5.8 6.5-5.8 1.4 0 2.7.3 3.8.9"/><path d="M18 11.5l3.5 1.4v3c0 2.2-1.4 3.7-3.5 4.4-2.1-.7-3.5-2.2-3.5-4.4v-3l3.5-1.4z"/></svg>`,
+    };
+
+    // 6 Core Tabs (Team restored directly in Top Bar!)
+    const MAIN_NAV = [
+      { id: "home", label: "Home", icon: ICONS.home },
+      { id: "team", label: "Team", icon: ICONS.team },
+      { id: "target", label: "Target", icon: ICONS.target },
+      { id: "workflow", label: "Workflow", icon: ICONS.workflow },
+      { id: "verify", label: "Verify", icon: ICONS.verify },
+      { id: "assets", label: "Assets", icon: ICONS.assets },
+    ];
+
+    const MODEL_SLOTS = ["策略推理主力", "創意文案主力", "高速低價", "視覺品檢 (VLM)"];
+
+    const SCALE_OPTIONS = [
+      { id: "300k", label: "年目標 30 萬（利基深耕・高轉換）", note: "小眾精準即可達標，重視口碑與回購。" },
+      { id: "10m", label: "年目標 1,000 萬（區域擴張・多渠道）", note: "需建立穩定獲客漏斗與 3 組以上切角。" },
+      { id: "100m", label: "年目標 1 億（大眾破圈・品類擴張）", note: "小眾盤子裝不下，必須擴大市場人群邊界與心智卡位。" },
+    ];
+
+    // Neutral fictional demo clients (Zero pollution)
+    const INITIAL_CLIENTS = {
+      nordic: {
+        id: "nordic",
+        name: "Nordic Roast（示範）",
+        domain: "nordic-roast.example",
+        credNs: "CLIENT_NORDIC_POSTIZ_KEY",
+        brand: {
+          bannedWords: ["保證", "第一名", "終身免費", "永久", "立即見效"],
+          blockedChannels: ["付費廣告"],
+          tone: "專業克制、具體描繪風味與日常情境，避免誇飾與驚嘆號。",
+          colors: ["#7c3f21", "#f59e0b", "#fef3c7"],
+          fontNote: "Noto Sans TC（OFL 商業授權）",
+        },
+        subject: {
+          mode: "url",
+          url: "https://nordic-roast.example/",
+          scaleId: "10m",
+          products: [
+            { id: "p-starter", name: "入門風味體驗盒", price: "NT$ 490 / 盒", summary: "3 款當季單品掛耳與沖煮卡，免買器材試出偏好。", selected: true },
+            { id: "p-sub", name: "雙週自動續訂方案", price: "NT$ 780 / 期", summary: "每兩週新鮮烘焙直送 250g，可隨時暫停。", selected: false },
+            { id: "p-corp", name: "企業客製濾掛禮盒", price: "30 盒起訂", summary: "附企業賀卡與風味說明卡，適合採購贈禮。", selected: false },
+          ],
+        },
+        projects: [
+          { id: "prj-spring", name: "2026 春季新品訂閱推廣", productId: "p-starter", status: "active", updatedAt: "今天 14:20", note: "主力打入門盒轉換再導入續訂。" },
+          { id: "prj-mid", name: "2026 中秋企業禮盒檔期", productId: "p-corp", status: "archived", updatedAt: "2026-09-12", note: "鎖定福委會與採購詢價。" },
+          { id: "prj-winter", name: "2026 冬季節慶限量組", productId: "p-sub", status: "completed", updatedAt: "2026-12-01", note: "開箱短影音切角表現最佳。" },
+        ],
+      },
+      pulsefit: {
+        id: "pulsefit",
+        name: "PulseFit（示範）",
+        domain: "pulsefit.example",
+        credNs: "CLIENT_PULSEFIT_POSTIZ_KEY",
+        brand: {
+          bannedWords: ["保證", "根治", "零風險", "第一名"],
+          blockedChannels: ["Email 名單信"],
+          tone: "親切務實、強調低門檻持續習慣，不製造焦慮。",
+          colors: ["#0e7490", "#38bdf8", "#0f172a"],
+          fontNote: "Noto Sans TC（OFL 商業授權）",
+        },
+        subject: {
+          mode: "product",
+          url: "14 天新手啟動課表",
+          scaleId: "300k",
+          products: [
+            { id: "p-14day", name: "14 天新手啟動課表", price: "NT$ 690 / 買斷", summary: "每天 15 分鐘無器材訓練影片。", selected: true },
+          ],
+        },
+        projects: [
+          { id: "prj-ny", name: "2026 新年重啟運動挑戰", productId: "p-14day", status: "active", updatedAt: "昨天 18:05", note: "主打下班 15 分鐘零門檻。" },
+        ],
+      },
+    };
+
+    const CURATED_SKILLS = [
+      { id: "market-ceiling", name: "市場天花板與賽道評估", cat: "市場總監" },
+      { id: "competitive-landscape", name: "競爭格局與心智卡位", cat: "市場總監" },
+      { id: "reverse-engineer-marketing", name: "行銷逆向拆解", cat: "市場總監" },
+      { id: "four-axis-positioning", name: "四維賣法建構", cat: "產品經理" },
+      { id: "offers", name: "價值主張與 Offer 設計", cat: "產品經理" },
+      { id: "objection-handling", name: "抗拒點拆彈與證據鏈", cat: "產品經理" },
+      { id: "landing-wireframe", name: "5 屏說服線框與簡報", cat: "行銷企劃" },
+      { id: "content-strategy", name: "導流切角與分發策略", cat: "行銷企劃" },
+      { id: "fab-copywriting", name: "FAB 利益轉譯寫作", cat: "文案設計" },
+      { id: "social", name: "依載體社群改寫", cat: "文案設計" },
+      { id: "copy-editing", name: "Seven Sweeps 去 AI 味", cat: "文案審查" },
+      { id: "visual-hierarchy", name: "視覺層級與安全留白", cat: "美術設計" },
+      { id: "video", name: "短影音腳本與分鏡", cat: "影音導演" },
+      { id: "funnel-attribution", name: "漏斗斷點歸因分析", cat: "分發營運" },
+      { id: "marketing-council", name: "反對派壓力測試", cat: "定位審查" },
+    ];
+    const EXTRA_SKILLS = [
+      { id: "pricing-psychology", name: "定價心理學", risk: "含互動提問（無頭模式自動壓制）" },
+      { id: "ab-testing", name: "A/B 實驗判讀", risk: "進階技能" },
+    ];
+
+    const DEFAULT_BOTS = [
+      {
+        id: "market-director", name: "市場總監", role: "管方向與戰場邊界（不越權決定預算）",
+        kind: "exec", slot: "策略推理主力", refVlm: false, stageHome: "S1",
+        owns: "在業主給定的年度規模目標下，決定打哪個市場戰場、鎖定與排除哪些人群、確立競品心智空缺並建立 Target 標的。",
+        handoff: "《市場方向與戰場邊界書》（給產品經理）",
+        intelType: "看「面」：品類天花板、賽道趨勢、對手心智佔位、人群盤子大小。",
+        skills: ["market-ceiling", "competitive-landscape", "reverse-engineer-marketing"],
+        personality: "以規模適配與客觀證據劃定邊界，方向不對就果斷排除小眾陷阱。",
+        maxTurns: 14, maxUsd: 0.14, canSearch: true, retryCap: 2, vlmMin: 0, status: "ok",
+        stats: { active: 1, rateLabel: "方向一次通過率", rate: "89%", total: 24, avgCost: "$0.018", reasons: [["盤子裝不下年度目標", 46], ["競品心智分析不足", 31], ["排除人群模糊", 23]] },
+      },
+      {
+        id: "product-manager", name: "產品經理", role: "把商品定義成非買不可的解決方案",
+        kind: "exec", slot: "策略推理主力", refVlm: false, stageHome: "S2",
+        owns: "在市場總監劃定的戰場與人群內，定義四維賣法軸、建立證據鏈、SKU 門檻與客戶真實抗拒點拆彈邏輯。",
+        handoff: "《產品價值與賣法定義書》（給行銷企劃）",
+        intelType: "看「點」：客戶為何掏錢／為何猶豫、對手哪裡難用、拿什麼證據讓他相信。",
+        skills: ["four-axis-positioning", "offers", "objection-handling"],
+        personality: "絕不交空泛規格表；每個承諾必須附帶可驗證證據與抗拒點回應。",
+        maxTurns: 14, maxUsd: 0.12, canSearch: false, retryCap: 2, vlmMin: 0, status: "ok",
+        stats: { active: 1, rateLabel: "定位一次通過率", rate: "85%", total: 19, avgCost: "$0.015", reasons: [["缺少客觀證據鏈", 48], ["未列真實抗拒點", 32], ["SKU 門檻不明", 20]] },
+      },
+      {
+        id: "strategist", name: "行銷企劃", role: "承上啟下作戰樞紐（藍圖・分發・反應）",
+        kind: "exec", slot: "策略推理主力", refVlm: false, stageHome: "S3",
+        owns: "消化賣法與抗拒點，產出 5 屏說服線框圖、溝通切角與載體執行簡報，統籌宣傳分發並盯市場反饋調整打法。",
+        handoff: "《導流、說服架構與分發作戰藍圖》（給文案・美術・影音）",
+        intelType: "看「戰場反應」：渠道動向、切角 CTR 變化、留言與負評切入點。",
+        skills: ["landing-wireframe", "content-strategy"],
+        personality: "禁止「要吸睛、要高級」等廢話；每個載體必須有唯一溝通目標。",
+        maxTurns: 14, maxUsd: 0.12, canSearch: false, retryCap: 2, vlmMin: 0, status: "ok",
+        stats: { active: 1, rateLabel: "企劃一次通過率", rate: "90%", total: 21, avgCost: "$0.012", reasons: [["載體簡報過於模糊", 45], ["漏排分發節奏", 30], ["誤排禁發渠道", 25]] },
+      },
+      {
+        id: "copywriter", name: "文案設計", role: "用正向彈藥產出依載體分流的定稿文案",
+        kind: "exec", slot: "創意文案主力", refVlm: false, stageHome: "S4",
+        owns: "在企劃骨架與上游賣法／抗拒點彈藥上，分別撰寫社群貼文、海報字案、輪播腳本與短影音口播。",
+        handoff: "《依載體定稿文案與腳本》（給美術與影音）",
+        intelType: "接收上游核准彈藥，不自行猜測產品規格與定價。",
+        skills: ["fab-copywriting", "social"],
+        personality: "80% 聚焦創造對外傳播價值，紅線由後置安檢攔截，不在網站原文裡打轉。",
+        maxTurns: 14, maxUsd: 0.08, canSearch: false, retryCap: 2, vlmMin: 0, status: "warn",
+        stats: { active: 2, rateLabel: "一次通過率", rate: "76%", total: 86, avgCost: "$0.006", reasons: [["命中禁用詞／驚嘆號", 46], ["AI 腔套話過重", 34], ["超過載體字數限制", 20]] },
+      },
+      {
+        id: "art-director", name: "美術設計", role: "視覺層級、質感匹配定價與素材包",
+        kind: "exec", slot: "創意文案主力", refVlm: true, stageHome: "S5",
+        owns: "依企劃簡報與定稿字案，產出視覺設計單、手機易讀排版與多尺寸廣告圖。",
+        handoff: "《視覺稿與多尺寸素材包》（給分發營運）",
+        intelType: "對齊定價區間、主標字數與安全留白，不做廉價拍賣風。",
+        skills: ["visual-hierarchy"],
+        personality: "眼睛 1 秒看主標、2 秒看產品、3 秒看 CTA；忠於定稿不擅改字案。",
+        maxTurns: 14, maxUsd: 0.15, canSearch: false, retryCap: 2, vlmMin: 0, status: "warn",
+        stats: { active: 3, rateLabel: "一次通過率", rate: "80%", total: 52, avgCost: "$0.022", reasons: [["主標塞字過多", 43], ["遮擋產品主體", 34], ["對比度不足", 23]] },
+      },
+      {
+        id: "video-director", name: "影音導演", role: "腳本 → 故事 → 分鏡 → 關鍵幀交付包",
+        kind: "exec", slot: "創意文案主力", refVlm: false, stageHome: "S5",
+        owns: "依短影音口播稿完成文字定案（Gate V1）與分鏡關鍵幀總檢（Gate V2），打包 flow_package/。",
+        handoff: "《影音導演交付包》（給分發營運或外部製作）",
+        intelType: "開場 3 秒鉤子與畫面節奏，文字低成本確認後才進生圖。",
+        skills: ["video"],
+        personality: "嚴守雙關卡節奏，未核准文字腳本絕不燒錢生成關鍵幀。",
+        maxTurns: 14, maxUsd: 0.16, canSearch: false, retryCap: 2, vlmMin: 0, status: "idle",
+        stats: { active: 1, rateLabel: "一次通過率", rate: "82%", total: 11, avgCost: "$0.029", reasons: [["前 3 秒鉤子弱", 52], ["分鏡節奏過碎", 28], ["缺轉場提示", 20]] },
+      },
+      {
+        id: "distribution-ops", name: "分發營運專員", role: "授權發行執行 ＋ 漏斗監測與輿情回收",
+        kind: "exec", slot: "高速低價", refVlm: false, stageHome: "S6",
+        owns: "執行企劃的分發排程、商業授權總檢、UTM 與草稿推送，並回填漏斗數據與輿情斷點歸因。",
+        handoff: "《草稿發行清單》＋《漏斗斷點歸因與修正工單》",
+        intelType: "真實流量漏斗（曝光→CTR→跳出→捲動→加購→結帳）與留言客訴。",
+        skills: ["funnel-attribution"],
+        personality: "嚴守預設僅推草稿的安全鎖；用數據斷點指認責任關卡，絕不甩鍋。",
+        maxTurns: 12, maxUsd: 0.05, canSearch: false, retryCap: 1, vlmMin: 0, status: "idle",
+        stats: { active: 1, rateLabel: "執行準點率", rate: "96%", total: 33, avgCost: "$0.004", reasons: [["UTM 參數缺漏", 55], ["外部素材授權未清", 30], ["死鏈警告", 15]] },
+      },
+      {
+        id: "pos-auditor", name: "定位審查官", role: "挑戰市場邊界與產品證據鏈",
+        kind: "review", slot: "策略推理主力", refVlm: false, stageHome: "S2",
+        owns: "獨立審查 S1 方向是否裝得下規模目標，以及 S2 賣點是否有客觀證據與抗拒點拆彈。",
+        handoff: "《PASS / REVISE 審查裁決》",
+        intelType: "反對派壓力測試角度，禁直接修改草稿。",
+        skills: ["marketing-council"],
+        personality: "專抓空泛承諾、規模錯配與偽需求假設。",
+        maxTurns: 10, maxUsd: 0.08, canSearch: false, retryCap: 2, vlmMin: 0, status: "ok",
+        stats: { active: 1, rateLabel: "攔截率", rate: "34%", total: 43, avgCost: "$0.009", reasons: [["承諾無證據", 44], ["市場規模錯配", 36], ["未答抗拒點", 20]] },
+      },
+      {
+        id: "strat-auditor", name: "企劃審查官", role: "嚴查模糊 Brief 與漏斗斷點",
+        kind: "review", slot: "策略推理主力", refVlm: false, stageHome: "S3",
+        owns: "擋下任何寫著「要吸睛／要高級」的空泛簡報，確認線框順序、載體規格與分發排程齊全。",
+        handoff: "《PASS / REVISE 審查裁決》",
+        intelType: "轉換路徑完整度檢查。",
+        skills: ["landing-wireframe"],
+        personality: "讓文案與美術不需要靠猜就能開工。",
+        maxTurns: 10, maxUsd: 0.07, canSearch: false, retryCap: 2, vlmMin: 0, status: "ok",
+        stats: { active: 0, rateLabel: "攔截率", rate: "27%", total: 27, avgCost: "$0.007", reasons: [["Brief 含模糊形容詞", 51], ["漏填分發渠道", 29], ["缺追蹤指標", 20]] },
+      },
+      {
+        id: "copy-auditor", name: "文案審查官", role: "去 AI 味、FAB 轉譯與紅線合規",
+        kind: "review", slot: "創意文案主力", refVlm: false, stageHome: "S4",
+        owns: "配合後置機械紅線，逐句審查是否 3 秒看懂利益、是否觸犯禁用詞或自嗨講規格。",
+        handoff: "《PASS / REVISE 審查裁決》＋規則升級提案",
+        intelType: "高頻違規詞統計與語氣一致性。",
+        skills: ["copy-editing"],
+        personality: "只砍套話與誇飾，不壓抑正常賣點傳播。",
+        maxTurns: 10, maxUsd: 0.06, canSearch: false, retryCap: 2, vlmMin: 0, status: "warn",
+        stats: { active: 2, rateLabel: "攔截率", rate: "41%", total: 94, avgCost: "$0.004", reasons: [["驚嘆號／禁用詞", 49], ["AI 味冗長句", 31], ["缺清楚 CTA", 20]] },
+      },
+      {
+        id: "brief-auditor", name: "視覺構想審查官", role: "出圖前審查字數、構圖與質感",
+        kind: "review", slot: "策略推理主力", refVlm: false, stageHome: "S5",
+        owns: "在燒錢生圖前先擋下塞太多字、偏離定稿文案或質感不符定價的設計單與分鏡。",
+        handoff: "《PASS / REVISE 審查裁決》",
+        intelType: "視覺層級與字數安全規範。",
+        skills: ["visual-hierarchy"],
+        personality: "省下每一次沒有意義的重繪浪費。",
+        maxTurns: 10, maxUsd: 0.07, canSearch: false, retryCap: 2, vlmMin: 0, status: "ok",
+        stats: { active: 1, rateLabel: "攔截率", rate: "29%", total: 58, avgCost: "$0.006", reasons: [["標題超過 12 字", 44], ["偏離文案重點", 33], ["留白不足 30%", 23]] },
+      },
+      {
+        id: "vlm-qa", name: "成品品檢官", role: "看圖抓錯字、遮擋與比例錯誤",
+        kind: "review", slot: "視覺品檢 (VLM)", refVlm: true, stageHome: "S5",
+        owns: "實際讀取成圖檢驗繁中錯字、主體遮擋、對比度與尺寸比例。",
+        handoff: "《視覺評分與重繪判定》",
+        intelType: "成圖像素級檢查。",
+        skills: ["visual-hierarchy"],
+        personality: "連續 2 次錯字自動建議降級為精準排版。",
+        maxTurns: 10, maxUsd: 0.14, canSearch: false, retryCap: 2, vlmMin: 82, status: "idle",
+        stats: { active: 1, rateLabel: "攔截率", rate: "22%", total: 49, avgCost: "$0.019", reasons: [["繁中錯字／變形", 47], ["文案壓住主體", 31], ["尺寸比例不符", 22]] },
+      },
+    ];
+
+    const DEFAULT_WORKFLOW = [
+      { id: "S1", short: "方向", name: "市場方向與戰場邊界", maker: "market-director", reviewers: ["pos-auditor"], status: "ok", deliverable: "《市場方向與戰場邊界書》" },
+      { id: "S2", short: "價值", name: "產品價值與賣法定義", maker: "product-manager", reviewers: ["pos-auditor"], status: "ok", deliverable: "《產品價值與賣法定義書》" },
+      { id: "S3", short: "企劃", name: "導流、線框與分發藍圖", maker: "strategist", reviewers: ["strat-auditor"], status: "ok", deliverable: "《導流、說服架構與分發藍圖》" },
+      { id: "S4", short: "文案", name: "依載體定稿文案與腳本", maker: "copywriter", reviewers: ["copy-auditor"], status: "warn", deliverable: "《依載體定稿文案與腳本》" },
+      { id: "S5", short: "視覺", name: "視覺設計與影音交付包", maker: "art-director", reviewers: ["brief-auditor", "vlm-qa"], status: "warn", deliverable: "《視覺稿、素材包與影音包》" },
+      { id: "S6", short: "分發", name: "授權總檢與草稿推送", maker: "distribution-ops", reviewers: [], status: "idle", deliverable: "《授權確認與草稿發行包》" },
+      { id: "S7", short: "歸因", name: "漏斗監測與輿情回灌", maker: "distribution-ops", reviewers: [], status: "idle", deliverable: "《斷點歸因與修正工單》" },
+    ];
+
+    const TASK_PRESETS = [
+      { id: "full", label: "完整 7 關", note: "完整走完商業轉譯 → 發行 → 漏斗歸因閉環。", ids: ["S1","S2","S3","S4","S5","S6","S7"] },
+      { id: "lite", label: "快閃 4 關", note: "繼承已定案 S1/S2 基準，精簡執行 S3/S4/S5/S6。", ids: ["S3","S4","S5","S6"] },
+      { id: "adhoc", label: "單點文案 2 關", note: "鎖定上游彈藥快照，快速產出單批文案並推送草稿。", ids: ["S4","S6"] },
+      { id: "visual", label: "純視覺補圖 3 關", note: "直接引用既有核准文案出圖與授權入庫。", ids: ["S5","S6","S7"] },
+      { id: "video", label: "影音專案 5 關", note: "啟用 S5B 雙關卡（V1 腳本＋V2 分鏡關鍵幀）。", ids: ["S2","S3","S4","S5","S6"] },
+    ];
+
+    const FUNNEL_SCENARIOS = {
+      A: {
+        label: "情境 A：曝光趨近於零",
+        metrics: { imp: "120", ctr: "—", bounce: "—", scroll: "—", cart: "—", checkout: "—" },
+        badMetric: "imp",
+        culpritStage: "S3",
+        culpritRole: "行銷企劃（＋市場總監確認方向）",
+        diagnosis: "完全沒有曝光，與文案、美術設計完全無關！原因通常是沒規劃導流機制，或市場方向／推廣規模未對齊。",
+        actionLabel: "產生 S3 導流補件工單並跳轉 →",
+        ticketText: "漏斗診斷：曝光趨近於零，請立即補齊外部導流渠道與首波 3 組引流切角，暫緩重畫視覺圖。",
+      },
+      B: {
+        label: "情境 B：滑不到一半就離開",
+        metrics: { imp: "42,000", ctr: "2.6%", bounce: "41%", scroll: "28%", cart: "1.1%", checkout: "62%" },
+        badMetric: "scroll",
+        culpritStage: "S4",
+        culpritRole: "文案設計（次查 S3 線框節奏）",
+        diagnosis: "點擊進站正常（2.6%），但捲動深度僅 28%。消費者在前段覺得「太囉唆、跟我沒關係」，需把規格轉成利益（FAB）並精簡段落。",
+        actionLabel: "產生 S4 文案改寫工單並跳轉 →",
+        ticketText: "漏斗診斷：捲動深度僅 28%，請將首屏與前兩段改寫為「消費者利益與抗拒點拆彈」，刪減公司自嗨文字。",
+      },
+      C: {
+        label: "情境 C：加購正常但結帳放棄高",
+        metrics: { imp: "38,000", ctr: "2.9%", bounce: "34%", scroll: "74%", cart: "8.4%", checkout: "18%" },
+        badMetric: "checkout",
+        culpritStage: "S2",
+        culpritRole: "產品經理（交易體驗與門檻）",
+        diagnosis: "前段流量、文案、視覺全數及格（捲動 74%、加購 8.4%），但結帳率只有 18%！此時絕不要改廣告圖，應立即檢查運費門檻、註冊流程與付款方式。",
+        actionLabel: "產生 S2 交易門檻工單並跳轉 →",
+        ticketText: "漏斗診斷：加購率 8.4% 正常但結帳僅 18%，請檢視免運門檻、組合定價與結帳摩擦力。",
+      },
+    };
+
+    const state = {
+      tab: "home",
+      rightMode: "intel", // intel | collab
+      wfSubTab: "pipeline",
+      wfPreset: "full",
+      setupTab: "storage",
+      assetsFilter: "all",
+      assetsOnlyFive: false,
+      s4Carrier: "社群貼文",
+      s5Track: "S5A",
+      funnelScenario: "A",
+      clients: structuredClone(INITIAL_CLIENTS),
+      clientId: "nordic",
+      projectId: "prj-spring",
+      projectQuery: "",
+      p0UrlInput: "https://nordic-roast.example/",
+      selectedBotId: null,
+      selectedNodeId: null,
+      leftCollapsed: false,
+      rightCollapsed: false,
+      bots: structuredClone(DEFAULT_BOTS),
+      nodes: structuredClone(DEFAULT_WORKFLOW),
+      rejectionNotes: {}, // stageId -> note
+      loops: [
+        { id: "l1", name: "每週競品動態巡檢", bot: "market-director", cadence: "每週一 09:00", lastRun: "2 天前・正常", enabled: true },
+        { id: "l2", name: "雙週漏斗斷點診斷", bot: "distribution-ops", cadence: "隔週五 16:00", lastRun: "昨天・產生 1 張工單", enabled: true },
+      ],
+      intelBank: [
+        { id: "ib1", owner: "產品經理", tag: "抗拒點", text: "潛在客群最常擔心「買一大包喝不完、沒器材」。", rating: "一手高信度" },
+        { id: "ib2", owner: "市場總監", tag: "規模趨勢", text: "即飲與免器材精品體驗盒近半年搜尋穩定上升。", rating: "中長期參考" },
+      ],
+      evolutions: [
+        { id: "ev1", kind: "規則進化", title: "將「神器／必買」升為品牌禁用規則", desc: "文案審查官近期已攔截同類誇飾 2 次，核准後自動加入後置安檢。", applied: false },
+        { id: "ev2", kind: "技能進化", title: "沉澱「免器材拆彈開場」至文案設計 Skill", desc: "過去 2 檔高 CTR 貼文皆以此架構開場，可寫入客戶覆寫技能庫。", applied: false },
+        { id: "ev3", kind: "策略權重", title: "上調「應用場景軸」為本品預設優先", desc: "依 S7 漏斗回流，轉換率較純功能敘述高出 1.6 倍。", applied: false },
+      ],
+      stageData: {
+        s1: {
+          battlefield: "居家與辦公室「免器材精品咖啡體驗」賽道",
+          who: "26–42 歲想喝出產區風味但不想買磨豆機與手沖壺的上班族",
+          exclude: "追求自行烘豆與競賽級器材的硬核玩家",
+          competitorGap: "同價位多要求自備器材，缺乏「三分鐘零門檻＋風味引導」卡位",
+        },
+        s2: {
+          primaryAxis: "應用場景（上班午休三分鐘即沖）",
+          secondaryAxis: "具體功能（3 款產區風味引導卡）",
+          promise: "不必買器材、不必猜口味，先花 NT$490 找到喜歡的產區再決定續訂",
+          proofs: ["每週接單新鮮烘焙（附烘焙日貼紙）", "隨盒附 3 款風味對照與水溫時間卡", "累計 180+ 筆新手體驗正面評價"],
+          skuNote: "引流款：入門體驗盒 NT$490 ｜ 主利潤款：雙週續訂 NT$780（免運門檻 NT$699）",
+          objections: [
+            "家裡沒有磨豆機或手沖壺，怕買了不會泡",
+            "怕一次買一整包不合口味放到過期",
+          ],
+        },
+        s3: {
+          wireframe: [
+            "第 1 屏：拋出「買豆怕踩雷＋沒器材」痛點與主標",
+            "第 2 屏：展示免器材三分鐘沖煮流程（給解方）",
+            "第 3 屏：秀出每週新鮮烘焙貼紙與 180+ 真實評價（證據鏈）",
+            "第 4 屏：體驗盒 vs 一般大包裝豆試錯成本對比",
+            "第 5 屏：NT$490 試飲門檻＋CTA 按鈕",
+          ],
+          hooks: [
+            "「沒有磨豆機，就不配喝新鮮單品咖啡？」",
+            "「怕買一大包喝不完？先用三支小盒找出本命產區」",
+            "「午休三分鐘，比超商多一點產地風味」",
+          ],
+          creativeBrief: "視覺調性對齊 NT$490–780 精品日常質感；主標 ≤12 字、留白 ≥35%、畫面必須出現三款風味卡實體感；禁止廉價紅底黃字促銷風。",
+          channels: ["Instagram（圖文＋輪播）", "Threads（短文切角）", "部落格（沖煮圖解）", "短影音 9:16（開箱腳本）"],
+        },
+        s4: {
+          社群貼文: "是不是也怕買一大包豆子，結果不合口味放到過期？\n\n不必買磨豆機，入門體驗盒收錄 3 支當季產區掛耳，附水溫與時間對照卡，午休三分鐘先找出你喜歡的風味，再決定要不要續訂。",
+          海報字案: "【主標】三分鐘喝懂三種產區風味\n【副標】免器材・每週新鮮烘焙・附風味對照卡\n【按鈕】預約 NT$490 體驗盒",
+          輪播腳本: "P1：沒磨豆機也能喝好咖啡？\nP2：多數新手踩雷不是豆子不好，是一次買太多\nP3：3 支小包裝＋風味卡，先試再訂\nP4：每週接單烘焙，開袋看得到日期\nP5：挑你的第一盒產區體驗",
+          短影音口播: "（0–3s）家裡沒有磨豆機，就只能喝一成不變的咖啡嗎？\n（3–12s）這盒幫你挑好三種產區風味，只要有熱水就能沖。\n（12–22s）照著附贈風味卡試一輪，喜歡哪支再留，不怕整包浪費。",
+        },
+        s4Err: "",
+        briefs: [
+          { id: "b1", channel: "Instagram 4:5", style: "poster-1", headline: "三分鐘喝懂三種產區風味", sub: "免器材・附風味對照卡", status: "ok", err: "", vlm: 91 },
+          { id: "b2", channel: "Threads 1:1", style: "poster-2", headline: "先試三支小盒，喜歡再訂", sub: "不怕買一大包放到過期", status: "ok", err: "", vlm: 78 },
+          { id: "b3", channel: "部落格 16:9", style: "poster-3", headline: "新手選豆的 3 個常見誤區", sub: "水溫、時間與產區實測", status: "ok", err: "", vlm: 88 },
+        ],
+        video: { v1Approved: true, packaged: false, hook: "家裡沒有磨豆機，就只能喝一成不變的咖啡嗎？", shots: ["0–3s 辦公桌近景切入咖啡盒", "3–12s 俯拍三款風味卡展開", "12–22s 熱水注水琥珀色特寫"] },
+        s6Items: [
+          { id: "k1", name: "IG 體驗盒主視覺.png", license: "ai_commercial", cleared: true, utm: "ok" },
+          { id: "k2", name: "Threads 痛點配圖.png", license: "ai_commercial", cleared: true, utm: "ok" },
+          { id: "k3", name: "開箱短影音片頭.mp4", license: "pending_check", cleared: false, utm: "待補" },
+        ],
+        s6DraftPushed: false, s6Exported: false,
+        running: false,
+      },
+      assets: [
+        { id: "a1", title: "IG 體驗盒主視覺", type: "視覺", botId: "art-director", nodeId: "S5", channel: "Instagram", style: "poster-1", score: 5, cleared: true, metric: "CTR 3.4%・收藏 128", text: "三分鐘喝懂三種產區風味", projName: "2026 春季新品訂閱推廣" },
+        { id: "a2", title: "Threads 拆彈貼文", type: "文案", botId: "copywriter", nodeId: "S4", channel: "Threads", style: "poster-2", score: 4, cleared: true, metric: "轉發 42・留言 19", text: "先試三支小盒，喜歡再訂", projName: "2026 春季新品訂閱推廣" },
+        { id: "a3", title: "新手選豆避坑圖解", type: "視覺", botId: "art-director", nodeId: "S5", channel: "部落格", style: "poster-3", score: 5, cleared: true, metric: "捲動深度 74%", text: "新手選豆的 3 個常見誤區", projName: "2026 冬季節慶限量組" },
+        { id: "a4", title: "產品價值與抗拒點書", type: "策略", botId: "product-manager", nodeId: "S2", channel: "定案契約", style: "poster-1", score: 5, cleared: true, metric: "已被下游引用", text: "主軸：應用場景＋3 項證據鏈", projName: "2026 春季新品訂閱推廣" },
+        { id: "a5", title: "開箱短影音分鏡包", type: "影音", botId: "video-director", nodeId: "S5", channel: "9:16", style: "poster-4", score: 4, cleared: false, metric: "授權待確認", text: "沒有磨豆機也能喝懂三產區", projName: "2026 春季新品訂閱推廣" },
+      ],
+      chats: {
+        intel: [
+          { role: "ai", text: "把零散情報（客訴、競品動態、你的想法）貼進來。我會依當前 Harness 邊界幫你「分類 → 定義 → 篩選 → 保存並回填」到中間欄參數！" },
+        ],
+        collab: [
+          { role: "ai", text: "我只在上方 Harness 鎖定的範圍內思考，不會偏離上游參數或亂猜。可幫你生成 Skill、改寫單一載體文案或調整流程。" },
+        ],
+      },
+      backups: [
+        { at: "今天 15:40", note: "自動快照", size: "1.8 MB" },
+        { at: "昨天 21:18", note: "手動備份", size: "1.4 MB" },
+      ],
+      storagePath: "/Users/kaecer/workspace-1/mango-pi-clients",
+      globalMaxTokens: "120000",
+      globalCapUsd: "0.50",
+    };
+
+    const esc = (s) => String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+    const getClient = () => state.clients[state.clientId];
+    const getProject = () => getClient().projects.find((p) => p.id === state.projectId) || getClient().projects[0];
+    const getProduct = (pid) => getClient().subject.products.find((p) => p.id === (pid || getProject().productId)) || getClient().subject.products[0];
+    const getScale = () => SCALE_OPTIONS.find((s) => s.id === getClient().subject.scaleId) || SCALE_OPTIONS[0];
+    const getBot = (id) => state.bots.find((b) => b.id === id);
+    const getSkillLabel = (id) => (CURATED_SKILLS.find((s) => s.id === id) || EXTRA_SKILLS.find((s) => s.id === id))?.name || id;
+    const firstWarnNode = () => state.nodes.find((n) => n.status === "warn") || state.nodes[0] || null;
+
+    let toastTimer;
+    function toast(msg, tone = "") {
+      const r = document.getElementById("toastRoot");
+      r.className = `toast ${tone}`;
+      r.textContent = msg;
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { r.className = "hidden"; }, 2700);
+    }
+
+    function checkRedline(text) {
+      const errs = [];
+      const hit = getClient().brand.bannedWords.find((w) => w && text.includes(w));
+      if (hit) errs.push(`命中品牌禁用詞「${hit}」`);
+      if (text.includes("！") || text.includes("!")) errs.push("違反品牌語調：禁止使用驚嘆號");
+      return errs.join("；");
+    }
+
+    // Navigation
+    function goTab(tab, opts = {}) {
+      state.tab = tab;
+      if (opts.botId !== undefined) state.selectedBotId = opts.botId;
+      if (opts.nodeId !== undefined) state.selectedNodeId = opts.nodeId;
+      if (opts.wfSubTab) state.wfSubTab = opts.wfSubTab;
+      if (opts.setupTab) state.setupTab = opts.setupTab;
+
+      if (tab === "team" && !state.selectedBotId && state.bots.length > 0) state.selectedBotId = state.bots[0].id;
+      if (tab === "assets" && opts.botId === undefined) {
+        const hasAsset = state.selectedBotId && state.assets.some((a) => a.botId === state.selectedBotId);
+        if (!hasAsset) state.selectedBotId = null;
+      }
+      if (tab === "verify" && !opts.nodeId) {
+        const hit = state.selectedBotId
+          ? (state.nodes.find((n) => (n.maker === state.selectedBotId || n.reviewers.includes(state.selectedBotId)) && n.status === "warn")
+             || state.nodes.find((n) => n.maker === state.selectedBotId || n.reviewers.includes(state.selectedBotId)))
+          : firstWarnNode();
+        if (hit) state.selectedNodeId = hit.id;
+      }
+      renderAll();
+      document.getElementById("centerCanvas").scrollTop = 0;
+    }
+
+    function selectBot(botId) {
+      if (botId && state.selectedBotId === botId && state.tab !== "team") {
+        state.selectedBotId = null; renderAll(); return;
+      }
+      state.selectedBotId = botId;
+      if (state.tab === "setup" && state.selectedBotId) {
+        state.tab = "team";
+        toast(`系統設定為全域範圍，已切至「${getBot(state.selectedBotId)?.name}」`);
+      }
+      if (state.tab === "verify" && state.selectedBotId) {
+        const hit = state.nodes.find((n) => (n.maker === state.selectedBotId || n.reviewers.includes(state.selectedBotId)) && n.status === "warn")
+          || state.nodes.find((n) => n.maker === state.selectedBotId || n.reviewers.includes(state.selectedBotId));
+        if (hit) state.selectedNodeId = hit.id;
+      }
+      renderAll();
+    }
+
+    function jumpToVerify(nodeId) {
+      const node = state.nodes.find((n) => n.id === nodeId);
+      goTab("verify", { nodeId, botId: node ? node.maker : state.selectedBotId });
+    }
+    function onClientSelectChange(val) {
+      if (val === "__new_client__") { renderTopBar(); openNewClientModal(); return; }
+      state.clientId = val;
+      state.projectId = getClient().projects[0].id;
+      state.p0UrlInput = getClient().subject.url;
+      renderAll();
+      toast(`已切換客戶：${getClient().name}`);
+    }
+    function switchProject(id) {
+      state.projectId = id;
+      renderAll();
+      toast(`已載入專案：${getProject().name}`, "ok");
+    }
+    function toggleLeftRail() { state.leftCollapsed = !state.leftCollapsed; document.getElementById("workspaceBody").classList.toggle("left-collapsed", state.leftCollapsed); }
+    function toggleRightRail() {
+      state.rightCollapsed = !state.rightCollapsed;
+      document.getElementById("workspaceBody").classList.toggle("right-collapsed", state.rightCollapsed);
+      document.getElementById("toggleRightBtn").classList.toggle("active", !state.rightCollapsed);
+    }
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeOverlay();
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "j") { e.preventDefault(); toggleRightRail(); }
+    });
+
+    // Harness Context Metadata
+    function getHarnessMeta() {
+      const bot = state.selectedBotId ? getBot(state.selectedBotId) : null;
+      const curNode = state.tab === "verify" ? (state.nodes.find((n) => n.id === state.selectedNodeId) || firstWarnNode()) : null;
+      const activeBot = bot || (curNode ? getBot(curNode.maker) : null);
+
+      const lockMap = {
+        S1: "Target 標的 ＋ 業主年度規模目標",
+        S2: "《市場方向與戰場邊界書》(S1)",
+        S3: "《市場邊界書》(S1) ＋《產品價值書》(S2)",
+        S4: "S1 人群 ＋ S2 賣法/抗拒點 ＋ S3 簡報",
+        S5: "S3 載體簡報 ＋ S4 定稿字案/腳本",
+        S6: "S5 核准素材 ＋ 品牌商業授權規則",
+        S7: "真實漏斗數據 ＋ 留言輿情紀錄",
+      };
+      const upstream = curNode ? lockMap[curNode.id] : (activeBot ? `《${activeBot.stageHome}》上游定案契約` : "目前專案全域契約與情報庫");
+      const skillTxt = activeBot ? activeBot.skills.map(getSkillLabel).join("、") : "情報分類・歸因防呆";
+      const boundary = activeBot
+        ? (activeBot.kind === "review" ? "僅裁決與建議，禁止改稿／禁改上游" : (curNode?.id === "S7" ? "僅寫入 S7 歸因與修正工單，禁止亂怪無關下游" : (activeBot.id === "distribution-ops" ? "僅寫入 S6/S7 發行與歸因參數，禁擅自公開發文" : `僅寫入 ${activeBot.stageHome} 參數，禁越權決定公司預算`)))
+        : "所有 AI 建議須經你確認才回填參數";
+      return {
+        who: activeBot ? `${activeBot.name}（${activeBot.slot}）` : "MANGO-PI 總管與情報分類器",
+        upstream, skillTxt, boundary,
+      };
+    }
+
+    // Center Modules
+    const MODULES = {
+      home() {
+        const bot = state.selectedBotId ? getBot(state.selectedBotId) : null;
+        const warnNodes = state.nodes.filter((n) => n.status === "warn");
+        const pendingEvo = state.evolutions.filter((e) => !e.applied);
+        const activeProjs = getClient().projects.filter((p) => p.status === "active");
+
+        if (bot) {
+          const myNodes = state.nodes.filter((n) => n.maker === bot.id || n.reviewers.includes(bot.id));
+          const s = bot.stats;
+          return `
+            <div class="page-bar">
+              <div class="row" style="gap:10px;">
+                <span class="bot-avatar ${bot.kind}" style="width:38px;height:38px;">${bot.kind==='exec'?ICONS.personExec:ICONS.personReview}</span>
+                <div><h1>${esc(bot.name)}・績效與任務</h1><div class="sub">${esc(bot.role)}</div></div>
+              </div>
+              <div class="row">
+                <button class="btn btn-sm" onclick="goTab('team',{botId:'${bot.id}'})">設定身分與技能</button>
+                <button class="btn btn-grad btn-sm" onclick="selectBot(null)">返回總覽</button>
+              </div>
+            </div>
+            <div class="grid-4" style="margin-bottom:12px;">
+              <div class="kpi"><span class="kpi-label">當前待辦</span><span class="kpi-val">${s.active}</span><span class="kpi-sub">負責關卡 ${bot.stageHome}</span></div>
+              <div class="kpi"><span class="kpi-label">${esc(s.rateLabel)}</span><span class="kpi-val" style="color:${bot.kind==='exec'?'var(--green)':'var(--review)'};">${esc(s.rate)}</span><span class="kpi-sub">近 90 天</span></div>
+              <div class="kpi"><span class="kpi-label">累計件數</span><span class="kpi-val">${s.total}</span><span class="kpi-sub">含單點任務</span></div>
+              <div class="kpi"><span class="kpi-label">平均花費</span><span class="kpi-val">${esc(s.avgCost)}</span><span class="kpi-sub">USD 估算</span></div>
+            </div>
+            <div class="grid-2">
+              <div class="card stack">
+                <h2>關聯關卡</h2>
+                ${myNodes.map((n)=>`<div class="check-row"><div class="row"><span class="pill ${n.maker===bot.id?'pill-exec':'pill-review'}">${n.maker===bot.id?'負責':'審查'}</span><strong>${n.id} ${esc(n.short)}</strong></div><button class="btn btn-sm ${n.status==='warn'?'btn-amber':''}" onclick="jumpToVerify('${n.id}')">${n.status==='warn'?'去處理 !':'開啟 →'}</button></div>`).join("") || '<div class="sub">尚未指派至目前專案。</div>'}
+              </div>
+              <div class="card stack">
+                <h2>常見退回／攔截原因 Top 3</h2>
+                ${s.reasons.map(([lb, pct])=>`<div class="stack" style="gap:4px;"><div class="between" style="font-size:13.5px;"><span>${esc(lb)}</span><span class="tiny">${pct}%</span></div><div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:${bot.kind==='exec'?'var(--exec)':'var(--review)'};"></div></div></div>`).join("")}
+              </div>
+            </div>`;
+        }
+
+        const firstWarn = warnNodes[0];
+        return `
+          <div class="home-hero">
+            ${MANGO_MARK(58)}
+            <h1>MANGO-PI</h1>
+            <p class="home-tagline">Marketing Agent Network for Growth &amp; Operations</p>
+            <div class="row" style="justify-content:center;margin-top:5px;">
+              <button class="btn btn-grad btn-lg" onclick="goTab('target')">＋ 建立標的／開始新專案</button>
+              ${firstWarn ? `<button class="btn btn-amber btn-lg" onclick="jumpToVerify('${firstWarn.id}')">處理最急待審缺口 →</button>` : ""}
+              <button class="btn btn-lg" onclick="jumpToVerify('S7')">查看漏斗歸因診斷 →</button>
+            </div>
+          </div>
+
+          <div class="grid-4" style="margin-bottom:12px;">
+            <button class="kpi" onclick="goTab('target')"><span class="kpi-label">進行中專案</span><span class="kpi-val">${activeProjs.length}</span><span class="kpi-sub">${esc(getProject().name)}</span></button>
+            <button class="kpi" onclick="goTab('verify')"><span class="kpi-label">待拍板關卡</span><span class="kpi-val" style="color:${warnNodes.length?'var(--amber)':'var(--green)'};">${warnNodes.length}</span><span class="kpi-sub">${firstWarn?`最急：${firstWarn.id} ${firstWarn.short}`:'全部已通過'}</span></button>
+            <button class="kpi" onclick="document.getElementById('evoCard')?.scrollIntoView({behavior:'smooth'})"><span class="kpi-label">待採納進化提案</span><span class="kpi-val" style="color:var(--purple);">${pendingEvo.length}</span><span class="kpi-sub">規則・技能・策略</span></button>
+            <button class="kpi" onclick="goTab('setup',{setupTab:'ledger'})"><span class="kpi-label">本月模型花費</span><span class="kpi-val">$0.42</span><span class="kpi-sub">上限 $${esc(state.globalCapUsd)}</span></button>
+          </div>
+
+          <div class="grid-2">
+            <div class="card stack">
+              <div class="between"><h2>待你拍板與退件通知</h2><span class="pill pill-amber">${warnNodes.length}</span></div>
+              ${warnNodes.map((n)=>`
+                <div class="between" style="padding:10px 12px;background:var(--amber-bg);border:1px solid var(--amber-border);border-radius:10px;">
+                  <div><strong>${n.id} ${esc(n.name)}</strong><div class="tiny">${esc(state.rejectionNotes[n.id] || `待 ${getBot(n.maker)?.name} 處理與審查`)}</div></div>
+                  <button class="btn btn-amber btn-sm" onclick="jumpToVerify('${n.id}')">處理 →</button>
+                </div>
+              `).join("") || '<div class="banner banner-green"><span>目前沒有卡關項目。</span></div>'}
+            </div>
+
+            <div class="card stack" id="evoCard">
+              <div class="between"><h2>持續進化提案（三層飛輪）</h2><span class="pill pill-purple">${pendingEvo.length} 待採納</span></div>
+              ${state.evolutions.map((ev)=>`
+                <div class="card-evolution between" style="padding:10px 12px;">
+                  <div style="flex:1;min-width:180px;">
+                    <span class="pill pill-purple" style="margin-bottom:4px;">${esc(ev.kind)}</span>
+                    <div style="font-size:13.5px;font-weight:700;">${esc(ev.title)}</div>
+                    <div class="tiny">${esc(ev.desc)}</div>
+                  </div>
+                  <button class="btn btn-sm ${ev.applied?'btn-green':'btn-purple'}" ${ev.applied?'disabled':''} onclick="adoptEvolution('${ev.id}')">${ev.applied?'✓ 已進化':'✓ 採納進化'}</button>
+                </div>
+              `).join("")}
+            </div>
+          </div>`;
+      },
+
+      team() {
+        const bot = getBot(state.selectedBotId) || state.bots[0];
+        if (!bot) return `<div class="page-bar"><h1>Team</h1><button class="btn btn-grad btn-sm" onclick="restoreDefaultBots()">還原預設 12 位</button></div>`;
+        const canRefToggle = ["art-director", "video-director", "brief-auditor"].includes(bot.id);
+        return `
+          <div class="page-bar">
+            <div class="row" style="gap:10px;">
+              <span class="bot-avatar ${bot.kind}" style="width:38px;height:38px;">${bot.kind==='exec'?ICONS.personExec:ICONS.personReview}</span>
+              <div>
+                <div class="row" style="gap:8px;"><h1>${esc(bot.name)}</h1><span class="pill ${bot.kind==='exec'?'pill-exec':'pill-review'}">${bot.kind==='exec'?'執行專家':'把關審查官'}</span><span class="pill">主場 ${bot.stageHome}</span></div>
+              </div>
+            </div>
+            <div class="row">
+              <button class="btn btn-sm" onclick="goTab('home',{botId:'${bot.id}'})">績效</button>
+              <button class="btn btn-sm" onclick="restoreDefaultBots()">還原預設</button>
+              <button class="btn btn-red btn-sm" onclick="promptDeleteBot('${bot.id}')">刪除角色</button>
+            </div>
+          </div>
+
+          <div class="stack">
+            <div class="card stack">
+              <h3>1. 身分、職責邊界與核心交接物</h3>
+              <div class="grid-2">
+                <div class="field"><label>顯示名稱</label><input type="text" value="${esc(bot.name)}" onchange="updateBot('${bot.id}','name',this.value)" /></div>
+                <div class="field"><label>一句話定位</label><input type="text" value="${esc(bot.role)}" onchange="updateBot('${bot.id}','role',this.value)" /></div>
+              </div>
+              <div class="grid-3">
+                <div class="ammo-box"><strong>我管什麼（邊界）</strong>${esc(bot.owns)}</div>
+                <div class="ammo-box"><strong>我必須交給下一關</strong>${esc(bot.handoff)}</div>
+                <div class="ammo-box"><strong>我蒐集的情報視角</strong>${esc(bot.intelType)}</div>
+              </div>
+              <div class="field"><label>個性與判斷準則</label><textarea rows="2" onchange="updateBot('${bot.id}','personality',this.value)">${esc(bot.personality)}</textarea></div>
+            </div>
+
+            <div class="grid-2">
+              <div class="card stack">
+                <h3>2. 模型槽位</h3>
+                <select onchange="updateBot('${bot.id}','slot',this.value)" ${bot.id==='vlm-qa'?'disabled':''}>
+                  ${MODEL_SLOTS.map((m)=>`<option value="${m}" ${bot.slot===m?'selected':''}>${m}</option>`).join("")}
+                </select>
+                ${canRefToggle ? `<div class="check-row"><span>讀參考圖時自動切換 VLM</span><button class="btn btn-sm ${bot.refVlm?'btn-green':''}" onclick="updateBot('${bot.id}','refVlm',${!bot.refVlm});renderCenter()">${bot.refVlm?'已開':'已關'}</button></div>` : `<div class="tiny">${bot.id==='vlm-qa'?'品檢官須實際看圖，固定綁定 VLM 槽位。':'依角色職責預設綁定文字槽位以節省成本。'}</div>`}
+              </div>
+
+              <div class="card stack">
+                <div class="between"><h3>3. 技能組合（${bot.skills.length}）</h3><button class="btn btn-grad btn-sm" onclick="openSkillDrawer('${bot.id}')">＋ 掛載技能</button></div>
+                <div class="chip-wrap">
+                  ${bot.skills.map((sid)=>`<span class="chip">${esc(getSkillLabel(sid))}<button onclick="removeBotSkill('${bot.id}','${sid}')" title="卸載">×</button></span>`).join("") || '<span class="sub">尚未掛載</span>'}
+                </div>
+                <span class="tiny">也可在右側切換「協作修訂／建技能」直接生成專屬技能。</span>
+              </div>
+            </div>
+
+            <div class="card stack">
+              <h3>4. 進階控制與安全硬鎖定</h3>
+              <div class="grid-3">
+                <div class="field"><label>最大回合數</label><input type="number" value="${bot.maxTurns}" onchange="updateBot('${bot.id}','maxTurns',Number(this.value))" /></div>
+                <div class="field"><label>單步費用上限 (USD)</label><input type="number" step="0.01" value="${bot.maxUsd}" onchange="updateBot('${bot.id}','maxUsd',Number(this.value))" /></div>
+                ${bot.kind==='review'
+                  ? `<div class="field"><label>${bot.id==='vlm-qa'?'最低合格分數':'自動退回上限（次）'}</label><input type="number" value="${bot.id==='vlm-qa'?bot.vlmMin:bot.retryCap}" onchange="updateBot('${bot.id}','${bot.id==='vlm-qa'?'vlmMin':'retryCap'}',Number(this.value))" /></div>`
+                  : `<div class="field"><label>聯網搜尋</label><button class="btn btn-sm ${bot.canSearch?'btn-green':''}" style="height:36px;" onclick="updateBot('${bot.id}','canSearch',${!bot.canSearch});renderCenter()">${bot.canSearch?'允許聯網':'停用聯網'}</button></div>`}
+              </div>
+              <div class="banner ${bot.kind==='review'?'banner-amber':'banner-exec'}" style="margin:0;">
+                <span>${bot.kind==='review'?'硬鎖定：審查官僅能評論與裁決，禁止直接修改草稿或上游定案。':'邊界保護：所有輸出嚴格隔離在當前客戶資料夾內，禁止擅自公開發文。'}</span>
+              </div>
+            </div>
+          </div>`;
+      },
+
+      target() {
+        const c = getClient();
+        const bot = state.selectedBotId ? getBot(state.selectedBotId) : null;
+        const proj = getProject();
+        const q = state.projectQuery.trim().toLowerCase();
+        const filtered = c.projects.filter((p) => !q || p.name.toLowerCase().includes(q));
+
+        // HONEST ROLE BOUNDARY: Only market-director owns Target!
+        if (bot && bot.id !== "market-director") {
+          return `
+            <div class="page-bar"><h1>Target</h1></div>
+            <div class="card stack" style="max-width:680px;margin:18px auto;padding:26px;">
+              <div class="row" style="gap:12px;">
+                <span class="bot-avatar ${bot.kind}" style="width:44px;height:44px;">${bot.kind==='exec'?ICONS.personExec:ICONS.personReview}</span>
+                <div>
+                  <h2>${esc(bot.name)} 不負責建立 Target 標的</h2>
+                  <div class="sub">標的（網址拆產品與開立專案名稱）專責由 <strong>市場總監</strong> 建立與管理。</div>
+                </div>
+              </div>
+              <div class="banner banner-exec">
+                <span><strong>${esc(bot.name)}</strong> 在目前專案負責 <strong>${bot.stageHome}</strong>：${esc(bot.handoff)}</span>
+              </div>
+              <div class="row">
+                <button class="btn btn-grad" onclick="jumpToVerify('${bot.stageHome}')">前往 Verify 進入他的工作台 →</button>
+                <button class="btn" onclick="goTab('workflow',{botId:'${bot.id}'})">前往 Workflow 看負責關卡</button>
+                <button class="btn" onclick="goTab('team',{botId:'${bot.id}'})">前往 Team 設定身分與技能</button>
+              </div>
+              <div style="padding-top:6px;"><button class="btn btn-ghost btn-sm" onclick="selectBot('market-director')">← 切回市場總監檢視 Target</button></div>
+            </div>`;
+        }
+
+        const scale = getScale();
+        return `
+          <div class="page-bar">
+            <h1>Target ・ 標的與專案階層</h1>
+            <button class="btn btn-grad btn-sm" onclick="openNewProjectModal()">＋ 新增專案名稱</button>
+          </div>
+
+          <!-- Always-visible Brand Redline Strip -->
+          <div class="banner banner-red" style="margin-bottom:12px;">
+            <div class="row">
+              <strong>品牌固定規範：</strong>
+              ${c.brand.bannedWords.map((w)=>`<span class="pill pill-red">${esc(w)}</span>`).join("")}
+              ${c.brand.blockedChannels.map((ch)=>`<span class="pill pill-amber">禁發 ${esc(ch)}</span>`).join("")}
+            </div>
+            <button class="btn btn-sm" onclick="openEditRedlineModal()">編輯品牌固定規範</button>
+          </div>
+
+          <!-- PARENT: Subject owned by Market Director -->
+          <div class="card card-hl-exec stack" style="margin-bottom:12px;">
+            <div class="between">
+              <div class="row"><span class="pill pill-exec">父層・標的（市場總監建立）</span><h2>${esc(c.subject.url)}</h2></div>
+              <button class="btn btn-sm" onclick="toggleSubjectMode()">切換：${c.subject.mode==='url'?'改用單品':'改用網址'}</button>
+            </div>
+
+            <div class="grid-2">
+              <div class="field">
+                <label>業主年度目標規模（公司治理輸入・非市場總監決定預算）</label>
+                <select onchange="getClient().subject.scaleId=this.value;renderAll();toast('已更新規模目標，請市場總監核對方向邊界','warn')">
+                  ${SCALE_OPTIONS.map((o)=>`<option value="${o.id}" ${c.subject.scaleId===o.id?'selected':''}>${esc(o.label)}</option>`).join("")}
+                </select>
+                <span class="tiny">${esc(scale.note)}</span>
+              </div>
+              <div class="field">
+                <label>P0 網站探針（先拆解產品清單，再選定主打）</label>
+                <div class="row" style="flex-wrap:nowrap;">
+                  <input type="text" id="p0Url" value="${esc(state.p0UrlInput)}" onchange="state.p0UrlInput=this.value" placeholder="貼上網站網址或單品名" />
+                  <button class="btn btn-grad btn-sm" style="flex-shrink:0;height:36px;" onclick="runP0Scan()">掃描拆品</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="grid-3">
+              ${c.subject.products.map((prod)=>`
+                <div class="prod-card ${proj.productId===prod.id?'active-prod':''}">
+                  <div class="between"><strong>${esc(prod.name)}</strong><span class="tiny">${esc(prod.price)}</span></div>
+                  <div class="tiny" style="flex:1;">${esc(prod.summary)}</div>
+                  <button class="btn btn-sm ${proj.productId===prod.id?'btn-green':''}" onclick="bindProjectProduct('${prod.id}')">${proj.productId===prod.id?'✓ 本專案主打產品':'設為主打產品'}</button>
+                </div>
+              `).join("")}
+            </div>
+          </div>
+
+          <!-- CHILD: Multiple Project Names under Subject -->
+          <div class="tree-branch">
+            <div class="card stack">
+              <div class="between">
+                <div class="row"><span class="pill pill-green">子層・專案名稱容器（保存後續各角色所有產出）</span></div>
+                <input type="text" placeholder="搜尋專案名稱…" value="${esc(state.projectQuery)}" oninput="state.projectQuery=this.value;renderCenter()" style="max-width:210px;padding:5px 10px;font-size:13px;" />
+              </div>
+              <table class="hist-table">
+                <thead><tr><th>專案名稱</th><th>對應主打產品</th><th>狀態</th><th>更新</th><th>操作</th></tr></thead>
+                <tbody>
+                  ${filtered.map((item)=>{
+                    const isCur = item.id === proj.id;
+                    const cls = item.status==='active'?'pill-green':item.status==='completed'?'pill-exec':'pill-amber';
+                    const lb = item.status==='active'?'進行中':item.status==='completed'?'已結案':'已封存';
+                    return `<tr class="${isCur?'cur-row':''}">
+                      <td><strong>${esc(item.name)}</strong><div class="tiny">${esc(item.note)}</div></td>
+                      <td class="sub">${esc(getProduct(item.productId)?.name || '—')}</td>
+                      <td><span class="pill ${cls}">${lb}</span></td>
+                      <td class="sub">${esc(item.updatedAt)}</td>
+                      <td>
+                        <div class="row" style="gap:5px;">
+                          ${isCur?'<span class="pill pill-green">目前</span>':`<button class="btn btn-sm" onclick="switchProject('${item.id}')">載入</button>`}
+                          <button class="btn btn-sm" onclick="cloneProject('${item.id}')">複製檔期</button>
+                          <button class="btn btn-ghost btn-sm" style="color:var(--red);" onclick="deleteProject('${item.id}')">刪除</button>
+                        </div>
+                      </td>
+                    </tr>`;
+                  }).join("")}
+                </tbody>
+              </table>
+              <div class="between" style="padding-top:4px;">
+                <span class="tiny">同一個網址或產品，可依不同季節／活動建立多個專案名稱，產出結果互不覆蓋。</span>
+                <button class="btn btn-grad" onclick="goTab('workflow')">下一步：確認接棒流程 →</button>
+              </div>
+            </div>
+          </div>`;
+      },
+
+      workflow() {
+        const selNode = state.nodes.find((n) => n.id === state.selectedNodeId) || null;
+        const selBot = state.selectedBotId ? getBot(state.selectedBotId) : null;
+        const curPreset = TASK_PRESETS.find((p) => p.id === state.wfPreset) || TASK_PRESETS[0];
+
+        return `
+          <div class="page-bar">
+            <h1>Workflow（商業價值轉譯 ${state.nodes.length} 關）</h1>
+            <div class="row">
+              <button class="btn btn-sm" onclick="addWorkflowNode()">＋ 節點</button>
+              <button class="btn btn-grad btn-sm" onclick="goTab('verify')">前往執行與驗收 →</button>
+            </div>
+          </div>
+
+          <div class="tabs">
+            <button class="tab-btn ${state.wfSubTab==='pipeline'?'active':''}" onclick="state.wfSubTab='pipeline';renderCenter()">接棒流程</button>
+            <button class="tab-btn ${state.wfSubTab==='loops'?'active':''}" onclick="state.wfSubTab='loops';renderCenter()">例行排程（${state.loops.length}）</button>
+          </div>
+
+          ${state.wfSubTab === "loops" ? `
+            <div class="stack">
+              ${state.loops.map((l)=>`
+                <div class="card card-sm between">
+                  <div><strong>${esc(l.name)}</strong><div class="sub">${esc(getBot(l.bot)?.name)} ・ ${esc(l.cadence)} ・ ${esc(l.lastRun)}</div></div>
+                  <button class="btn btn-sm ${l.enabled?'btn-green':''}" onclick="toggleLoop('${l.id}')">${l.enabled?'執行中':'已暫停'}</button>
+                </div>
+              `).join("")}
+            </div>
+          ` : `
+            <div class="preset-strip">
+              ${TASK_PRESETS.map((pr)=>`<button class="preset-btn ${state.wfPreset===pr.id?'active':''}" onclick="applyPreset('${pr.id}')">${esc(pr.label)}</button>`).join("")}
+            </div>
+            <div class="banner banner-exec" style="margin-bottom:11px;"><span><strong>${esc(curPreset.label)}：</strong>${esc(curPreset.note)}</span></div>
+
+            <div class="wf-grid">
+              ${state.nodes.map((n)=>{
+                const m = getBot(n.maker);
+                const isSel = state.selectedNodeId === n.id;
+                const hlExec = Boolean(selBot && n.maker === selBot.id);
+                const hlRev = Boolean(selBot && n.reviewers.includes(selBot.id));
+                return `
+                  <div class="wf-node ${isSel?'selected':''} ${hlExec?'hl-exec':''} ${hlRev?'hl-review':''}" data-node-id="${n.id}" onclick="state.selectedNodeId=(state.selectedNodeId==='${n.id}'?null:'${n.id}');renderAll()">
+                    <div class="between"><span class="pill">${n.id}</span><span class="pill ${n.status==='ok'?'pill-green':n.status==='warn'?'pill-amber':''}">${n.status==='ok'?'✓':n.status==='warn'?'!':'○'}</span></div>
+                    <h3>${esc(n.name)}</h3>
+                    <div class="tiny">交接：${esc(n.deliverable)}</div>
+                    <div class="chip-wrap" style="margin-top:auto;">
+                      <span class="chip exec">${esc(m?.name || n.maker)}</span>
+                      ${n.reviewers.map((rid)=>`<span class="chip review">${esc(getBot(rid)?.name || rid)}</span>`).join("")}
+                    </div>
+                  </div>`;
+              }).join("")}
+            </div>
+
+            ${selNode ? `
+              <div class="card stack" style="margin-top:12px;border-color:var(--border-strong);">
+                <div class="between"><h2>${selNode.id} ${esc(selNode.name)}</h2><button class="btn btn-red btn-sm" onclick="removeWorkflowNode('${selNode.id}')">刪除節點</button></div>
+                <div class="grid-2">
+                  <div class="field"><label>負責專家</label><select onchange="updateNodeMaker('${selNode.id}',this.value)">${state.bots.filter((b)=>b.kind==='exec').map((b)=>`<option value="${b.id}" ${selNode.maker===b.id?'selected':''}>${esc(b.name)}</option>`).join("")}</select></div>
+                  <div><div class="tiny" style="font-weight:700;margin-bottom:5px;">審查官</div><div class="chip-wrap">${state.bots.filter((b)=>b.kind==='review').map((r)=>{const on=selNode.reviewers.includes(r.id);return `<button class="chip ${on?'review':''}" onclick="toggleNodeReviewer('${selNode.id}','${r.id}')">${on?'✓ ':'＋ '}${esc(r.name)}</button>`;}).join("")}</div></div>
+                </div>
+              </div>` : ""}
+
+            <div class="stage-footer-nav">
+              <button class="btn btn-sm" onclick="goTab('target')">← 返回 Target</button>
+              <button class="btn btn-grad" onclick="goTab('verify')">確認並前往執行與驗收 →</button>
+            </div>
+          `}`;
+      },
+
+      verify() {
+        const idx = state.nodes.findIndex((n) => n.id === state.selectedNodeId);
+        const node = idx >= 0 ? state.nodes[idx] : firstWarnNode();
+        const realIdx = node ? state.nodes.findIndex((n) => n.id === node.id) : -1;
+        const prevNode = realIdx > 0 ? state.nodes[realIdx - 1] : null;
+        const nextNode = realIdx >= 0 && realIdx < state.nodes.length - 1 ? state.nodes[realIdx + 1] : null;
+        const d = state.stageData;
+        const rejNote = node ? state.rejectionNotes[node.id] : "";
+
+        // Upstream Contract Block (#1)
+        const upstreamText = {
+          S1: `業主規模：${getScale().label} ｜ 主打產品：${getProduct().name}`,
+          S2: `鎖定戰場：${d.s1.battlefield} ｜ 人群：${d.s1.who}`,
+          S3: `賣法主軸：${d.s2.primaryAxis} ｜ 抗拒點：${d.s2.objections.length} 項`,
+          S4: `切角：${d.s3.hooks[0]} ｜ 載體簡報已鎖定`,
+          S5: `定稿字案：已鎖定 4 種載體文案 ｜ 簡報：${d.s3.creativeBrief.slice(0,26)}…`,
+          S6: `核准成圖與影音交付包已備妥，待授權與 UTM 檢查`,
+          S7: `已上線專案：${getProject().name}，持續回收真實漏斗與輿情`,
+        };
+
+        const block1 = node ? `
+          <div class="card-upstream between">
+            <div style="flex:1;min-width:220px;">
+              <div class="row" style="margin-bottom:3px;"><span class="block-tag">① 上游鎖定交接依據</span>${rejNote ? `<span class="pill pill-amber">工單／退件：${esc(rejNote)}</span>` : ""}</div>
+              <div class="sub">${esc(upstreamText[node.id] || "")}</div>
+            </div>
+            ${prevNode ? `<button class="btn btn-amber btn-sm" onclick="openRejectModal('${node.id}','${prevNode.id}')">↩ 退件給上游補齊</button>` : ""}
+          </div>` : "";
+
+        // Stage Deliverable Block (#2) + Acceptance Block (#3)
+        let block2 = "";
+        let checks = [];
+        let evoBar = "";
+
+        if (!node) {
+          block2 = `<div class="card sub">尚未設定流程節點。</div>`;
+        } else if (node.id === "S1") {
+          block2 = `
+            <div class="card stack">
+              <div class="between"><span class="block-tag">② 《市場方向與戰場邊界書》</span><span class="pill pill-exec">市場總監</span></div>
+              <div class="field"><label>鎖定戰場（需裝得下業主目標：${esc(getScale().label)}）</label><input type="text" value="${esc(d.s1.battlefield)}" onchange="state.stageData.s1.battlefield=this.value" /></div>
+              <div class="grid-2">
+                <div class="field"><label>目標人群邊界 (WHO)</label><textarea rows="2" onchange="state.stageData.s1.who=this.value">${esc(d.s1.who)}</textarea></div>
+                <div class="field"><label>明確排除人群</label><textarea rows="2" onchange="state.stageData.s1.exclude=this.value">${esc(d.s1.exclude)}</textarea></div>
+              </div>
+              <div class="field"><label>競品格局與心智空缺</label><textarea rows="2" onchange="state.stageData.s1.competitorGap=this.value">${esc(d.s1.competitorGap)}</textarea></div>
+            </div>`;
+          checks = [["戰場規模適配業主目標", true], ["明確排除人群避免打散", true], ["附競品心智空缺（非猜測）", true]];
+        } else if (node.id === "S2") {
+          block2 = `
+            <div class="card stack">
+              <div class="between"><span class="block-tag">② 《產品價值與賣法定義書》</span><span class="pill pill-exec">產品經理</span></div>
+              <div class="grid-2">
+                <div class="field"><label>主賣法軸</label>
+                  <select onchange="state.stageData.s2.primaryAxis=this.value">
+                    <option ${d.s2.primaryAxis.includes("應用場景")?'selected':''}>應用場景（上班午休三分鐘即沖）</option>
+                    <option ${d.s2.primaryAxis.includes("具體功能")?'selected':''}>具體功能（3 款產區風味卡）</option>
+                    <option ${d.s2.primaryAxis.includes("理念")?'selected':''}>品牌理念（小農直購與新鮮烘焙）</option>
+                    <option ${d.s2.primaryAxis.includes("焦慮")?'selected':''}>焦慮痛點（怕買一大包放到過期）</option>
+                  </select>
+                </div>
+                <div class="field"><label>副賣法軸</label><input type="text" value="${esc(d.s2.secondaryAxis)}" onchange="state.stageData.s2.secondaryAxis=this.value" /></div>
+              </div>
+              <div class="field"><label>核心承諾</label><input type="text" value="${esc(d.s2.promise)}" onchange="state.stageData.s2.promise=this.value" /></div>
+              <div class="field"><label>SKU 與促銷門檻</label><input type="text" value="${esc(d.s2.skuNote)}" onchange="state.stageData.s2.skuNote=this.value" /></div>
+              <div class="grid-2">
+                <div class="card-sm" style="background:rgba(255,255,255,0.03);border:1px solid var(--border);">
+                  <div class="tiny" style="font-weight:700;margin-bottom:5px;">可驗證證據鏈（${d.s2.proofs.length}）</div>
+                  <ul style="margin:0;padding-left:18px;font-size:13px;color:var(--ink-secondary);">${d.s2.proofs.map((x)=>`<li>${esc(x)}</li>`).join("")}</ul>
+                </div>
+                <div class="card-sm" style="background:rgba(251,191,36,0.05);border:1px solid var(--amber-border);">
+                  <div class="tiny" style="font-weight:700;color:var(--amber);margin-bottom:5px;">Top 客戶抗拒點（可由右側 AI 回填）</div>
+                  <ul style="margin:0;padding-left:18px;font-size:13px;color:#fef3c7;">${d.s2.objections.map((x)=>`<li>${esc(x)}</li>`).join("")}</ul>
+                </div>
+              </div>
+              <div class="row">
+                <button class="btn btn-green btn-sm" onclick="toast('已僅儲存潤飾，保留下游產出','ok')">僅文字潤飾（保留下游）</button>
+                <button class="btn btn-amber btn-sm" onclick="markDownstreamWarn('S2')">結構變更（標記下游需重檢）</button>
+              </div>
+            </div>`;
+          checks = [["非純規格表，具備明確賣法軸", true], ["承諾附可驗證證據鏈", d.s2.proofs.length >= 2], ["列出 Top 真實抗拒點", d.s2.objections.length >= 2]];
+        } else if (node.id === "S3") {
+          block2 = `
+            <div class="card stack">
+              <div class="between"><span class="block-tag">② 《導流、說服架構與分發作戰藍圖》</span><span class="pill pill-exec">行銷企劃</span></div>
+              <div class="grid-2">
+                <div class="card-sm" style="background:rgba(255,255,255,0.03);border:1px solid var(--border);">
+                  <div class="tiny" style="font-weight:700;margin-bottom:6px;">5 屏銷售頁說服線框順序</div>
+                  <ol style="margin:0;padding-left:18px;font-size:13px;color:var(--ink-secondary);line-height:1.65;">${d.s3.wireframe.map((w)=>`<li>${esc(w)}</li>`).join("")}</ol>
+                </div>
+                <div class="card-sm" style="background:rgba(255,255,255,0.03);border:1px solid var(--border);">
+                  <div class="tiny" style="font-weight:700;margin-bottom:6px;">溝通切角（Hooks）與分發渠道</div>
+                  <ul style="margin:0 0 8px;padding-left:18px;font-size:13px;color:var(--ink-secondary);">${d.s3.hooks.map((h)=>`<li>${esc(h)}</li>`).join("")}</ul>
+                  <div class="chip-wrap">${d.s3.channels.map((ch)=>`<span class="chip exec">${esc(ch)}</span>`).join("")}</div>
+                </div>
+              </div>
+              <div class="field"><label>給文案與美術的明確載體指令（Creative Brief・禁模糊廢話）</label><textarea rows="2" onchange="state.stageData.s3.creativeBrief=this.value">${esc(d.s3.creativeBrief)}</textarea></div>
+            </div>`;
+          checks = [["含 5 屏說服線框順序", true], ["無「要吸睛/要高級」等模糊廢話", !d.s3.creativeBrief.includes("高級")], ["明確列出宣傳分發渠道", d.s3.channels.length >= 2]];
+        } else if (node.id === "S4") {
+          const curText = d.s4[state.s4Carrier] || "";
+          const liveErr = checkRedline(curText);
+          block2 = `
+            <div class="card stack">
+              <div class="between"><span class="block-tag">② 《依載體定稿文案與腳本》</span><span class="pill pill-exec">80% 正向彈藥已鋪墊</span></div>
+              <!-- Positive Ammo Bar (Breaks the copy dead-loop!) -->
+              <div class="ammo-grid">
+                <div class="ammo-box"><strong>人群邊界（S1）</strong>${esc(d.s1.who)}</div>
+                <div class="ammo-box"><strong>主賣法與抗拒點（S2）</strong>${esc(d.s2.primaryAxis)}｜${esc(d.s2.objections[0])}</div>
+              </div>
+              <div class="tabs" style="margin:2px 0 0;">
+                ${Object.keys(d.s4).map((k)=>`<button class="tab-btn ${state.s4Carrier===k?'active':''}" onclick="state.s4Carrier='${k}';state.stageData.s4Err='';renderCenter()">${esc(k)}</button>`).join("")}
+              </div>
+              ${(d.s4Err || liveErr) ? `<div class="banner banner-red"><span>後置紅線安檢：${esc(d.s4Err || liveErr)}</span></div>` : `<div class="banner banner-green"><span>後置紅線安檢通過 ・ 字數 ${curText.length} 字</span></div>`}
+              <textarea rows="5" id="s4Editor">${esc(curText)}</textarea>
+              <div class="between">
+                <span class="tiny">品牌禁用詞即時連動 Target：${esc(getClient().brand.bannedWords.join("、"))}</span>
+                <button class="btn btn-green btn-sm" onclick="saveS4Carrier()">儲存此載體並安檢</button>
+              </div>
+            </div>`;
+          checks = [["3 秒看懂與消費者有什麼關係", true], ["無禁用詞與驚嘆號", !liveErr], ["已依載體格式獨立撰寫", curText.length >= 20]];
+          evoBar = `<div class="card-evolution between"><span class="tiny" style="color:#e9d5ff;"><strong>進化提醒：</strong>本關同類誇飾錯誤已達 2 次，可於 Home 採納升級為品牌自動安檢規則。</span><button class="btn btn-purple btn-sm" onclick="goTab('home')">查看進化提案</button></div>`;
+        } else if (node.id === "S5") {
+          block2 = `
+            <div class="card stack">
+              <div class="between">
+                <span class="block-tag">② 《視覺稿、素材包與影音交付包》</span>
+                <div class="tabs" style="margin:0;">
+                  <button class="tab-btn ${state.s5Track==='S5A'?'active':''}" onclick="state.s5Track='S5A';renderCenter()">S5A 靜態美術</button>
+                  <button class="tab-btn ${state.s5Track==='S5B'?'active':''}" onclick="state.s5Track='S5B';renderCenter()">S5B 影音 V1/V2</button>
+                </div>
+              </div>
+              ${state.s5Track === "S5A" ? `
+                <div class="grid-3">
+                  ${d.briefs.map((br)=>`
+                    <div class="card card-sm stack" style="gap:8px;${br.status==='err'?'border-color:var(--red-border);':br.status==='revising'?'border-color:var(--amber-border);':''}">
+                      <div class="poster-box ${br.style}"><span class="poster-pill">${esc(br.channel)}・品檢 ${br.vlm}</span><div style="font-size:15px;font-weight:800;">${esc(br.headline)}</div><div style="font-size:12px;opacity:.88;">${esc(br.sub)}</div></div>
+                      <input type="text" id="bh-${br.id}" value="${esc(br.headline)}" />
+                      ${br.err?`<div class="tiny" style="color:var(--red);">${esc(br.err)}</div>`:""}
+                      <div class="row">
+                        <button class="btn btn-green btn-sm" onclick="saveBrief('${br.id}')">儲存安檢</button>
+                        <button class="btn btn-sm" onclick="reviseBrief('${br.id}')">單張退回</button>
+                      </div>
+                    </div>
+                  `).join("")}
+                </div>
+              ` : `
+                <div class="stack">
+                  <div class="check-row"><div><strong>Gate V1（文字定案：腳本＋故事）</strong><div class="tiny">${esc(d.video.hook)}</div></div><button class="btn btn-sm ${d.video.v1Approved?'btn-green':'btn-grad'}" onclick="state.stageData.video.v1Approved=true;renderCenter();toast('Gate V1 已定案','ok')">${d.video.v1Approved?'✓ 已定案':'核准 V1'}</button></div>
+                  <div class="check-row"><div><strong>Gate V2（分鏡＋關鍵幀 → flow_package/）</strong><div class="tiny">${d.video.shots.join(" / ")}</div></div><button class="btn btn-sm ${d.video.packaged?'btn-green':'btn-grad'}" onclick="state.stageData.video.packaged=true;renderCenter();toast('已打包 flow_package/','ok')">${d.video.packaged?'✓ 已打包':'打包交付包'}</button></div>
+                </div>
+              `}
+            </div>`;
+          checks = [["視覺層級清楚（主標→產品→CTA）", true], ["質感對齊定價與留白規範", true], ["VLM 品檢無錯字與遮擋", d.briefs.every((b) => b.vlm >= 75)]];
+        } else if (node.id === "S6") {
+          const allCleared = d.s6Items.every((k) => k.cleared);
+          block2 = `
+            <div class="card stack">
+              <div class="between"><span class="block-tag">② 《授權確認與草稿發行包》</span><span class="pill pill-exec">${esc(getClient().credNs)}</span></div>
+              ${d.s6Items.map((k)=>`<div class="check-row"><div><strong>${esc(k.name)}</strong><div class="tiny">授權：${esc(k.license)} ・ UTM：${esc(k.utm)}</div></div><button class="btn btn-sm ${k.cleared?'btn-green':'btn-amber'}" onclick="toggleS6Clear('${k.id}')">${k.cleared?'✓ 授權已清':'點此確認授權'}</button></div>`).join("")}
+              <div class="row">
+                <button class="btn btn-grad btn-sm" onclick="pushDraftS6()">${d.s6DraftPushed?'✓ 已推草稿區':'推送草稿（安全鎖：不公開發文）'}</button>
+                <button class="btn btn-sm" onclick="state.stageData.s6Exported=true;renderCenter();toast('已匯出客戶離線 HTML 審批包','ok')">${d.s6Exported?'✓ 已匯出':'匯出客戶離線審批包 (HTML)'}</button>
+              </div>
+            </div>`;
+          checks = [["商業授權 100% 清除", allCleared], ["UTM 追蹤與無死鏈", true], ["嚴守僅推草稿安全鎖", true]];
+        } else {
+          // S7 Funnel Attribution & Feedback Loop
+          const sc = FUNNEL_SCENARIOS[state.funnelScenario];
+          const labels = [["imp","曝光"],["ctr","點擊率 CTR"],["bounce","3秒跳出"],["scroll","捲動深度"],["cart","加購率"],["checkout","結帳率"]];
+          block2 = `
+            <div class="card stack">
+              <div class="between">
+                <span class="block-tag">② 《漏斗斷點歸因與上位修正工單》</span>
+                <div class="row">${Object.entries(FUNNEL_SCENARIOS).map(([k,v])=>`<button class="btn btn-sm ${state.funnelScenario===k?'btn-amber':''}" onclick="state.funnelScenario='${k}';renderCenter()">${k}</button>`).join("")}</div>
+              </div>
+              <div class="tiny">切換實戰異常情境（模擬真實數據回流）：<strong>${esc(sc.label)}</strong></div>
+              <div class="grid-6">
+                ${labels.map(([k, lb])=>`<div class="kpi ${sc.badMetric===k?'kpi-alert':''}"><span class="kpi-label">${lb}</span><span class="kpi-val" style="font-size:18px;color:${sc.badMetric===k?'var(--red)':'var(--ink)'};">${esc(sc.metrics[k])}</span></div>`).join("")}
+              </div>
+              <div class="banner banner-red">
+                <div style="flex:1;min-width:220px;">
+                  <strong>精準歸因責任：${esc(sc.culpritRole)}（${sc.culpritStage}）</strong>
+                  <div style="font-size:13px;margin-top:3px;">${esc(sc.diagnosis)}</div>
+                </div>
+                <button class="btn btn-amber btn-sm" onclick="dispatchFunnelTicket('${sc.culpritStage}')">${esc(sc.actionLabel)}</button>
+              </div>
+            </div>`;
+          checks = [["已按真實斷點指認唯一主責關卡", true], ["未錯誤歸咎無關下游（如零曝光怪美工）", true]];
+          evoBar = `<div class="card-evolution between"><span class="tiny" style="color:#e9d5ff;"><strong>策略進化：</strong>驗證有效的切角與賣法會自動提議更新下一檔權重基準。</span><button class="btn btn-purple btn-sm" onclick="goTab('home')">採納策略進化</button></div>`;
+        }
+
+        const block3 = node ? `
+          <div class="card card-sm stack" style="gap:7px;">
+            <div class="between"><span class="block-tag">③ 本關事前驗收清單</span><span class="tiny">審查官：${node.reviewers.map((r)=>getBot(r)?.name).join("、") || "人工總閘門"}</span></div>
+            <div class="grid-3">
+              ${checks.map(([lb, ok])=>`<div class="check-row" style="padding:7px 10px;"><span>${esc(lb)}</span><span class="pill ${ok?'pill-green':'pill-red'}">${ok?'✓':'待補'}</span></div>`).join("")}
+            </div>
+          </div>` : "";
+
+        return `
+          <div class="page-bar">
+            <div class="row"><h1>Verify</h1><span class="pill ${d.running?'pill-green':''}">${d.running?'執行中':'待命'}</span></div>
+            <div class="row">
+              <button class="btn btn-sm" onclick="goTab('workflow')">調整流程</button>
+              <button class="btn ${d.running?'btn-red':'btn-grad'} btn-sm" onclick="state.stageData.running=!state.stageData.running;renderCenter();toast(state.stageData.running?'已啟動':'已中止',state.stageData.running?'ok':'warn')">${d.running?'⏹ 中止':'▶ 開始／續跑'}</button>
+            </div>
+          </div>
+
+          <div class="verify-rail">
+            ${state.nodes.map((n, i)=>`<button class="v-node ${n.status} ${node&&node.id===n.id?'active':''}" data-verify-node="${n.id}" onclick="jumpToVerify('${n.id}')"><span>${n.status==='ok'?'✓':n.status==='warn'?'!':'○'}</span><span>${n.id} ${esc(n.short)}</span></button>${i<state.nodes.length-1?'<span style="color:var(--ink-muted);">›</span>':''}`).join("")}
+          </div>
+
+          <div class="stack">
+            ${block1}
+            ${block2}
+            ${block3}
+            ${evoBar}
+          </div>
+
+          ${node ? `
+            <div class="stage-footer-nav">
+              <div>${prevNode?`<button class="btn btn-sm" onclick="jumpToVerify('${prevNode.id}')">← ${prevNode.id} ${esc(prevNode.short)}</button>`:''}</div>
+              <div class="row">
+                <button class="btn btn-green btn-sm" onclick="markNodeOk('${node.id}')">通過此關 ✓</button>
+                ${nextNode?`<button class="btn btn-grad btn-sm" onclick="markNodeOk('${node.id}');jumpToVerify('${nextNode.id}')">通過並交棒 ${nextNode.id} →</button>`:`<button class="btn btn-grad btn-sm" onclick="goTab('assets')">前往 Assets →</button>`}
+              </div>
+            </div>` : ""}`;
+      },
+
+      assets() {
+        const bot = state.selectedBotId ? getBot(state.selectedBotId) : null;
+        const list = state.assets.filter((a) => {
+          if (bot && a.botId !== bot.id) return false;
+          if (state.assetsFilter !== "all" && a.type !== state.assetsFilter) return false;
+          if (state.assetsOnlyFive && a.score < 5) return false;
+          return true;
+        });
+        return `
+          <div class="page-bar">
+            <h1>${bot ? `Assets ・ ${esc(bot.name)}` : "Assets"}</h1>
+            <div class="row"><button class="btn btn-sm" onclick="toast('已匯入外部成品','ok')">匯入成品</button><button class="btn btn-sm" onclick="toast('已匯入成效 CSV','ok')">匯入成效</button></div>
+          </div>
+          <div class="between" style="margin-bottom:11px;">
+            <div class="tabs" style="margin:0;">${[["all","全部"],["視覺","視覺"],["文案","文案"],["策略","策略"],["影音","影音"]].map(([k,lb])=>`<button class="tab-btn ${state.assetsFilter===k?'active':''}" onclick="state.assetsFilter='${k}';renderCenter()">${lb}</button>`).join("")}</div>
+            <button class="btn btn-sm ${state.assetsOnlyFive?'btn-amber':''}" onclick="state.assetsOnlyFive=!state.assetsOnlyFive;renderCenter()">${state.assetsOnlyFive?'★ 僅看 5 星':'☆ 僅看 5 星'}</button>
+          </div>
+          <div class="grid-2">
+            ${list.map((a)=>`
+              <div class="card card-sm stack" style="gap:8px;">
+                <div class="between">
+                  <div class="lineage-mini">${["S1","S2","S3","S4","S5","S6"].map((nid)=>{const n=state.nodes.find((x)=>x.id===nid);return `<button class="lineage-dot ${n?.status==='ok'?'ok':n?.status==='warn'?'warn':''}" onclick="jumpToVerify('${nid}')">${nid}${n?.status==='ok'?'✓':n?.status==='warn'?'!':''}</button>`;}).join('<span style="color:var(--ink-muted);font-size:11px;">›</span>')}</div>
+                  <span class="pill ${a.cleared?'pill-green':'pill-amber'}">${a.cleared?'授權已清':'待確認'}</span>
+                </div>
+                <div class="poster-box ${a.style}" style="height:112px;"><span class="poster-pill">${esc(a.channel)} ・ ${"★".repeat(a.score)}</span><div style="font-size:14.5px;font-weight:800;">${esc(a.text)}</div></div>
+                <div class="between"><div><strong>${esc(a.title)}</strong><div class="tiny">${esc(a.projName)} ・ ${esc(a.metric)}</div></div><button class="btn btn-sm" onclick="jumpToVerify('${a.nodeId}')">回節點</button></div>
+              </div>`).join("") || '<div class="card sub">目前篩選條件下尚無產出紀錄。</div>'}
+          </div>`;
+      },
+
+      setup() {
+        return `
+          <div class="page-bar"><h1>Setup（全域與客戶系統設定）</h1></div>
+          <div class="tabs">
+            <button class="tab-btn ${state.setupTab==='storage'?'active':''}" onclick="state.setupTab='storage';renderCenter()">儲存與備份</button>
+            <button class="tab-btn ${state.setupTab==='models'?'active':''}" onclick="state.setupTab='models';renderCenter()">全域模型金鑰</button>
+            <button class="tab-btn ${state.setupTab==='isolation'?'active':''}" onclick="state.setupTab='isolation';renderCenter()">客戶隔離與熔斷</button>
+            <button class="tab-btn ${state.setupTab==='ledger'?'active':''}" onclick="state.setupTab='ledger';renderCenter()">費用帳本</button>
+          </div>
+          ${state.setupTab==="storage" ? `
+            <div class="card stack">
+              <div class="field"><label>客戶資料儲存目錄（獨立於開源引擎，預設可改為 ~/Documents 或 ~/Downloads）</label><input type="text" value="${esc(state.storagePath)}" onchange="state.storagePath=this.value" /></div>
+              <div><button class="btn btn-grad btn-sm" onclick="state.backups.unshift({at:'剛剛',note:'手動快照備份',size:'1.9 MB'});renderCenter();toast('已建立備份','ok')">立即建立備份</button></div>
+              ${state.backups.map((bk)=>`<div class="check-row"><div><strong>${esc(bk.note)}</strong><div class="tiny">${esc(bk.at)} ・ ${esc(bk.size)}</div></div><button class="btn btn-sm" onclick="toast('已還原快照','warn')">還原</button></div>`).join("")}
+            </div>
+          ` : state.setupTab==="models" ? `
+            <div class="card grid-2">
+              <div class="field"><label>策略推理主力</label><input type="text" value="claude-sonnet-4-5" /></div>
+              <div class="field"><label>創意文案主力</label><input type="text" value="deepseek-v4-flash" /></div>
+              <div class="field"><label>高速低價</label><input type="text" value="deepseek-v4-flash" /></div>
+              <div class="field"><label>視覺品檢 (VLM)</label><input type="text" value="gemini-2.5-pro" /></div>
+            </div>
+          ` : state.setupTab==="isolation" ? `
+            <div class="card stack">
+              <div class="check-row"><span>當前客戶獨立發文憑證</span><span class="pill pill-exec">${esc(getClient().credNs)}</span></div>
+              <div class="grid-2">
+                <div class="field"><label>單案 Token 硬上限</label><input type="text" value="${esc(state.globalMaxTokens)}" onchange="state.globalMaxTokens=this.value" /></div>
+                <div class="field"><label>單案費用上限 (USD)</label><input type="text" value="${esc(state.globalCapUsd)}" onchange="state.globalCapUsd=this.value" /></div>
+              </div>
+            </div>
+          ` : `
+            <div class="card"><table class="hist-table"><thead><tr><th>角色</th><th>槽位</th><th>Tokens</th><th>USD</th></tr></thead><tbody><tr><td>市場總監</td><td>策略推理主力</td><td>12,400</td><td>$0.018</td></tr><tr><td>產品經理</td><td>策略推理主力</td><td>9,800</td><td>$0.015</td></tr><tr><td>文案設計</td><td>創意文案主力</td><td>18,200</td><td>$0.006</td></tr><tr><td>美術設計</td><td>創意文案主力</td><td>14,500</td><td>$0.022</td></tr><tr><td>成品品檢官</td><td>視覺品檢 (VLM)</td><td>6,100</td><td>$0.019</td></tr></tbody></table></div>
+          `}`;
+      },
+    };
+
+    // Renderers
+    function renderTopBar() {
+      document.getElementById("logoSlot").innerHTML = MANGO_MARK(28);
+      document.getElementById("toggleLeftBtn").innerHTML = ICONS.menu;
+      document.getElementById("setupNavBtn").innerHTML = ICONS.setup;
+      document.getElementById("setupNavBtn").classList.toggle("active", state.tab === "setup");
+      document.getElementById("toggleRightBtn").innerHTML = ICONS.chat;
+      document.getElementById("clearChatBtn").innerHTML = ICONS.trash;
+      document.getElementById("closeChatBtn").innerHTML = ICONS.close;
+      document.getElementById("addBotBtn").innerHTML = `${ICONS.plus}<span class="add-bot-text">新增角色</span>`;
+
+      document.getElementById("clientSel").innerHTML =
+        Object.values(state.clients).map((c)=>`<option value="${c.id}" ${c.id===state.clientId?'selected':''}>${esc(c.name)}</option>`).join("") +
+        `<option value="__new_client__">＋ 新增客戶…</option>`;
+      document.getElementById("targetSel").innerHTML =
+        getClient().projects.map((p)=>`<option value="${p.id}" ${p.id===state.projectId?'selected':''}>${esc(p.name)}</option>`).join("");
+      document.getElementById("topnav").innerHTML = MAIN_NAV.map((item, idx) =>
+        `<button class="nav-btn ${state.tab===item.id?'active':''}" data-tab="${item.id}" onclick="goTab('${item.id}')">${item.icon}<span>${item.label}</span></button>` +
+        (idx < MAIN_NAV.length - 1 ? `<span class="nav-arrow">›</span>` : "")
+      ).join("");
+    }
+
+    function renderBotList() {
+      document.getElementById("leftRail").classList.toggle("rail-dimmed", state.tab === "setup");
+      document.getElementById("railDimNote").classList.toggle("hidden", state.tab !== "setup");
+      document.getElementById("clearBotBtn").classList.toggle("active", !state.selectedBotId);
+
+      const selNode = (state.tab === "workflow" || state.tab === "verify") ? state.nodes.find((n) => n.id === state.selectedNodeId) : null;
+      const badgeFor = (bot) => {
+        if (state.tab === "workflow" && selNode) {
+          if (selNode.maker === bot.id) return { cls: "exec", txt: "●" };
+          if (selNode.reviewers.includes(bot.id)) return { cls: "review", txt: "●" };
+        }
+        if (state.tab === "verify") {
+          const ns = state.nodes.filter((n) => n.maker === bot.id || n.reviewers.includes(bot.id));
+          if (ns.some((n) => n.status === "warn")) return { cls: "warn", txt: "!" };
+        }
+        if (state.tab === "assets") {
+          const cnt = state.assets.filter((a) => a.botId === bot.id).length;
+          if (cnt > 0) return { cls: "count", txt: String(cnt) };
+        }
+        return null;
+      };
+      const renderGroup = (label, cls, list) => `
+        <div class="bot-group-label ${cls}"><span>${label}</span><span>${list.length}</span></div>
+        ${list.map((bot) => {
+          const sel = state.selectedBotId === bot.id;
+          const hlExec = Boolean(selNode && selNode.maker === bot.id);
+          const hlRev = Boolean(selNode && selNode.reviewers.includes(bot.id));
+          const bdg = badgeFor(bot);
+          return `<div class="bot-row">
+            <button class="bot-item ${sel?'selected':''} ${hlExec?'hl-exec':''} ${hlRev?'hl-review':''}" data-bot-id="${bot.id}" onclick="selectBot('${bot.id}')" title="${esc(bot.name)} — ${esc(bot.role)}">
+              <span class="bot-avatar ${bot.kind}">${bot.kind==='exec'?ICONS.personExec:ICONS.personReview}<span class="bot-dot ${bot.status}"></span></span>
+              <span class="bot-name">${esc(bot.name)}</span>
+              ${bdg?`<span class="bot-badge ${bdg.cls}">${bdg.txt}</span>`:""}
+            </button>
+            <button class="bot-del-mini" title="刪除" onclick="event.stopPropagation();promptDeleteBot('${bot.id}')">×</button>
+          </div>`;
+        }).join("")}`;
+      document.getElementById("botList").innerHTML =
+        renderGroup("執行專家", "exec", state.bots.filter((b) => b.kind === "exec")) +
+        renderGroup("把關審查官", "review", state.bots.filter((b) => b.kind === "review"));
+    }
+
+    function renderCenter() {
+      const el = document.getElementById("centerCanvas");
+      el.classList.toggle("home-glow", state.tab === "home");
+      el.innerHTML = (MODULES[state.tab] || MODULES.home)();
+    }
+
+    const INTEL_PRESETS = [
+      "客人私訊說沒磨豆機不敢買大包豆子",
+      "競品推出 99 元超商聯名搶大眾市場",
+      "幫我把圖畫高級一點",
+      "現在沒流量，叫美工重畫圖",
+    ];
+    const COLLAB_PRESETS = [
+      "幫此角色生成「拆彈開場」專屬技能",
+      "把 S4 目前載體改寫得更精簡",
+      "套用快閃 4 關流程",
+    ];
+
+    function renderChat() {
+      const hm = getHarnessMeta();
+      document.getElementById("harnessCard").innerHTML = `
+        <div class="harness-row"><span class="harness-k">身分</span><span class="harness-v" style="color:#fff;font-weight:700;">${esc(hm.who)}</span></div>
+        <div class="harness-row"><span class="harness-k">鎖定真相</span><span class="harness-v">${esc(hm.upstream)}</span></div>
+        <div class="harness-row"><span class="harness-k">啟用技能</span><span class="harness-v">${esc(hm.skillTxt)}</span></div>
+        <div class="harness-row"><span class="harness-k">硬邊界</span><span class="harness-v" style="color:#fde68a;">${esc(hm.boundary)}</span></div>
+      `;
+      document.getElementById("rtIntel").classList.toggle("active", state.rightMode === "intel");
+      document.getElementById("rtCollab").classList.toggle("active", state.rightMode === "collab");
+
+      const list = state.chats[state.rightMode] || [];
+      const box = document.getElementById("chatMessages");
+      box.innerHTML = list.map((msg, idx) => `
+        <div class="msg ${msg.role}">
+          <div class="msg-label">${msg.role==='user'?'你':'Harness AI'}</div>
+          <div>${esc(msg.text)}</div>
+          ${msg.proposal ? `
+            <div class="proposal-card ${msg.proposal.guard?'guard':''}">
+              <div class="between"><strong style="font-size:12.5px;">${esc(msg.proposal.title)}</strong><span class="pill ${msg.proposal.guard?'pill-amber':'pill-purple'}">${esc(msg.proposal.badge)}</span></div>
+              <div class="tiny" style="color:var(--ink-secondary);">${esc(msg.proposal.desc)}</div>
+              <button class="btn btn-sm ${msg.applied?'btn-green':msg.proposal.guard?'btn-amber':'btn-grad'}" ${msg.applied?'disabled':''} onclick="applyProposal('${state.rightMode}',${idx})">${msg.applied?'✓ 已回填並更新':'✓ '+esc(msg.proposal.cta)}</button>
+            </div>` : ""}
+        </div>
+      `).join("");
+      box.scrollTop = box.scrollHeight;
+
+      const presets = state.rightMode === "intel" ? INTEL_PRESETS : COLLAB_PRESETS;
+      document.getElementById("chatQuick").innerHTML = presets.map((p)=>`<button class="quick-chip" onclick="sendChat('${esc(p)}')">${esc(p)}</button>`).join("");
+    }
+
+    function sendChat(preset = null) {
+      const input = document.getElementById("chatInput");
+      const text = (preset ?? input.value).trim();
+      if (!text) return;
+      if (!preset) input.value = "";
+      const list = state.chats[state.rightMode];
+      list.push({ role: "user", text });
+
+      let reply;
+      if (text.includes("沒磨豆機") || text.includes("抗拒") || text.includes("客人")) {
+        reply = {
+          role: "ai",
+          text: "已完成情報分類與定義：這是一手客戶購買阻力，不應交給市場總監或文案自由猜測，建議保存並回填給「產品經理」作為抗拒點參數。",
+          proposal: {
+            kind: "backfill_objection", badge: "產品經理・抗拒點", title: "新增 1 條客戶抗拒點",
+            desc: "定義：「擔心家裡沒有磨豆機，買大包豆子無法沖煮」｜證據等級：高（一手私訊）。",
+            cta: "保存並回填至 S2 抗拒點參數", value: "客人私訊：沒有磨豆機不敢買大包豆子（高信度一手證據）",
+          },
+        };
+      } else if (text.includes("競品") || text.includes("99 元") || text.includes("市場")) {
+        reply = {
+          role: "ai",
+          text: "已完成情報分類：此屬宏觀「競爭格局位移」，直接影響 S1 的人群邊界與心智卡位。",
+          proposal: {
+            kind: "backfill_s1", badge: "市場總監・競爭格局", title: "更新 S1 競品心智空缺",
+            desc: "定義：「低價超商聯名搶佔平價市場；我們改守『新鮮烘焙＋風味引導』中階體驗帶。」",
+            cta: "保存並回填至 S1 市場方向", value: "低價超商聯名（99元）搶大眾平價；我們改守「新鮮烘焙＋風味引導」中階體驗空缺。",
+          },
+        };
+      } else if (text.includes("高級") || text.includes("質感")) {
+        reply = {
+          role: "ai", guard: true,
+          text: "防呆攔截：「高級一點」屬於無法執行的模糊形容詞，直接交給美術一定會來回鬼打牆。我已依產品定價幫你正規化為具體參數：",
+          proposal: {
+            kind: "normalize_brief", badge: "AI 防呆正規化", guard: true, title: "正規化 S3 視覺執行規範",
+            desc: "對齊 NT$490–780 精品日常定價：主標 ≤12 字、留白 ≥35%、暖棕克制色系、禁用紅底黃字促銷風。",
+            cta: "套用正規化視覺規範至 S3",
+            value: "對齊 NT$490–780 精品日常質感：主標≤12字、安全留白≥35%、克制色系，禁用廉價紅底黃字促銷風。",
+          },
+        };
+      } else if (text.includes("沒流量") || text.includes("重畫")) {
+        reply = {
+          role: "ai", guard: true,
+          text: "漏斗防呆攔截：目前 S7 情境 A 顯示「曝光趨近於零」，這完全不是美術設計的問題！此時重畫圖不會帶來任何流量。",
+          proposal: {
+            kind: "route_s3_traffic", badge: "漏斗歸因防呆", guard: true, title: "駁回改圖・轉回 S3 補強導流",
+            desc: "應先交給行銷企劃補齊導流渠道與首波引流切角，同時請市場總監核對目標規模。",
+            cta: "轉回 S3 新增導流切角",
+          },
+        };
+      } else if (text.includes("技能")) {
+        const bot = getBot(state.selectedBotId) || getBot("copywriter");
+        reply = {
+          role: "ai",
+          text: `已為「${bot.name}」草擬專屬 Skill，並寫入客戶覆寫層（不污染開源工具）：`,
+          proposal: {
+            kind: "install_skill", badge: "技能進化", title: `安裝：拆彈開場（${bot.name} 專屬）`,
+            desc: "教導該角色優先從 S2 抗拒點生成前 3 秒鉤子。", cta: "一鍵安裝至角色", botId: bot.id,
+          },
+        };
+      } else if (text.includes("快閃")) {
+        reply = {
+          role: "ai",
+          text: "已依目前專案基準定位，整理快閃流程提案：",
+          proposal: { kind: "fast_wf", badge: "流程調整", title: "套用快閃 4 關流程", desc: "繼承 S1/S2 定案，僅跑 S3/S4/S5/S6。", cta: "套用至 Workflow" },
+        };
+      } else if (text.includes("改寫")) {
+        reply = {
+          role: "ai",
+          text: "已依上方 Harness 鎖定的正向彈藥，為你精簡改寫目前載體：",
+          proposal: {
+            kind: "rewrite_s4", badge: "S4 文案修訂", title: `更新「${state.s4Carrier}」文案`,
+            desc: "移除套話並保留抗拒點拆彈，已通過品牌紅線預檢。",
+            cta: "套用至中間欄 S4",
+            value: "怕買一大包豆子放到過期，也沒有磨豆機？\n\n先試 NT$490 三支產區小盒，附沖煮對照卡，午休三分鐘找到喜歡的風味再訂。",
+          },
+        };
+      } else {
+        reply = { role: "ai", text: `已在目前 Harness 約束內收到：「${text}」。你可以試試點下方快捷情報，體驗「分類 → 定義 → 篩選 → 回填參數」。` };
+      }
+
+      list.push(reply);
+      renderChat();
+    }
+
+    function applyProposal(mode, idx) {
+      const msg = state.chats[mode]?.[idx];
+      if (!msg?.proposal || msg.applied) return;
+      const p = msg.proposal;
+
+      if (p.kind === "backfill_objection") {
+        state.stageData.s2.objections.push(p.value);
+        state.intelBank.unshift({ id: "ib-" + Date.now(), owner: "產品經理", tag: "抗拒點", text: p.value, rating: "一手高信度" });
+        goTab("verify", { nodeId: "S2", botId: "product-manager" });
+        toast("已保存情報並回填至 S2 抗拒點參數", "ok");
+      } else if (p.kind === "backfill_s1") {
+        state.stageData.s1.competitorGap = p.value;
+        state.intelBank.unshift({ id: "ib-" + Date.now(), owner: "市場總監", tag: "競爭格局", text: p.value, rating: "已篩選回填" });
+        goTab("verify", { nodeId: "S1", botId: "market-director" });
+        toast("已保存情報並回填至 S1 市場方向", "ok");
+      } else if (p.kind === "normalize_brief") {
+        state.stageData.s3.creativeBrief = p.value;
+        goTab("verify", { nodeId: "S3", botId: "strategist" });
+        toast("已將模糊指令正規化為 S3 視覺執行規範", "ok");
+      } else if (p.kind === "route_s3_traffic") {
+        state.stageData.s3.hooks.push("【導流補強】首週免器材試飲開箱實測短文");
+        state.rejectionNotes["S3"] = "漏斗歸因防呆：零曝光需優先補強導流切角（非美術責任）";
+        const n3 = state.nodes.find((n) => n.id === "S3"); if (n3) n3.status = "warn";
+        goTab("verify", { nodeId: "S3", botId: "strategist" });
+        toast("已駁回改圖，並於 S3 建立導流補強工單", "warn");
+      } else if (p.kind === "install_skill") {
+        if (!EXTRA_SKILLS.some((s) => s.id === "objection-hook")) EXTRA_SKILLS.push({ id: "objection-hook", name: "拆彈開場（專屬）", risk: "自建" });
+        const b = getBot(p.botId);
+        if (b && !b.skills.includes("objection-hook")) b.skills.push("objection-hook");
+        goTab("team", { botId: p.botId });
+        toast("已安裝專屬技能", "ok");
+      } else if (p.kind === "fast_wf") {
+        applyPreset("lite");
+      } else if (p.kind === "rewrite_s4") {
+        state.stageData.s4[state.s4Carrier] = p.value;
+        state.stageData.s4Err = "";
+        goTab("verify", { nodeId: "S4", botId: "copywriter" });
+        toast("已套用改寫並通過紅線預檢", "ok");
+      }
+      msg.applied = true;
+      renderChat();
+    }
+    function clearChat() { state.chats[state.rightMode] = []; renderChat(); }
+
+    // Domain Mutations
+    function adoptEvolution(id) {
+      const ev = state.evolutions.find((x) => x.id === id);
+      if (!ev || ev.applied) return;
+      ev.applied = true;
+      if (id === "ev1" && !getClient().brand.bannedWords.includes("神器")) getClient().brand.bannedWords.push("神器");
+      toast(`已採納：${ev.title}`, "ok");
+      renderCenter();
+    }
+    function openRejectModal(fromId, toId) {
+      openModal(`退件給上游 ${toId}`, `行使下游驗收退件權：將 ${toId} 標記為需補件，避免帶著缺口繼續往下做。`, `
+        <div class="stack">
+          <div class="field"><label>退件缺口說明</label><textarea id="rejReason" rows="2" placeholder="例如：上游未提供可驗證證據鏈，文案無法承諾效果。"></textarea></div>
+          <div class="row" style="justify-content:flex-end;"><button class="btn" onclick="closeOverlay()">取消</button><button class="btn btn-amber" onclick="confirmReject('${toId}')">確認退件給 ${toId}</button></div>
+        </div>`);
+    }
+    function confirmReject(toId) {
+      const reason = document.getElementById("rejReason").value.trim() || "上游交接物資訊未齊全，請補齊後再交棒。";
+      state.rejectionNotes[toId] = reason;
+      const n = state.nodes.find((x) => x.id === toId); if (n) n.status = "warn";
+      closeOverlay(); jumpToVerify(toId); toast(`已退件給 ${toId} 補齊`, "warn");
+    }
+    function dispatchFunnelTicket(stageId) {
+      const sc = FUNNEL_SCENARIOS[state.funnelScenario];
+      state.rejectionNotes[stageId] = sc.ticketText;
+      const n = state.nodes.find((x) => x.id === stageId); if (n) n.status = "warn";
+      jumpToVerify(stageId);
+      toast(`已將修正工單回灌至 ${stageId}`, "warn");
+    }
+    function markDownstreamWarn(fromId) {
+      const order = ["S1","S2","S3","S4","S5","S6","S7"];
+      const i = order.indexOf(fromId);
+      state.nodes.forEach((n) => { if (order.indexOf(n.id) > i && n.status === "ok") n.status = "warn"; });
+      renderAll(); toast("結構已變更，受影響下游已標記為需重檢", "warn");
+    }
+    function saveS4Carrier() {
+      const txt = document.getElementById("s4Editor").value;
+      state.stageData.s4[state.s4Carrier] = txt;
+      const err = checkRedline(txt);
+      if (err) { state.stageData.s4Err = err; renderCenter(); toast("紅線攔截", "err"); return; }
+      state.stageData.s4Err = "";
+      markNodeOk("S4");
+    }
+    function saveBrief(id) {
+      const br = state.stageData.briefs.find((x) => x.id === id); if (!br) return;
+      const val = document.getElementById("bh-" + id).value;
+      const err = checkRedline(val);
+      if (err) { br.status = "err"; br.err = err; toast("紅線攔截", "err"); }
+      else { br.headline = val; br.status = "ok"; br.err = ""; toast("通過紅線安檢", "ok"); }
+      renderCenter();
+    }
+    function reviseBrief(id) { const br = state.stageData.briefs.find((x) => x.id === id); if (br) { br.status = "revising"; renderCenter(); toast("已僅退回此張", "warn"); } }
+    function toggleS6Clear(id) { const k = state.stageData.s6Items.find((x) => x.id === id); if (k) { k.cleared = !k.cleared; renderCenter(); } }
+    function pushDraftS6() {
+      if (!state.stageData.s6Items.every((k) => k.cleared)) { toast("尚有商業授權未確認，禁止推送", "err"); return; }
+      state.stageData.s6DraftPushed = true; markNodeOk("S6"); toast("已安全推入草稿區（未公開發文）", "ok");
+    }
+    function markNodeOk(id) { const n = state.nodes.find((x) => x.id === id); if (n) n.status = "ok"; delete state.rejectionNotes[id]; renderAll(); toast(`${id} 已通過`, "ok"); }
+
+    function toggleSubjectMode() { const s = getClient().subject; s.mode = s.mode === "url" ? "product" : "url"; renderCenter(); }
+    function bindProjectProduct(pid) { getProject().productId = pid; renderAll(); toast(`已設為主打：${getProduct(pid)?.name}`, "ok"); }
+    function runP0Scan() {
+      const url = (document.getElementById("p0Url")?.value || state.p0UrlInput).trim();
+      const s = getClient().subject;
+      if (!s.products.some((p) => p.name === "隨行冷水沖泡瓶組")) {
+        s.products.push({ id: "p-scan-" + Date.now(), name: "隨行冷水沖泡瓶組", price: "NT$ 590", summary: `P0 探針自 ${url} 辨識的新周邊。`, selected: false });
+      }
+      renderCenter(); toast("P0 掃描拆品完成，請選定主打產品", "ok");
+    }
+    function openNewProjectModal() {
+      openModal("新增專案名稱", "在目前標的底下開立新專案，獨立保存後續所有角色的產出。", `
+        <div class="stack">
+          <div class="field"><label>專案名稱</label><input type="text" id="npTitle" placeholder="例如：2026 雙 11 體驗促銷" /></div>
+          <div class="field"><label>對應主打產品</label><select id="npProd">${getClient().subject.products.map((p)=>`<option value="${p.id}">${esc(p.name)}</option>`).join("")}</select></div>
+          <div class="field"><label>檔期備註</label><input type="text" id="npNote" placeholder="本檔訴求或期間" /></div>
+          <div class="row" style="justify-content:flex-end;"><button class="btn" onclick="closeOverlay()">取消</button><button class="btn btn-grad" onclick="confirmNewProject()">建立</button></div>
+        </div>`);
+    }
+    function confirmNewProject() {
+      const name = document.getElementById("npTitle").value.trim() || "新行銷專案";
+      const productId = document.getElementById("npProd").value;
+      const note = document.getElementById("npNote").value.trim() || "新檔期專案容器";
+      const id = "prj-" + Date.now();
+      getClient().projects.unshift({ id, name, productId, status: "active", updatedAt: "剛剛", note });
+      state.projectId = id; closeOverlay(); renderAll(); toast(`已建立專案「${name}」`, "ok");
+    }
+    function cloneProject(id) {
+      const src = getClient().projects.find((p) => p.id === id); if (!src) return;
+      const nid = "prj-" + Date.now();
+      getClient().projects.unshift({ ...structuredClone(src), id: nid, name: `${src.name}（新檔期）`, status: "active", updatedAt: "剛剛" });
+      state.projectId = nid; renderAll(); toast("已複製為新專案", "ok");
+    }
+    function deleteProject(id) {
+      const arr = getClient().projects; if (arr.length <= 1) { toast("至少保留 1 個專案", "warn"); return; }
+      getClient().projects = arr.filter((p) => p.id !== id);
+      if (state.projectId === id) state.projectId = getClient().projects[0].id;
+      renderAll(); toast("已刪除專案");
+    }
+    function openEditRedlineModal() {
+      const b = getClient().brand;
+      openModal("編輯品牌固定規範", "禁用詞以逗號分隔，儲存後即時連動 Verify 後置安檢。", `
+        <div class="stack">
+          <textarea id="rlWords" rows="3">${esc(b.bannedWords.join("，"))}</textarea>
+          <div class="row" style="justify-content:flex-end;"><button class="btn" onclick="closeOverlay()">取消</button><button class="btn btn-grad" onclick="getClient().brand.bannedWords=document.getElementById('rlWords').value.split(/[,，]/).map(s=>s.trim()).filter(Boolean);closeOverlay();renderCenter();toast('已更新禁用詞','ok')">儲存</button></div>
+        </div>`);
+    }
+
+    function updateBot(id, k, v) { const b = getBot(id); if (b) { b[k] = v; renderBotList(); renderChat(); toast("已更新角色設定", "ok"); } }
+    function removeBotSkill(botId, sid) { const b = getBot(botId); if (b) { b.skills = b.skills.filter((s) => s !== sid); renderAll(); } }
+    function restoreDefaultBots() { state.bots = structuredClone(DEFAULT_BOTS); if (state.tab === "team") state.selectedBotId = state.bots[0].id; renderAll(); toast("已還原預設 12 位", "ok"); }
+    function promptDeleteBot(id) {
+      const bot = getBot(id); if (!bot) return;
+      openModal(`刪除「${bot.name}」？`, "隨時可從 Team 頁還原預設 12 位。", `<div class="row" style="justify-content:flex-end;"><button class="btn" onclick="closeOverlay()">取消</button><button class="btn btn-red" onclick="confirmDeleteBot('${id}')">確認刪除</button></div>`);
+    }
+    function confirmDeleteBot(id) {
+      state.bots = state.bots.filter((b) => b.id !== id);
+      state.nodes.forEach((n) => { if (n.maker === id) n.maker = state.bots.find((b) => b.kind === "exec")?.id || ""; n.reviewers = n.reviewers.filter((r) => r !== id); });
+      if (state.selectedBotId === id) state.selectedBotId = state.tab === "team" ? (state.bots[0]?.id || null) : null;
+      closeOverlay(); renderAll(); toast("已刪除角色", "warn");
+    }
+    function openAddBotModal() {
+      openModal("新增自訂角色", "審查官自動硬鎖禁止改稿。", `
+        <div class="stack">
+          <div class="field"><label>角色名稱</label><input type="text" id="newBotName" placeholder="例如：法規合規官" /></div>
+          <div class="field"><label>定位</label><input type="text" id="newBotRole" placeholder="審查宣稱風險" /></div>
+          <div class="field"><label>分類</label><select id="newBotKind"><option value="review">把關審查官</option><option value="exec">執行專家</option></select></div>
+          <div class="row" style="justify-content:flex-end;"><button class="btn" onclick="closeOverlay()">取消</button><button class="btn btn-grad" onclick="confirmAddBot()">新增</button></div>
+        </div>`);
+    }
+    function confirmAddBot() {
+      const name = document.getElementById("newBotName").value.trim() || "法規合規官";
+      const role = document.getElementById("newBotRole").value.trim() || "合規把關";
+      const kind = document.getElementById("newBotKind").value;
+      const id = "custom-" + Date.now();
+      state.bots.push({
+        id, name, role, kind, slot: "策略推理主力", refVlm: false, stageHome: kind === "review" ? "S4" : "S3",
+        owns: role, handoff: kind === "review" ? "《審查裁決》" : "《自訂產出》", intelType: "依專案契約",
+        skills: ["marketing-council"], personality: "依規範執行。", maxTurns: kind === "review" ? 10 : 14, maxUsd: 0.08, canSearch: false, retryCap: 2, vlmMin: 0, status: "idle",
+        stats: { active: 0, rateLabel: kind === "review" ? "攔截率" : "通過率", rate: "—", total: 0, avgCost: "$0", reasons: [["尚無紀錄", 0]] },
+      });
+      closeOverlay(); goTab("team", { botId: id }); toast(`已新增「${name}」`, "ok");
+    }
+    function openNewClientModal() {
+      openModal("新增客戶空間", "獨立資料夾與外部憑證隔離。", `
+        <div class="stack">
+          <div class="field"><label>客戶名稱</label><input type="text" id="ncName" placeholder="客戶名稱" /></div>
+          <div class="field"><label>網址</label><input type="text" id="ncDomain" placeholder="client.example" /></div>
+          <div class="row" style="justify-content:flex-end;"><button class="btn" onclick="closeOverlay()">取消</button><button class="btn btn-grad" onclick="confirmNewClient()">建立</button></div>
+        </div>`);
+    }
+    function confirmNewClient() {
+      const name = document.getElementById("ncName").value.trim() || "新客戶";
+      const domain = document.getElementById("ncDomain").value.trim() || "client.example";
+      const cid = "c-" + Date.now(), pid = "p-" + Date.now(), prj = "prj-" + Date.now();
+      state.clients[cid] = {
+        id: cid, name, domain, credNs: `CLIENT_${cid.slice(-4).toUpperCase()}_POSTIZ_KEY`,
+        brand: { bannedWords: ["保證", "第一名"], blockedChannels: [], tone: "待填寫", colors: ["#38bdf8","#fb923c"], fontNote: "Noto Sans TC" },
+        subject: { mode: "url", url: `https://${domain}/`, scaleId: "300k", products: [{ id: pid, name: "主力產品（待掃描）", price: "—", summary: "請按掃描拆品", selected: true }] },
+        projects: [{ id: prj, name: "第一個行銷專案", productId: pid, status: "active", updatedAt: "剛剛", note: "新建" }],
+      };
+      state.clientId = cid; state.projectId = prj; state.p0UrlInput = `https://${domain}/`;
+      closeOverlay(); goTab("target", { botId: "market-director" }); toast(`已建立「${name}」`, "ok");
+    }
+    function openSkillDrawer(botId) {
+      const bot = getBot(botId); if (!bot) return;
+      const r = document.getElementById("overlayRoot"); r.className = "";
+      r.innerHTML = `<div class="backdrop" onclick="if(event.target===this)closeOverlay()"><div class="drawer"><div class="drawer-head"><h2>${esc(bot.name)}・掛載技能</h2><button class="icon-only" style="width:28px;height:28px;" onclick="closeOverlay()">${ICONS.close}</button></div><div class="drawer-body">${CURATED_SKILLS.map((s)=>{const on=bot.skills.includes(s.id);return `<label class="opt-card ${on?'checked':''}"><input type="checkbox" ${on?'checked':''} onchange="toggleBotSkill('${bot.id}','${s.id}',this)"/><div><strong>${esc(s.name)}</strong><div class="tiny">${esc(s.cat)}</div></div></label>`;}).join("")}<details style="margin-top:6px;"><summary style="cursor:pointer;font-weight:700;color:var(--ink-secondary);">進階與自建技能</summary><div class="stack" style="margin-top:8px;gap:7px;">${EXTRA_SKILLS.map((s)=>{const on=bot.skills.includes(s.id);return `<label class="opt-card ${on?'checked':''}"><input type="checkbox" ${on?'checked':''} onchange="toggleBotSkill('${bot.id}','${s.id}',this)"/><div><strong>${esc(s.name)}</strong><div class="tiny" style="color:var(--amber);">${esc(s.risk)}</div></div></label>`;}).join("")}</div></details></div><div class="drawer-foot"><button class="btn btn-grad" onclick="closeOverlay();renderAll()">完成</button></div></div></div>`;
+    }
+    function toggleBotSkill(botId, sid, input) {
+      const b = getBot(botId); if (!b) return;
+      if (input.checked && !b.skills.includes(sid)) b.skills.push(sid);
+      if (!input.checked) b.skills = b.skills.filter((s) => s !== sid);
+      input.closest(".opt-card")?.classList.toggle("checked", input.checked);
+    }
+    function applyPreset(presetId) {
+      const pr = TASK_PRESETS.find((p) => p.id === presetId); if (!pr) return;
+      state.wfPreset = presetId;
+      state.nodes = structuredClone(DEFAULT_WORKFLOW).filter((n) => pr.ids.includes(n.id));
+      state.s5Track = presetId === "video" ? "S5B" : "S5A";
+      state.selectedNodeId = null; renderAll(); toast(`已切換：${pr.label}`, "ok");
+    }
+    function addWorkflowNode() { state.nodes.push({ id: "C" + (state.nodes.length + 1), short: "合規", name: "自訂審查節點", maker: "copywriter", reviewers: ["copy-auditor"], status: "idle", deliverable: "自訂檢查項" }); renderAll(); }
+    function removeWorkflowNode(id) { state.nodes = state.nodes.filter((n) => n.id !== id); state.selectedNodeId = null; renderAll(); }
+    function updateNodeMaker(id, mid) { const n = state.nodes.find((x) => x.id === id); if (n) { n.maker = mid; renderAll(); } }
+    function toggleNodeReviewer(id, rid) { const n = state.nodes.find((x) => x.id === id); if (!n) return; n.reviewers = n.reviewers.includes(rid) ? n.reviewers.filter((r) => r !== rid) : [...n.reviewers, rid]; renderAll(); }
+    function toggleLoop(id) { const l = state.loops.find((x) => x.id === id); if (l) { l.enabled = !l.enabled; renderCenter(); } }
+
+    function openModal(title, desc, bodyHtml) {
+      const r = document.getElementById("overlayRoot"); r.className = "";
+      r.innerHTML = `<div class="backdrop center-modal" onclick="if(event.target===this)closeOverlay()"><div class="modal stack"><div><h2>${esc(title)}</h2><p class="sub">${esc(desc)}</p></div>${bodyHtml}</div></div>`;
+    }
+    function closeOverlay() { document.getElementById("overlayRoot").className = "hidden"; }
+
+    function renderAll() { renderTopBar(); renderBotList(); renderCenter(); renderChat(); }
+    renderAll();
+  </script>
+</body>
+</html>

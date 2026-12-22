@@ -84,6 +84,35 @@
     "report_path": {
       "type": "string",
       "minLength": 1
+    },
+    "owner_scale_goal": {
+      "type": [
+        "object",
+        "string"
+      ],
+      "description": "業主年度規模目標、毛利與預算紅線（市場總監不越權決定預算）"
+    },
+    "battlefield_boundary": {
+      "type": [
+        "object",
+        "string"
+      ],
+      "description": "戰場邊界：市場範圍、渠道與人群邊界"
+    },
+    "excluded_segments": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "明確排除的人群或市場"
+    },
+    "mental_gap": {
+      "type": [
+        "string",
+        "object",
+        "array"
+      ],
+      "description": "競品心智空缺與可切入定位空間"
     }
   }
 }

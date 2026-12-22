@@ -20,7 +20,7 @@ import {
   loadMktConfig,
   resolveModelAlias,
   resolveAliasThinking,
-  defaultMarketingOsDir,
+  defaultMangoPiDir,
   DEFAULT_MAKER_MAX_TURNS,
   DEFAULT_CHECKER_MAX_TURNS,
   type MktConfig,
@@ -300,7 +300,7 @@ export class CampaignEngine {
     if (options.pricing) {
       this.pricing = options.pricing;
     } else {
-      const pricingPath = options.pricingPath ?? path.join(defaultMarketingOsDir(), "pricing.yaml");
+      const pricingPath = options.pricingPath ?? path.join(defaultMangoPiDir(), "pricing.yaml");
       this.pricing = fs.existsSync(pricingPath) ? loadPricingTable(pricingPath) : undefined;
     }
     this.streamFn = options.streamFn;

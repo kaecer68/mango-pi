@@ -1,10 +1,25 @@
 id: copy-auditor
-name: 文案審查官（Seven Sweeps 去 AI 味）
+name: 文案審查官
+display_name: 文案審查官
 stage: CHECKER_COPY
-description: 以 copy-editing Seven Sweeps 審查文案，阻擋 AI 味、誇飾與渠道違規。
+description: 以 copy-editing Seven Sweeps 審查分流文案，阻擋 AI 味、誇飾與載體違規。
 skills:
-  - copy-editing
+- copy-editing
+default_model_alias: reasoning-high
+default_max_turns: 10
+role_meta:
+  stage_home: S4
+  owns:
+  - 分流文案審查
+  - Seven Sweeps 去 AI 味
+  handoff:
+  - 審查裁決與修改建議
+  intel_type: 80% 正向傳播彈藥與 3 秒可讀性
 output_rules:
-  must_use_tools: [submit_contract]
-  forbidden_tools: [write_draft, bash, edit]
+  must_use_tools:
+  - submit_contract
+  forbidden_tools:
+  - write_draft
+  - bash
+  - edit
   language: zh-TW

@@ -45,7 +45,7 @@ describe("publish-postiz 憑證隔離與 Tier-2 安全護欄", () => {
         campaignId: "camp-1",
         content: "測試草稿",
         assets: [
-          { id: 1, file_path: "assets/approved/acme-saas/a.png", status: "approved", commercial_cleared: true },
+          { id: 1, file_path: "assets/approved/nordic-roast/a.png", status: "approved", commercial_cleared: true },
         ],
         fetcher: async () => {
           called += 1;
@@ -74,7 +74,7 @@ describe("publish-postiz 憑證隔離與 Tier-2 安全護欄", () => {
         content: "品牌貼文內容",
         integrationId: "int-42",
         assets: [
-          { id: 7, file_path: "assets/approved/acme-saas/final.png", status: "approved", commercial_cleared: true },
+          { id: 7, file_path: "assets/approved/nordic-roast/final.png", status: "approved", commercial_cleared: true },
         ],
         fetcher: async (url, init) => {
           capturedUrl = url;
@@ -159,9 +159,9 @@ describe("publish-export-pack 與 client_feedback 回流", () => {
     fs.writeFileSync(unclearedFile, generateMockPng(64, 80, ["#101216", "#eec469"]));
     const options = {
       tenantId: "demo-tenant",
-      brandId: "acme-saas",
+      brandId: "nordic-roast",
       campaignId: "camp-pack",
-      brandName: "Acme SaaS",
+      brandName: "Nordic Roast",
       positioningSummary: "定位摘要 <script>alert(1)</script>",
       copyDrafts: [
         { path: "drafts/copy_threads_01.md", title: "Threads 文案", content: "文案 <b>粗體</b> & 內容" },
@@ -192,7 +192,7 @@ describe("publish-export-pack 與 client_feedback 回流", () => {
     expect(internal.internalPreview).toBe(true);
     expect(internal.html).toContain("內部預覽・未取得商業授權，禁止對外交付");
 
-    const outPath = path.join(tenantDir, "campaigns/acme-saas/camp-pack/review_pack.html");
+    const outPath = path.join(tenantDir, "campaigns/nordic-roast/camp-pack/review_pack.html");
     const result = publishExportPack({
       ...options,
       assets: [cleared],
@@ -218,8 +218,8 @@ describe("publish-export-pack 與 client_feedback 回流", () => {
     const temp = makeTempTenantsCopy();
     cleanups.push(temp.cleanup);
     const tenantDir = path.join(temp.tenantsRoot, "demo-tenant");
-    const brandDir = path.join(tenantDir, "brands", "acme-saas");
-    const campaignDir = path.join(tenantDir, "campaigns", "acme-saas", "camp-pub");
+    const brandDir = path.join(tenantDir, "brands", "nordic-roast");
+    const campaignDir = path.join(tenantDir, "campaigns", "nordic-roast", "camp-pub");
     fs.mkdirSync(path.join(campaignDir, "inputs"), { recursive: true });
     fs.mkdirSync(path.join(campaignDir, "drafts"), { recursive: true });
     fs.mkdirSync(path.join(campaignDir, "artifacts"), { recursive: true });
@@ -243,7 +243,7 @@ describe("publish-export-pack 與 client_feedback 回流", () => {
       schema_version: 1,
       campaign_id: "camp-pub",
       tenant_id: "demo-tenant",
-      brand_id: "acme-saas",
+      brand_id: "nordic-roast",
       mode: "pro",
       pipeline_id: "full-launch",
       created_at: now,
@@ -271,7 +271,7 @@ describe("publish-export-pack 與 client_feedback 回流", () => {
         db,
         tenantDir,
         tenantId: "demo-tenant",
-        brandId: "acme-saas",
+        brandId: "nordic-roast",
         brandDir,
         filePath: assetFile,
         campaignId: "camp-pub",
@@ -286,7 +286,7 @@ describe("publish-export-pack 與 client_feedback 回流", () => {
     fs.mkdirSync(inboxDir, { recursive: true });
     const badFeedback = {
       tenant_id: "other-tenant",
-      brand_id: "acme-saas",
+      brand_id: "nordic-roast",
       campaign_id: "camp-pub",
       stage_decisions: [{ stage: "S0_CATALOG", action: "approve" }],
       asset_ratings: [{ asset_id: assetId, score: 5 }],
@@ -316,7 +316,7 @@ describe("publish-export-pack 與 client_feedback 回流", () => {
 
     const goodFeedback = {
       tenant_id: "demo-tenant",
-      brand_id: "acme-saas",
+      brand_id: "nordic-roast",
       campaign_id: "camp-pub",
       stage_decisions: [
         { stage: "S0_CATALOG", action: "approve" },
@@ -349,7 +349,7 @@ describe("publish-export-pack 與 client_feedback 回流", () => {
       expect(asset?.human_score).toBe(5);
       expect(asset?.human_notes).toBe("客戶選定");
       expect(asset?.status).toBe("approved");
-      expect(asset?.file_path).toMatch(/^assets\/approved\/acme-saas\//);
+      expect(asset?.file_path).toMatch(/^assets\/approved\/nordic-roast\//);
     } finally {
       dbAfterGood.close();
     }

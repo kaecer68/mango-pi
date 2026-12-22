@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  defaultMarketingOsDir,
+  defaultMangoPiDir,
   loadMktConfig,
   resolveModelAlias,
   type MktConfig,
@@ -64,7 +64,7 @@ describe("loadMktConfig 設定覆寫優先順序", () => {
     expect(fromEnv.model_aliases?.["explicit-alias"]).toBeUndefined();
 
     delete process.env.MKT_CONFIG_PATH;
-    const localFile = path.join(defaultMarketingOsDir(), "mkt.config.local.yaml");
+    const localFile = path.join(defaultMangoPiDir(), "mkt.config.local.yaml");
     if (!fs.existsSync(localFile)) {
       const fromDefault = loadMktConfig();
       expect(fromDefault.model_aliases?.["reasoning-high"]).toBeDefined();
@@ -87,7 +87,7 @@ describe("loadMktConfig 設定覆寫優先順序", () => {
 
   it("MKT_CONFIG_PATH 只有空白時視為未設定（fallback 到預設）", () => {
     process.env.MKT_CONFIG_PATH = "   ";
-    const localFile = path.join(defaultMarketingOsDir(), "mkt.config.local.yaml");
+    const localFile = path.join(defaultMangoPiDir(), "mkt.config.local.yaml");
     if (!fs.existsSync(localFile)) {
       const cfg = loadMktConfig();
       expect(cfg.model_aliases?.["reasoning-high"]).toBeDefined();

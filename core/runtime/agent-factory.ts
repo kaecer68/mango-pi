@@ -91,7 +91,7 @@ export interface MktConfig {
   model_aliases?: Record<string, ModelAliasConfig>;
 }
 
-export function defaultMarketingOsDir(): string {
+export function defaultMangoPiDir(): string {
   const here = path.dirname(fileURLToPath(import.meta.url));
   return path.resolve(here, "..", "..");
 }
@@ -108,7 +108,7 @@ function parseConfigFile(file: string, label: string): MktConfig {
 }
 
 export function loadMktConfig(configPath?: string): MktConfig {
-  const baseDir = defaultMarketingOsDir();
+  const baseDir = defaultMangoPiDir();
 
   // (1) 明確傳入的 configPath（維持既有寬鬆行為：不存在時回傳 {}）
   if (configPath !== undefined) {

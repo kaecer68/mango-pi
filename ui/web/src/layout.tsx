@@ -26,7 +26,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             </span>
             <span className="leading-tight">
               <span className="block text-sm font-extrabold tracking-wide text-slate-50">
-                Marketing OS
+                MANGO-PI
               </span>
               <span className="block text-[10px] font-medium uppercase tracking-[0.18em] text-[#6f8196]">
                 Control Center

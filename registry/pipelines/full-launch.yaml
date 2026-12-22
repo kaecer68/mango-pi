@@ -8,7 +8,7 @@ stages:
   - id: S0_CATALOG
     name: 網站盤點與產品分類
     role: site-crawler
-    skills: [reverse-engineer-marketing, ai-seo]
+    skills: [reverse-engineer-marketing, market-research]
     requires_contracts: []
     provides: product_catalog@v1
     schema: product_catalog.schema.json
@@ -22,12 +22,12 @@ stages:
     human_gate: true
     model_alias: reasoning-high
     instructions: |
-      請完成 S0：網站盤點與全站多產品分類。
-      1. 先讀取 inputs/ 內的品牌上下文快照。
-      2. 將網站拆解為多個獨立產品，產出 product_catalog 契約與 00_site_audit.md 草稿。
-      3. 選定本次目標產品（優先 prod_starter_audit，若無此產品則依網站證據選擇）。
+      請完成 S0（內部確定性探針相容關卡）：依網站或輸入證據拆解全站多產品並鎖定目標產品。
+      1. 先讀取 inputs/ 內的品牌上下文快照與站點探針中繼資訊。
+      2. 依獨立價值主張、入口與受眾將網站或輸入證據拆解為多個獨立產品，產出 product_catalog 契約與 00_site_audit.md 草稿。
+      3. 依證據與產品目錄優先序選定本次目標產品；不得假設或寫死任何特定商品 ID。
   - id: S1A_PM_MACRO
-    name: 大 PM 市場與競品
+    name: 市場總監：方向與戰場邊界
     role: pm-macro
     skills: [competitor-profiling, customer-research, product-marketing]
     requires_contracts: [product_catalog@v1]
@@ -40,10 +40,11 @@ stages:
     human_gate: false
     model_alias: reasoning-high
     instructions: |
-      請完成 S1A：產出市場摘要、競品矩陣、SWOT 與市場缺口。
-      所有事實需可追溯；未知項目標記為待查證或策略假設，不得捏造數字。
+      請完成 S1A（市場總監）：接收業主年度規模目標，定義方向與戰場邊界。
+      1. 產出市場摘要、競品矩陣、SWOT 與市場缺口，並填入 owner_scale_goal、battlefield_boundary、excluded_segments 與 mental_gap。
+      2. 不越權決定預算；所有事實需可追溯，未知項目標記為待查證或策略假設，不得捏造數字。
   - id: S1B_PM_PRODUCT
-    name: 小 PM 單品定位與四維賣法
+    name: 產品經理：產品價值與賣法定義
     role: pm-product
     skills: [product-marketing, offers]
     requires_contracts: [product_catalog@v1, macro_market@v1]
@@ -57,10 +58,11 @@ stages:
     human_gate: true
     model_alias: reasoning-high
     instructions: |
-      請完成 S1B：為已選目標產品定調主／副賣法軸（product_feature / ideology / use_case / pain_anxiety）。
-      必須包含 target_segment、anti_persona、value_props、proof_points 與 CTA，並避免任何未證實承諾。
+      請完成 S1B（產品經理）：為已選目標產品定調主／副四維賣法軸（product_feature / ideology / use_case / pain_anxiety）。
+      1. 必須包含 target_segment、anti_persona、value_props、proof_points 與 CTA，並避免任何未證實承諾。
+      2. 補齊可驗證的 proof_chain（證據鏈）、sku_structure（SKU 門檻）與 top_objections（Top 客戶抗拒點與拆彈邏輯）。
   - id: S2_STRATEGY
-    name: 行銷路徑企劃
+    name: 行銷企劃：導流、說服架構與分發作戰藍圖
     role: strategist
     skills: [marketing-plan, content-strategy, launch]
     requires_contracts: [positioning@v1]
@@ -74,10 +76,11 @@ stages:
     human_gate: true
     model_alias: reasoning-high
     instructions: |
-      請完成 S2：依定位契約設計 AARRR 漏斗路徑、渠道 × 場景矩陣與素材分流清單。
-      不得規劃 blocked_channels 中的渠道；路徑需與主／副軸一致。
+      請完成 S2（行銷企劃）：依定位契約設計 AARRR 漏斗路徑、渠道 × 場景矩陣與素材分流清單。
+      1. 補齊 landing_wireframe（5 屏銷售頁說服線框）、hooks（3–5 組切角）、creative_brief（無廢話載體執行簡報）與 distribution_schedule（宣傳分發排程）。
+      2. 不得規劃 blocked_channels 中的渠道；路徑需與主／副軸一致，並規劃後續市場反應回收。
   - id: S3_COPY
-    name: 多渠道分流文案
+    name: 文案設計：依載體分流文案與腳本
     role: copywriter
     skills: [copywriting, social]
     requires_contracts: [positioning@v1, campaign_plan@v1]
@@ -91,9 +94,9 @@ stages:
     human_gate: true
     model_alias: creative-copy
     instructions: |
-      請完成 S3：依企劃的渠道與場景，為每個渠道分別撰寫文案草稿。
-      每個 copy item 使用 write_draft 寫入 drafts/copy_<item_id>.md，再以 submit_contract 提交索引。
-      必須通過 Gate 1A（品牌機械規則、渠道字數、連結）與 Gate 1B（Seven Sweeps 去 AI 味）。
+      請完成 S3（文案設計）：優先吸收 S1/S2 匯入的正向傳播彈藥（人群、主賣法、證據點、抗拒點、切角與載體指令），再依載體分流撰寫文案。
+      1. 每個 copy item 標明 carrier_type（social_post / poster_copy / carousel_script / short_video_script）與渠道，使用 write_draft 寫入 drafts/copy_<item_id>.md，再以 submit_contract 提交索引。
+      2. 正向傳播優先，品牌禁忌紅線交由後置機械安檢；必須通過 Gate 1A（品牌機械規則、渠道字數、連結）與 Gate 1B（Seven Sweeps 去 AI 味）。
   - id: S4_CREATIVE
     name: 視覺構想與 Art Brief
     role: art-director

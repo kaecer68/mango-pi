@@ -36,7 +36,7 @@ afterEach(() => {
 const registryDir = path.join(repoRoot(), "registry");
 const designTokens = JSON.parse(
   fs.readFileSync(
-    path.join(repoRoot(), "examples", "demo-tenant", "brands", "acme-saas", "design-tokens.json"),
+    path.join(repoRoot(), "examples", "demo-tenant", "brands", "nordic-roast", "design-tokens.json"),
     "utf8",
   ),
 ) as Record<string, unknown>;
@@ -49,7 +49,7 @@ function tempDir(prefix: string): string {
 
 function setupCampaignDir(): { root: string; campaignDir: string } {
   const root = tempDir("visual-production-test-");
-  const campaignDir = path.join(root, "campaigns", "acme-saas", "camp-test");
+  const campaignDir = path.join(root, "campaigns", "nordic-roast", "camp-test");
   fs.mkdirSync(path.join(campaignDir, "artifacts"), { recursive: true });
   fs.mkdirSync(path.join(campaignDir, "drafts"), { recursive: true });
   return { root, campaignDir };
@@ -171,7 +171,7 @@ function baseBriefItem(overrides: Record<string, unknown>): Record<string, any> 
       badge_position: "top_left",
     },
     visual_concept: {
-      subject: "AI 讀到的，才是你的網站",
+      subject: "北歐烘焙咖啡體驗盒",
       mood: "冷靜專業",
       color_palette: ["#090a0e", "#52f0be"],
       negative_constraints: ["不可出現亂碼"],
@@ -180,9 +180,9 @@ function baseBriefItem(overrides: Record<string, unknown>): Record<string, any> 
     },
     typography_overlay: {
       enabled: true,
-      headline: "AI 讀到的，才是你的網站。",
-      subheadline: "以 AI 爬蟲視角抽樣檢查，附證據的可執行修法。",
-      cta_badge: "免費體檢",
+      headline: "把不同產區的風味帶回家。",
+      subheadline: "每盒 4 款 20g 單品咖啡豆，附風味卡與沖煮建議。",
+      cta_badge: "查看體驗盒",
       show_logo: true,
     },
     selling_axis: "pain_anxiety",
@@ -214,7 +214,7 @@ describe("三層視覺分流 visual-production", () => {
     };
     const { manifest } = await runVisualProduction({
       tenantId: "demo-tenant",
-      brandId: "acme-saas",
+      brandId: "nordic-roast",
       campaignId: "camp-visual",
       campaignDir,
       tenantDir: root,
@@ -263,7 +263,7 @@ describe("三層視覺分流 visual-production", () => {
       };
       const { manifest } = await runVisualProduction({
         tenantId: "demo-tenant",
-        brandId: "acme-saas",
+        brandId: "nordic-roast",
         campaignId: "camp-visual",
         campaignDir,
         tenantDir: root,
@@ -345,7 +345,7 @@ describe("三層視覺分流 visual-production", () => {
       };
       const { manifest } = await runVisualProduction({
         tenantId: "demo-tenant",
-        brandId: "acme-saas",
+        brandId: "nordic-roast",
         campaignId: "camp-visual",
         campaignDir,
         tenantDir: root,
@@ -543,23 +543,23 @@ describe("M2 E2E：S3 approved → S4 → S5 → S6 與 stale", () => {
       });
       await engine1.createCampaign({
         tenantId: "demo-tenant",
-        brandId: "acme-saas",
+        brandId: "nordic-roast",
         mode: "pro",
         campaignId: "camp-e2e",
       });
-      await engine1.resumeCampaign("demo-tenant", "acme-saas", "camp-e2e");
-      await engine1.approveStage("demo-tenant", "acme-saas", "camp-e2e", "S0_CATALOG");
-      await engine1.resumeCampaign("demo-tenant", "acme-saas", "camp-e2e");
-      await engine1.approveStage("demo-tenant", "acme-saas", "camp-e2e", "S1B_PM_PRODUCT");
-      await engine1.resumeCampaign("demo-tenant", "acme-saas", "camp-e2e");
-      await engine1.approveStage("demo-tenant", "acme-saas", "camp-e2e", "S2_STRATEGY");
-      await engine1.resumeCampaign("demo-tenant", "acme-saas", "camp-e2e");
-      await engine1.approveStage("demo-tenant", "acme-saas", "camp-e2e", "S3_COPY");
+      await engine1.resumeCampaign("demo-tenant", "nordic-roast", "camp-e2e");
+      await engine1.approveStage("demo-tenant", "nordic-roast", "camp-e2e", "S0_CATALOG");
+      await engine1.resumeCampaign("demo-tenant", "nordic-roast", "camp-e2e");
+      await engine1.approveStage("demo-tenant", "nordic-roast", "camp-e2e", "S1B_PM_PRODUCT");
+      await engine1.resumeCampaign("demo-tenant", "nordic-roast", "camp-e2e");
+      await engine1.approveStage("demo-tenant", "nordic-roast", "camp-e2e", "S2_STRATEGY");
+      await engine1.resumeCampaign("demo-tenant", "nordic-roast", "camp-e2e");
+      await engine1.approveStage("demo-tenant", "nordic-roast", "camp-e2e", "S3_COPY");
       const campaignDir = path.join(
         temp.tenantsRoot,
         "demo-tenant",
         "campaigns",
-        "acme-saas",
+        "nordic-roast",
         "camp-e2e",
       );
 
@@ -662,7 +662,7 @@ describe("M2 E2E：S3 approved → S4 → S5 → S6 與 stale", () => {
         layoutRenderer: new PlaywrightLayoutRenderer(),
       });
 
-      let state = await engine2.resumeCampaign("demo-tenant", "acme-saas", "camp-e2e");
+      let state = await engine2.resumeCampaign("demo-tenant", "nordic-roast", "camp-e2e");
       expect(state.stages.S4_CREATIVE?.status).toBe("waiting_gate");
       expect(fs.existsSync(path.join(campaignDir, "artifacts", "05_art_brief.json"))).toBe(true);
       const briefAuditorCall = captures.find((call) => call.kind === "brief-auditor");
@@ -670,8 +670,8 @@ describe("M2 E2E：S3 approved → S4 → S5 → S6 與 stale", () => {
       expect(briefAuditorCall?.toolNames).not.toContain("write_draft");
       expect(briefAuditorCall?.toolNames).toContain("submit_contract");
 
-      await engine2.approveStage("demo-tenant", "acme-saas", "camp-e2e", "S4_CREATIVE");
-      state = await engine2.resumeCampaign("demo-tenant", "acme-saas", "camp-e2e");
+      await engine2.approveStage("demo-tenant", "nordic-roast", "camp-e2e", "S4_CREATIVE");
+      state = await engine2.resumeCampaign("demo-tenant", "nordic-roast", "camp-e2e");
       expect(state.stages.S5_PRODUCTION?.status).toBe("waiting_gate");
       expect(fs.existsSync(path.join(campaignDir, "artifacts", "05_production_manifest.json"))).toBe(true);
       const vlmCalls = captures.filter((call) => call.kind === "vlm-visual-qa");
@@ -680,8 +680,8 @@ describe("M2 E2E：S3 approved → S4 → S5 → S6 與 stale", () => {
       expect(vlmCalls[0]?.toolNames.sort()).toEqual(["read_input", "submit_contract"]);
       expect(vlmCalls[0]?.images).toBe(1);
 
-      await engine2.approveStage("demo-tenant", "acme-saas", "camp-e2e", "S5_PRODUCTION");
-      state = await engine2.resumeCampaign("demo-tenant", "acme-saas", "camp-e2e");
+      await engine2.approveStage("demo-tenant", "nordic-roast", "camp-e2e", "S5_PRODUCTION");
+      state = await engine2.resumeCampaign("demo-tenant", "nordic-roast", "camp-e2e");
       expect(state.stages.S6_VAULT?.status).toBe("approved");
       const vaultFile = path.join(campaignDir, "artifacts", "06_vault_manifest.json");
       expect(fs.existsSync(vaultFile)).toBe(true);
@@ -690,7 +690,7 @@ describe("M2 E2E：S3 approved → S4 → S5 → S6 與 stale", () => {
 
       const db = CatalogDb.open(path.join(temp.tenantsRoot, "demo-tenant"));
       try {
-        const assets = db.queryAssets({ brandId: "acme-saas", campaignId: "camp-e2e" });
+        const assets = db.queryAssets({ brandId: "nordic-roast", campaignId: "camp-e2e" });
         expect(assets).toHaveLength(1);
         expect(assets[0]?.brief_id).toBe("brief_e2e");
         expect(assets[0]?.status).toBe("approved");
@@ -698,7 +698,7 @@ describe("M2 E2E：S3 approved → S4 → S5 → S6 與 stale", () => {
         expect(assets[0]?.license_type).toBe("ofl_font");
         expect(assets[0]?.lineage.campaign_id).toBe("camp-e2e");
         expect(assets[0]?.lineage.selling_axis).toBe("pain_anxiety");
-        expect(assets[0]?.file_path).toMatch(/^assets\/approved\/acme-saas\//);
+        expect(assets[0]?.file_path).toMatch(/^assets\/approved\/nordic-roast\//);
         expect(fs.existsSync(path.join(temp.tenantsRoot, "demo-tenant", assets[0]!.file_path))).toBe(true);
 
         const usage = db.summarizeUsage({ campaignId: "camp-e2e" });
@@ -721,7 +721,7 @@ describe("M2 E2E：S3 approved → S4 → S5 → S6 與 stale", () => {
       // S4 revise → S5 / S6 自動 stale
       state = await engine2.reviseStage(
         "demo-tenant",
-        "acme-saas",
+        "nordic-roast",
         "camp-e2e",
         "S4_CREATIVE",
         "調整視覺焦點。",

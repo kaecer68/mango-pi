@@ -190,12 +190,12 @@ describe("Control Plane REST / SSE API", () => {
     const tenantsBody = await tenantsRes.json();
     expect(tenantsBody.ok).toBe(true);
     expect(tenantsBody.tenants[0].tenant_id).toBe("demo-tenant");
-    expect(tenantsBody.tenants[0].brands[0].brand_id).toBe("acme");
+    expect(tenantsBody.tenants[0].brands[0].brand_id).toBe("nordic-roast");
 
-    const brandRes = await h.app.request("/api/brands/demo-tenant/acme");
+    const brandRes = await h.app.request("/api/brands/demo-tenant/nordic-roast");
     expect(brandRes.status).toBe(200);
     const brandBody = await brandRes.json();
-    expect(brandBody.brand.brand_id).toBe("acme");
+    expect(brandBody.brand.brand_id).toBe("nordic-roast");
     expect(brandBody.brand.products_catalog.some((p: any) => p.product_id === "prod_demo")).toBe(true);
 
     const workflowsRes = await h.app.request("/api/workflows?tenant=demo-tenant");
@@ -245,7 +245,7 @@ describe("Control Plane REST / SSE API", () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         tenantId: "demo-tenant",
-        brandId: "acme",
+        brandId: "nordic-roast",
         mode: "pro",
         productId: "prod_demo",
       }),
@@ -266,7 +266,7 @@ describe("Control Plane REST / SSE API", () => {
   it("stage detail 回傳三欄真相（inputs/artifact/drafts/gate1a/reviews/history/trace）與 stale-preview", async () => {
     const h = await harness();
     const res = await h.app.request(
-      "/api/campaigns/demo-tenant/acme/camp-api/stages/S3_COPY",
+      "/api/campaigns/demo-tenant/nordic-roast/camp-api/stages/S3_COPY",
     );
     expect(res.status).toBe(200);
     const body = await res.json();
@@ -282,7 +282,7 @@ describe("Control Plane REST / SSE API", () => {
     expect(body.stage.trace.length).toBeGreaterThan(0);
 
     const previewRes = await h.app.request(
-      "/api/campaigns/demo-tenant/acme/camp-api/stages/S3_COPY/stale-preview",
+      "/api/campaigns/demo-tenant/nordic-roast/camp-api/stages/S3_COPY/stale-preview",
     );
     expect(previewRes.status).toBe(200);
     const preview = await previewRes.json();
@@ -292,7 +292,7 @@ describe("Control Plane REST / SSE API", () => {
 
   it("S3 draft API：樂觀鎖 409、合法寫入重跑 Gate 1A、禁用詞回傳 BLOCK", async () => {
     const h = await harness();
-    const pathUrl = "/api/campaigns/demo-tenant/acme/camp-api/stages/S3_COPY/drafts";
+    const pathUrl = "/api/campaigns/demo-tenant/nordic-roast/camp-api/stages/S3_COPY/drafts";
     const conflict = await h.app.request(pathUrl, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -343,7 +343,7 @@ describe("Control Plane REST / SSE API", () => {
 
   it("S4 brief API：樂觀鎖 409 與 Gate 1A 422", async () => {
     const h = await harness();
-    const url = "/api/campaigns/demo-tenant/acme/camp-api/stages/S4_CREATIVE/briefs/card_b";
+    const url = "/api/campaigns/demo-tenant/nordic-roast/camp-api/stages/S4_CREATIVE/briefs/card_b";
     const conflict = await h.app.request(url, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -372,7 +372,7 @@ describe("Control Plane REST / SSE API", () => {
     const h = await harness();
     const finished = await h.runManager.startRun({
       tenantId: "demo-tenant",
-      brandId: "acme",
+      brandId: "nordic-roast",
       campaignId: "camp-api",
       action: "sse-demo",
       fn: async ({ emit }) => {
@@ -398,7 +398,7 @@ describe("Control Plane REST / SSE API", () => {
 
     const long = await h.runManager.startRun({
       tenantId: "demo-tenant",
-      brandId: "acme",
+      brandId: "nordic-roast",
       campaignId: "camp-api",
       action: "long",
       fn: ({ abortSignal, emit }) =>
@@ -428,10 +428,10 @@ describe("Control Plane REST / SSE API", () => {
   it("路徑穿越一律 400/403", async () => {
     const h = await harness();
     const paths = [
-      "/api/brands/..%2Fetc/acme",
-      "/api/campaigns/demo-tenant/acme/..%2F..%2Fetc/stages/S3_COPY",
+      "/api/brands/..%2Fetc/nordic-roast",
+      "/api/campaigns/demo-tenant/nordic-roast/..%2F..%2Fetc/stages/S3_COPY",
       "/api/skills/..%2Fetc",
-      "/api/campaigns/demo-tenant/acme/camp-api/stages/%2e%2e",
+      "/api/campaigns/demo-tenant/nordic-roast/camp-api/stages/%2e%2e",
     ];
     for (const p of paths) {
       const res = await h.app.request(p);

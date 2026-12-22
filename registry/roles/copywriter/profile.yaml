@@ -1,11 +1,31 @@
 id: copywriter
-name: 多渠道分流文案師
+name: 文案設計
+display_name: 文案設計
 stage: S3_COPY
-description: 依渠道與場景各自改寫文案，使用 Pointer Pattern 交付草稿與索引。
+description: 依載體分流輸出定稿文案與腳本（社群貼文／海報字案／輪播腳本／短影音口播），優先使用正向傳播彈藥，再通過後置機械安檢。
 skills:
-  - copywriting
-  - social
+- copywriting
+- social
+- copy-editing
+default_model_alias: creative-copy
+default_max_turns: 14
+role_meta:
+  stage_home: S4
+  owns:
+  - 依載體定稿文案與腳本
+  - FAB 利益轉譯
+  - 異議排除
+  handoff:
+  - 社群貼文
+  - 海報字案
+  - 輪播腳本
+  - 短影音口播
+  intel_type: 以 80% 正向傳播彈藥為主，紅線後置機械安檢
 output_rules:
-  must_use_tools: [write_draft, submit_contract]
-  forbidden_tools: [bash, edit]
+  must_use_tools:
+  - write_draft
+  - submit_contract
+  forbidden_tools:
+  - bash
+  - edit
   language: zh-TW

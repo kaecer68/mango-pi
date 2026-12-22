@@ -38,9 +38,27 @@
           },
           "angle": {
             "type": "string"
+          },
+          "carrier_type": {
+            "type": "string",
+            "enum": [
+              "social_post",
+              "poster_copy",
+              "carousel_script",
+              "short_video_script"
+            ]
           }
         }
       }
+    },
+    "carrier_type": {
+      "type": "string",
+      "enum": [
+        "social_post",
+        "poster_copy",
+        "carousel_script",
+        "short_video_script"
+      ]
     }
   }
 }

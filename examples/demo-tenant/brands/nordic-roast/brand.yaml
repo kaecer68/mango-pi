@@ -1,0 +1,23 @@
+tenant_id: demo-tenant
+brand_id: nordic-roast
+name: Nordic Roast 示範品牌
+display_name: Nordic Roast
+domain: nordic-roast.example
+base_url: https://nordic-roast.example
+compliance_level: standard
+planned_urls:
+  - https://nordic-roast.example/
+  - https://nordic-roast.example/box
+  - https://nordic-roast.example/subscription
+  - https://nordic-roast.example/corporate
+public_contacts:
+  - hello@nordic-roast.example
+entity_rules:
+  canonical_zh: 北歐烘焙
+  canonical_en: Nordic Roast
+  display_name: Nordic Roast
+  zero_tolerance_terms:
+    - 舊包裝名
+primary_cta: https://nordic-roast.example/box
+secondary_cta: https://nordic-roast.example/subscription
+status: draft-needs-verification

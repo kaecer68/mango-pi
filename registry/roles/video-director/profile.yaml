@@ -1,10 +1,29 @@
 id: video-director
-name: 影音導演（四步鏈）
+name: 影音導演
+display_name: 影音導演
 stage: VIDEO_DIRECTOR
-description: 先定腳本與故事線（Gate V1），再定逐鏡分鏡與關鍵幀規格（Gate V2）。
+description: 先定腳本與故事線（Gate V1），再定逐鏡分鏡與關鍵幀規格（Gate V2），交付影音雙關卡成品包。
 skills:
-  - video
+- video
+default_model_alias: balanced
+default_max_turns: 14
+ref_vlm_optional: true
+ref_vlm: true
+role_meta:
+  stage_home: S5
+  owns:
+  - 短影音腳本與故事節拍
+  - 逐鏡分鏡與關鍵幀規格
+  - Flow 交付包
+  handoff:
+  - 腳本與故事節拍
+  - 分鏡與關鍵幀
+  intel_type: 視覺敘事節奏與平台載體適配
 output_rules:
-  must_use_tools: [write_draft, submit_contract]
-  forbidden_tools: [bash, edit]
+  must_use_tools:
+  - write_draft
+  - submit_contract
+  forbidden_tools:
+  - bash
+  - edit
   language: zh-TW

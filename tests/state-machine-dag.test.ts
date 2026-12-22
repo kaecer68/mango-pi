@@ -30,36 +30,36 @@ describe("Artifact-Driven DAG E2E（離線 Mock streamFn 驅動真實 pi-agent-c
     const { temp, mock, engine } = setup();
     await engine.createCampaign({
       tenantId: "demo-tenant",
-      brandId: "acme-saas",
+      brandId: "nordic-roast",
       mode: "pro",
-      url: "https://acme-saas.example/",
+      url: "https://nordic-roast.example/",
       campaignId: "camp-pro",
     });
 
     // S0
-    let state = await engine.resumeCampaign("demo-tenant", "acme-saas", "camp-pro");
+    let state = await engine.resumeCampaign("demo-tenant", "nordic-roast", "camp-pro");
     expect(state.stages.S0_CATALOG?.status).toBe("waiting_gate");
-    const campDir = path.join(temp.tenantsRoot, "demo-tenant", "campaigns", "acme-saas", "camp-pro");
+    const campDir = path.join(temp.tenantsRoot, "demo-tenant", "campaigns", "nordic-roast", "camp-pro");
     expect(fs.existsSync(path.join(campDir, "artifacts", "01_product_catalog.json"))).toBe(true);
     expect(fs.existsSync(path.join(campDir, "artifacts", "00_site_audit.json"))).toBe(true);
     expect(fs.existsSync(path.join(campDir, "drafts", "00_site_audit.md"))).toBe(true);
     expect(fs.existsSync(path.join(campDir, "trace.jsonl"))).toBe(true);
 
-    await engine.approveStage("demo-tenant", "acme-saas", "camp-pro", "S0_CATALOG");
+    await engine.approveStage("demo-tenant", "nordic-roast", "camp-pro", "S0_CATALOG");
 
     // S1A 自動核准 → S1B Checker PASS 但等待人類關卡
-    state = await engine.resumeCampaign("demo-tenant", "acme-saas", "camp-pro");
+    state = await engine.resumeCampaign("demo-tenant", "nordic-roast", "camp-pro");
     expect(state.stages.S1A_PM_MACRO?.status).toBe("approved");
     expect(state.stages.S1B_PM_PRODUCT?.status).toBe("waiting_gate");
-    await engine.approveStage("demo-tenant", "acme-saas", "camp-pro", "S1B_PM_PRODUCT");
+    await engine.approveStage("demo-tenant", "nordic-roast", "camp-pro", "S1B_PM_PRODUCT");
 
     // S2
-    state = await engine.resumeCampaign("demo-tenant", "acme-saas", "camp-pro");
+    state = await engine.resumeCampaign("demo-tenant", "nordic-roast", "camp-pro");
     expect(state.stages.S2_STRATEGY?.status).toBe("waiting_gate");
-    await engine.approveStage("demo-tenant", "acme-saas", "camp-pro", "S2_STRATEGY");
+    await engine.approveStage("demo-tenant", "nordic-roast", "camp-pro", "S2_STRATEGY");
 
     // S3：第一次 Checker REVISE → 自動重寫 → 第二次 PASS
-    state = await engine.resumeCampaign("demo-tenant", "acme-saas", "camp-pro");
+    state = await engine.resumeCampaign("demo-tenant", "nordic-roast", "camp-pro");
     expect(state.stages.S3_COPY?.status).toBe("waiting_gate");
     expect(state.stages.S3_COPY?.attempts).toBeGreaterThanOrEqual(2);
     expect(state.stages.S3_COPY?.revision_count).toBeGreaterThanOrEqual(1);
@@ -133,21 +133,21 @@ describe("Artifact-Driven DAG E2E（離線 Mock streamFn 驅動真實 pi-agent-c
     const { temp, mock, engine } = setup();
     const { state: created } = await engine.createCampaign({
       tenantId: "demo-tenant",
-      brandId: "acme-saas",
+      brandId: "nordic-roast",
       mode: "pro",
       from: "S2_STRATEGY",
-      productId: "prod_starter_audit",
+      productId: "prod_starter_box",
       campaignId: "camp-from",
     });
     expect(created.stages.S0_CATALOG?.status).toBe("skipped");
     expect(created.stages.S1A_PM_MACRO?.status).toBe("skipped");
     expect(created.stages.S1B_PM_PRODUCT?.status).toBe("skipped");
-    const snapshot = created.inputs_snapshot.find((s) => s.snapshot_path === "inputs/products/prod_starter_audit.json");
+    const snapshot = created.inputs_snapshot.find((s) => s.snapshot_path === "inputs/products/prod_starter_box.json");
     expect(snapshot).toBeDefined();
     expect(created.seed_contracts.some((s) => s.name === "positioning@v1")).toBe(true);
 
-    const campDir = path.join(temp.tenantsRoot, "demo-tenant", "campaigns", "acme-saas", "camp-from");
-    const snapshotFile = path.join(campDir, "inputs", "products", "prod_starter_audit.json");
+    const campDir = path.join(temp.tenantsRoot, "demo-tenant", "campaigns", "nordic-roast", "camp-from");
+    const snapshotFile = path.join(campDir, "inputs", "products", "prod_starter_box.json");
     const beforeSnapshotContent = fs.readFileSync(snapshotFile, "utf8");
     const beforeSnapshotHash = beforeSnapshotContent;
     expect(snapshot?.sha256).toMatch(/^[0-9a-f]{64}$/);
@@ -157,21 +157,21 @@ describe("Artifact-Driven DAG E2E（離線 Mock streamFn 驅動真實 pi-agent-c
       temp.tenantsRoot,
       "demo-tenant",
       "brands",
-      "acme-saas",
+      "nordic-roast",
       "products",
-      "prod_starter_audit.json",
+      "prod_starter_box.json",
     );
-    const edited = beforeSnapshotContent.replace("用 AI 爬蟲與 AI 搜尋的視角", "已修改的定位文字");
+    const edited = beforeSnapshotContent.replace("把不同產區的精品咖啡整理成可在家慢慢比較的體驗盒", "已修改的定位文字");
     fs.writeFileSync(originalFile, edited, "utf8");
     expect(fs.readFileSync(originalFile, "utf8")).not.toBe(beforeSnapshotContent);
     expect(fs.readFileSync(snapshotFile, "utf8")).toBe(beforeSnapshotHash);
     expect(edited).toContain("已修改的定位文字");
 
-    const state = await engine.resumeCampaign("demo-tenant", "acme-saas", "camp-from");
+    const state = await engine.resumeCampaign("demo-tenant", "nordic-roast", "camp-from");
     expect(state.stages.S2_STRATEGY?.status).toBe("waiting_gate");
     const s2Call = mock.calls.find((call) => call.stage === "S2_STRATEGY");
     expect(s2Call).toBeDefined();
-    expect(s2Call?.userPrompt).toContain("用 AI 爬蟲與 AI 搜尋的視角");
+    expect(s2Call?.userPrompt).toContain("把不同產區的精品咖啡整理成可在家慢慢比較的體驗盒");
     expect(s2Call?.userPrompt).not.toContain("已修改的定位文字");
   });
 
@@ -179,26 +179,26 @@ describe("Artifact-Driven DAG E2E（離線 Mock streamFn 驅動真實 pi-agent-c
     const { engine } = setup();
     await engine.createCampaign({
       tenantId: "demo-tenant",
-      brandId: "acme-saas",
+      brandId: "nordic-roast",
       mode: "pro",
       campaignId: "camp-stale",
     });
-    await engine.resumeCampaign("demo-tenant", "acme-saas", "camp-stale");
-    await engine.approveStage("demo-tenant", "acme-saas", "camp-stale", "S0_CATALOG");
-    await engine.resumeCampaign("demo-tenant", "acme-saas", "camp-stale");
-    await engine.approveStage("demo-tenant", "acme-saas", "camp-stale", "S1B_PM_PRODUCT");
-    await engine.resumeCampaign("demo-tenant", "acme-saas", "camp-stale");
-    await engine.approveStage("demo-tenant", "acme-saas", "camp-stale", "S2_STRATEGY");
-    let state = await engine.resumeCampaign("demo-tenant", "acme-saas", "camp-stale");
+    await engine.resumeCampaign("demo-tenant", "nordic-roast", "camp-stale");
+    await engine.approveStage("demo-tenant", "nordic-roast", "camp-stale", "S0_CATALOG");
+    await engine.resumeCampaign("demo-tenant", "nordic-roast", "camp-stale");
+    await engine.approveStage("demo-tenant", "nordic-roast", "camp-stale", "S1B_PM_PRODUCT");
+    await engine.resumeCampaign("demo-tenant", "nordic-roast", "camp-stale");
+    await engine.approveStage("demo-tenant", "nordic-roast", "camp-stale", "S2_STRATEGY");
+    let state = await engine.resumeCampaign("demo-tenant", "nordic-roast", "camp-stale");
     expect(state.stages.S3_COPY?.status).toBe("waiting_gate");
-    await engine.approveStage("demo-tenant", "acme-saas", "camp-stale", "S3_COPY");
-    state = await engine.getCampaignStatus("demo-tenant", "acme-saas", "camp-stale");
+    await engine.approveStage("demo-tenant", "nordic-roast", "camp-stale", "S3_COPY");
+    state = await engine.getCampaignStatus("demo-tenant", "nordic-roast", "camp-stale");
     expect(state.stages.S3_COPY?.status).toBe("approved");
 
     // 退回修改 S1B
     state = await engine.reviseStage(
       "demo-tenant",
-      "acme-saas",
+      "nordic-roast",
       "camp-stale",
       "S1B_PM_PRODUCT",
       "修正定位陳述，使其更聚焦痛點。",
@@ -209,20 +209,20 @@ describe("Artifact-Driven DAG E2E（離線 Mock streamFn 驅動真實 pi-agent-c
 
     // stale 階段禁止直接核准
     await expect(
-      engine.approveStage("demo-tenant", "acme-saas", "camp-stale", "S2_STRATEGY"),
+      engine.approveStage("demo-tenant", "nordic-roast", "camp-stale", "S2_STRATEGY"),
     ).rejects.toThrow(/stale/i);
 
     // 重跑 S1B，下游仍 stale
-    state = await engine.resumeCampaign("demo-tenant", "acme-saas", "camp-stale");
+    state = await engine.resumeCampaign("demo-tenant", "nordic-roast", "camp-stale");
     expect(state.stages.S1B_PM_PRODUCT?.status).toBe("waiting_gate");
     expect(state.stages.S2_STRATEGY?.status).toBe("stale");
     expect(state.stages.S3_COPY?.status).toBe("stale");
-    await engine.approveStage("demo-tenant", "acme-saas", "camp-stale", "S1B_PM_PRODUCT");
+    await engine.approveStage("demo-tenant", "nordic-roast", "camp-stale", "S1B_PM_PRODUCT");
 
     // 人類明確 force-keep S2
     state = await engine.forceKeepStage(
       "demo-tenant",
-      "acme-saas",
+      "nordic-roast",
       "camp-stale",
       "S2_STRATEGY",
       "定位文字修正不影響企劃路徑，人工確認保留。",
@@ -235,18 +235,18 @@ describe("Artifact-Driven DAG E2E（離線 Mock streamFn 驅動真實 pi-agent-c
     const { engine } = setup();
     await engine.createCampaign({
       tenantId: "demo-tenant",
-      brandId: "acme-saas",
+      brandId: "nordic-roast",
       mode: "lite",
       campaignId: "camp-lite",
     });
-    let state = await engine.resumeCampaign("demo-tenant", "acme-saas", "camp-lite");
+    let state = await engine.resumeCampaign("demo-tenant", "nordic-roast", "camp-lite");
     expect(state.stages.S0_CATALOG?.status).toBe("approved");
     expect(state.stages.S1A_PM_MACRO?.status).toBe("approved");
     expect(state.stages.S1B_PM_PRODUCT?.status).toBe("approved");
     expect(state.stages.S2_STRATEGY?.status).toBe("waiting_gate");
     expect(state.stages.S3_COPY?.status).toBe("pending");
-    await engine.approveStage("demo-tenant", "acme-saas", "camp-lite", "S2_STRATEGY");
-    state = await engine.resumeCampaign("demo-tenant", "acme-saas", "camp-lite");
+    await engine.approveStage("demo-tenant", "nordic-roast", "camp-lite", "S2_STRATEGY");
+    state = await engine.resumeCampaign("demo-tenant", "nordic-roast", "camp-lite");
     expect(state.stages.S3_COPY?.status).toBe("waiting_gate");
   });
 });

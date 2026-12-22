@@ -1,12 +1,29 @@
 id: pm-macro
-name: 大 PM（市場、競品與 SWOT）
+name: 市場總監
+display_name: 市場總監
 stage: S1A_PM_MACRO
-description: 產出市場摘要、競品矩陣、SWOT 與缺口分析。
+description: 接收業主年度規模目標，定義市場方向與戰場邊界、排除人群、競品心智空缺與主打產品優先序；不越權決定預算。
 skills:
-  - competitor-profiling
-  - customer-research
-  - product-marketing
+- competitor-profiling
+- customer-research
+- product-marketing
+default_model_alias: reasoning-high
+default_max_turns: 14
+role_meta:
+  stage_home: S1
+  owns:
+  - 市場方向與戰場邊界書
+  - 人群邊界與排除人群
+  - 競品心智空缺
+  - 主打產品優先序
+  handoff:
+  - 《市場方向與戰場邊界書》（交給產品經理：鎖定戰場、人群與排除邊界、競品心智空缺、主打產品優先序）
+  intel_type: 面（市場天花板、賽道趨勢、心智佔位）
 output_rules:
-  must_use_tools: [write_draft, submit_contract]
-  forbidden_tools: [bash, edit]
+  must_use_tools:
+  - write_draft
+  - submit_contract
+  forbidden_tools:
+  - bash
+  - edit
   language: zh-TW

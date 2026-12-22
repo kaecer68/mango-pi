@@ -92,7 +92,7 @@ describe("DefaultLearningPromoter 與退回提案", () => {
         },
       ],
     ] as Array<[string, any]>) {
-      const dir = path.join(root, "demo-tenant", "campaigns", "acme-saas", campId);
+      const dir = path.join(root, "demo-tenant", "campaigns", "nordic-roast", campId);
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(
         path.join(dir, "campaign_state.json"),
@@ -100,7 +100,7 @@ describe("DefaultLearningPromoter 與退回提案", () => {
         "utf8",
       );
     }
-    const rejections = collectRejectionsFromTenant(root, "demo-tenant", "acme-saas");
+    const rejections = collectRejectionsFromTenant(root, "demo-tenant", "nordic-roast");
     const guarantee = rejections.filter((r) => /保證/.test(r.reason));
     const link = rejections.filter((r) => /404/.test(r.reason));
     expect(guarantee).toHaveLength(2);
@@ -114,7 +114,7 @@ describe("DefaultLearningPromoter 與退回提案", () => {
 describe("performance_metrics CSV 匯入與權重提案（不覆寫原檔）", () => {
   it("importPerformanceCsv 正確計算 ctr；proposeStrategyWeights 產出 active/watch 與 conversion_rate", () => {
     const tenantDir = tempDir("learning-metrics-");
-    const brandDir = path.join(tenantDir, "brands", "acme-saas");
+    const brandDir = path.join(tenantDir, "brands", "nordic-roast");
     fs.mkdirSync(brandDir, { recursive: true });
     const strategyFile = path.join(brandDir, "strategy_weights.json");
     const originalStrategy = JSON.stringify({ axes: { pain_anxiety: 1 } });
@@ -127,9 +127,9 @@ describe("performance_metrics CSV 匯入與權重提案（不覆寫原檔）", (
         "linkedin,pain_anxiety,camp-a,600,60,12,2026-12-20T00:00:00Z,camp-1,2",
         "threads,use_case,camp-a,40,4,1,2026-12-20T00:00:00Z,camp-1,3",
       ].join("\n");
-      const imported = importPerformanceCsv(db, { brandId: "acme-saas", csvContent: csv });
+      const imported = importPerformanceCsv(db, { brandId: "nordic-roast", csvContent: csv });
       expect(imported.inserted).toBe(3);
-      const rows = db.queryPerformanceMetrics({ brandId: "acme-saas" });
+      const rows = db.queryPerformanceMetrics({ brandId: "nordic-roast" });
       expect(rows).toHaveLength(3);
       expect(rows[0]?.ctr).toBeCloseTo(0.1, 6);
       expect(rows[2]?.selling_axis).toBe("use_case");

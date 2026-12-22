@@ -1,0 +1,31 @@
+id: distribution-ops
+name: 分發營運專員
+display_name: 分發營運專員
+stage: S6_DISTRIBUTE
+description: 負責授權總檢、UTM 追蹤、安全草稿推送、漏斗數據與輿情回收，並協作 S7 漏斗斷點歸因與修正工單。
+skills:
+- analytics
+- marketing-loops
+- ab-testing
+default_model_alias: fast-cheap
+default_max_turns: 12
+role_meta:
+  stage_home: S6
+  owns:
+  - 授權確認清單
+  - UTM 追蹤參數
+  - 安全草稿發行包
+  - 漏斗數據與輿情回收
+  - 上位修正工單
+  handoff:
+  - 《授權確認與安全草稿發行包》（含客戶離線審批包）
+  - 《漏斗斷點歸因報告與上位修正工單》（回灌對應責任關卡）
+  intel_type: 嚴守安全邊界與發布紀律
+output_rules:
+  must_use_tools:
+  - write_draft
+  - submit_contract
+  forbidden_tools:
+  - bash
+  - edit
+  language: zh-TW

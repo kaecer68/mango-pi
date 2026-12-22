@@ -1,10 +1,25 @@
 id: vlm-visual-qa
-name: 多模態視覺品檢官
+name: 成品品檢官
+display_name: 成品品檢官
 stage: CHECKER_VISUAL_QA
-description: 透過圖片附件檢視實際渲染 PNG，檢查文字亂碼、對比、遮擋與品牌色，輸出 visual_qa_verdict。
+description: 透過多模態圖片附件檢視成品，檢查文字亂碼、對比、遮擋與品牌色，輸出 visual_qa_verdict。
 skills:
-  - image
+- image
+default_model_alias: vision-qa
+default_max_turns: 10
+role_meta:
+  stage_home: S5
+  owns:
+  - 成品視覺品檢
+  - 文字與遮擋檢查
+  handoff:
+  - 視覺品檢裁決
+  intel_type: 視覺層級、易讀性與品牌一致性
 output_rules:
-  must_use_tools: [submit_contract]
-  forbidden_tools: [write_draft, bash, edit]
+  must_use_tools:
+  - submit_contract
+  forbidden_tools:
+  - write_draft
+  - bash
+  - edit
   language: zh-TW

@@ -546,7 +546,20 @@ export function registerRegistryRoutes(app: Hono, deps: ApiDeps): void {
   app.get("/api/roles", (c) => {
     const tenant = optionalTenantQuery(c);
     const tenantDir = resolveTenantDir(deps, tenant);
-    const refs = scanRoleRefs(path.join(deps.registryDir, "roles"));
+    const includeInternal =
+      c.req.query("include_internal") === "1" ||
+      c.req.query("include_internal") === "true" ||
+      c.req.query("includeInternal") === "1" ||
+      c.req.query("includeInternal") === "true";
+    const refs = scanRoleRefs(path.join(deps.registryDir, "roles")).filter((ref) => {
+      if (includeInternal) return true;
+      try {
+        const result = loadEffectiveRoleProfile(deps.registryDir, ref, tenantDir);
+        return result.profile.internal_probe !== true;
+      } catch {
+        return true;
+      }
+    });
     const roles: RoleSummary[] = refs.map((ref) => {
       const result = loadEffectiveRoleProfile(deps.registryDir, ref, tenantDir);
       const profile = result.profile;
@@ -555,10 +568,18 @@ export function registerRegistryRoutes(app: Hono, deps: ApiDeps): void {
         role_ref: ref,
         id: String(profile.id ?? ref),
         name: typeof profile.name === "string" ? profile.name : undefined,
+        display_name: typeof profile.display_name === "string" ? profile.display_name : undefined,
         stage: typeof profile.stage === "string" ? profile.stage : undefined,
         description: typeof profile.description === "string" ? profile.description : undefined,
         skills: profile.skills ?? [],
         has_override: result.hasOverride,
+        default_model_alias:
+          typeof profile.default_model_alias === "string" ? profile.default_model_alias : undefined,
+        default_max_turns:
+          typeof profile.default_max_turns === "number" ? profile.default_max_turns : undefined,
+        ref_vlm_optional: profile.ref_vlm_optional === true,
+        internal_probe: profile.internal_probe === true,
+        role_meta: profile.role_meta,
       };
     });
     return c.json({ ok: true, tenant: tenant ?? null, roles });
@@ -577,12 +598,21 @@ export function registerRegistryRoutes(app: Hono, deps: ApiDeps): void {
     const profile = profileResult.profile;
     const detail: RoleDetail = {
       ref,
+      role_ref: ref,
       id: String(profile.id ?? ref),
       name: typeof profile.name === "string" ? profile.name : undefined,
+      display_name: typeof profile.display_name === "string" ? profile.display_name : undefined,
       stage: typeof profile.stage === "string" ? profile.stage : undefined,
       description: typeof profile.description === "string" ? profile.description : undefined,
       skills: profile.skills ?? [],
       has_override: profileResult.hasOverride,
+      default_model_alias:
+        typeof profile.default_model_alias === "string" ? profile.default_model_alias : undefined,
+      default_max_turns:
+        typeof profile.default_max_turns === "number" ? profile.default_max_turns : undefined,
+      ref_vlm_optional: profile.ref_vlm_optional === true,
+      internal_probe: profile.internal_probe === true,
+      role_meta: profile.role_meta,
       profile: profile as unknown as Record<string, unknown>,
       base_profile: profileResult.baseProfile as unknown as Record<string, unknown>,
       overlay: overlayResult.overlay,

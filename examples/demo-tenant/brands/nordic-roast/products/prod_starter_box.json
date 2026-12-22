@@ -1,0 +1,22 @@
+{
+  "product_id": "prod_starter_box",
+  "product_name": "精品咖啡體驗盒",
+  "primary_axis": "use_case",
+  "secondary_axis": "product_feature",
+  "positioning_statement": "把不同產區的精品咖啡整理成可在家慢慢比較的體驗盒，附沖煮建議與風味卡。",
+  "target_segment": "喜歡在家手沖、想有系統嘗試不同產區的咖啡愛好者。",
+  "anti_persona": "只想買即溶咖啡或追求低價大量囤貨的消費者。",
+  "value_props": [
+    "每盒 4 款 20g 單品咖啡豆",
+    "風味卡標示產區與處理法",
+    "附建議沖煮參數"
+  ],
+  "proof_points": [
+    "每盒 4 款 20g 單品咖啡豆",
+    "附風味卡與建議沖煮參數"
+  ],
+  "cta_primary": "https://nordic-roast.example/box",
+  "cta_secondary": "https://nordic-roast.example/subscription",
+  "report_path": "product-marketing.md",
+  "source": "examples/demo-tenant/brands/nordic-roast/product-marketing.md"
+}

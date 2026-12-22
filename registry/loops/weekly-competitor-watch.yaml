@@ -1,0 +1,20 @@
+id: weekly-competitor-watch
+name: 每週競品與市場動態巡檢
+check_cadence: weekly
+acts_when: 每週巡檢發現競品新方案、價格調整、通路變化或市場討論出現新訊號時
+purpose: 每週整理競品與市場動態的新增訊號，標記值得追蹤的變化，只提出待人工確認的情報草稿，不自動修改品牌策略或對外發文。
+skills:
+  - competitor-profiling
+  - market-research
+  - marketing-loops
+steps:
+  - 收集本週競品、替代方案與通路公開動態的候選訊號
+  - 以 handled_keys 去重，保留有來源與日期的新訊號
+  - 區分已觀察事實與待查證假設，標記與目前定位／企劃的潛在關聯
+  - 產出一份待人工確認的競品與市場動態草稿報告
+self_check: 確認每個訊號都有來源與日期；無新訊號時必須回報 skipped_noop。
+state_idempotency: 以 state.json 的 handled_keys 去重，cooldown_until 控制最短執行間隔。
+stop_bailout: tenant.yaml loops_enabled 非 true、或 loop_locks 無法取得鎖時立即停止。
+output: tenants/{tenant}/loops/{brand}/weekly-competitor-watch/runs/{timestamp}.md 競品與市場動態草稿。
+cooldown_sec: 21600
+probe: competitor-watch

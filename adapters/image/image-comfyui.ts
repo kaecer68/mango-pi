@@ -93,7 +93,7 @@ export function buildComfyWorkflow(req: RenderRequest): Record<string, unknown> 
     },
     "9": {
       class_type: "SaveImage",
-      inputs: { images: ["8", 0], filename_prefix: "marketing-os" },
+      inputs: { images: ["8", 0], filename_prefix: "mango-pi" },
     },
   };
 }
@@ -153,7 +153,7 @@ export class ComfyUiImageAdapter implements RenderAdapter {
     const promptResponse = await fetcher(`${base}/prompt`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ prompt: workflow, client_id: "marketing-os" }),
+      body: JSON.stringify({ prompt: workflow, client_id: "mango-pi" }),
     });
     if (promptResponse.status < 200 || promptResponse.status >= 300) {
       throw new Error(`ComfyUI /prompt 失敗：HTTP ${promptResponse.status}`);

@@ -71,17 +71,17 @@ function buildStream(message: AssistantMessage) {
   return stream;
 }
 
-const SAFE_GEO_COPY_V1 =
-  "網站經營者可以用免費匿名體檢，以 AI 爬蟲視角抽樣檢查 6 個頁面與 3 個站點檔，查看 robots.txt、原始 HTML 與結構化資料是否讓 AI 讀得懂。每一項待修都附規則原文與頁面位置證據，方便自行核對。查看方式：https://acme-saas.example/#audit #GEO";
+const SAFE_NORDIC_COPY_V1 =
+  "想在家有系統地比較不同產區的風味，可以從北歐烘焙的精品咖啡體驗盒開始。每盒 4 款 20g 單品咖啡豆，附風味卡與建議沖煮參數，慢慢找出自己喜歡的產區與處理法。查看內容：https://nordic-roast.example/box #咖啡體驗盒";
 
-const SAFE_GEO_COPY_V2 =
-  "此版本已依審查意見修訂。網站經營者可用免費匿名體檢，以 AI 爬蟲視角抽樣檢查 6 個頁面與 3 個站點檔，了解 robots.txt、原始 HTML 與結構化資料是否容易被 AI 讀懂。報告會附上規則原文與頁面位置證據，讓你能自行核對。下一步：https://acme-saas.example/#audit #GEO";
+const SAFE_NORDIC_COPY_V2 =
+  "此版本已依審查意見修訂。想在家有系統地比較不同產區的風味，可以從北歐烘焙的精品咖啡體驗盒開始。每盒 4 款 20g 單品咖啡豆，附風味卡與建議沖煮參數，慢慢找出自己喜歡的產區與處理法。下一步：https://nordic-roast.example/box #咖啡體驗盒";
 
-const SAFE_BETA_LINKEDIN =
-  "Beta App把名片變成可搜尋、可回顧的人脈資產。拍下名片後補一句見面情境，需要時用一句話找到對的人。名片庫預設只有自己看得到，可匯出 vCard、CSV 或 JSON。免安裝，手機瀏覽器即可使用。了解流程：https://beta-app.example/register";
+const SAFE_NORDIC_LINKEDIN =
+  "北歐烘焙把不同產區的精品咖啡整理成雙週體驗盒，每盒 4 款 20g 單品咖啡豆，附風味卡與建議沖煮參數。想在家慢慢比較風味時，可以先從體驗盒開始；之後想固定收到喜歡的產區，也能依偏好調整或暫停雙週續訂。了解方案與內容：https://nordic-roast.example/box #咖啡體驗盒";
 
-const SAFE_BETA_THREADS =
-  "展會結束後，名片放進抽屜就沒有下文？Beta App讓你在需要時用產業、場景或需求找到對的人，見面前也能快速回想上次聊到哪裡。名片庫預設私人，可匯出也能刪除帳號。免安裝，手機瀏覽器即可使用：https://beta-app.example/register";
+const SAFE_NORDIC_THREADS =
+  "想在家慢慢比較不同產區的風味？北歐烘焙體驗盒每盒 4 款 20g 單品咖啡豆，附風味卡與建議沖煮參數。喜歡的產區也能透過雙週續訂繼續收到，可依偏好調整或暫停。查看內容：https://nordic-roast.example/box #咖啡體驗盒";
 
 export function createMockLLM(options?: { s3CopyRevisions?: number }): MockLLM {
   const calls: MockCall[] = [];
@@ -92,18 +92,6 @@ export function createMockLLM(options?: { s3CopyRevisions?: number }): MockLLM {
 
   const streamFn: StreamFn = (model, context, streamOptions) => {
     const systemPrompt = context.systemPrompt ?? "";
-    const allText = context.messages
-      .map((m: any) => {
-        if (typeof m.content === "string") return m.content;
-        if (Array.isArray(m.content)) {
-          return m.content
-            .map((part: any) => (part?.type === "text" ? part.text : ""))
-            .filter(Boolean)
-            .join("\n");
-        }
-        return "";
-      })
-      .join("\n");
     const userPrompt = lastUserText(context.messages as any[]);
     const isChecker = userPrompt.includes("[CHECKER_GATE]");
     const stageMatch =
@@ -172,8 +160,8 @@ export function createMockLLM(options?: { s3CopyRevisions?: number }): MockLLM {
         const revised = /修訂要求（若有）\n(?!無)/.test(userPrompt);
         if (task === "social-batch") {
           const linkContent = revised
-            ? SAFE_BETA_LINKEDIN.replace("了解流程：", "修訂版行動指引：")
-            : SAFE_BETA_LINKEDIN;
+            ? SAFE_NORDIC_LINKEDIN.replace("了解方案與內容：", "修訂版行動指引：")
+            : SAFE_NORDIC_LINKEDIN;
           const draftCalls = [
             makeToolCall(nextId("call"), "write_draft", {
               relative_path: "drafts/copy_linkedin_01.md",
@@ -181,22 +169,25 @@ export function createMockLLM(options?: { s3CopyRevisions?: number }): MockLLM {
             }),
             makeToolCall(nextId("call"), "write_draft", {
               relative_path: "drafts/copy_threads_01.md",
-              content: SAFE_BETA_THREADS,
+              content: SAFE_NORDIC_THREADS,
             }),
           ];
           const submitCalls = [
             makeToolCall(nextId("call"), "submit_contract", {
-              product_id: "prod_smart_card",
+              product_id: "prod_starter_box",
+              carrier_type: "social_post",
               copy_items: [
                 {
                   item_id: "linkedin_01",
                   channel: "linkedin",
                   content_path: "drafts/copy_linkedin_01.md",
+                  carrier_type: "social_post",
                 },
                 {
                   item_id: "threads_01",
                   channel: "threads",
                   content_path: "drafts/copy_threads_01.md",
+                  carrier_type: "social_post",
                 },
               ],
             }),
@@ -206,17 +197,19 @@ export function createMockLLM(options?: { s3CopyRevisions?: number }): MockLLM {
         const draftCalls = [
           makeToolCall(nextId("call"), "write_draft", {
             relative_path: "drafts/copy_landing_01.md",
-            content: SAFE_BETA_LINKEDIN,
+            content: SAFE_NORDIC_LINKEDIN,
           }),
         ];
         const submitCalls = [
           makeToolCall(nextId("call"), "submit_contract", {
-            product_id: "prod_smart_card",
+            product_id: "prod_starter_box",
+            carrier_type: "social_post",
             copy_items: [
               {
                 item_id: "landing_01",
                 channel: "linkedin",
                 content_path: "drafts/copy_landing_01.md",
+                carrier_type: "social_post",
               },
             ],
           }),
@@ -232,7 +225,7 @@ export function createMockLLM(options?: { s3CopyRevisions?: number }): MockLLM {
       return buildStream(makeAssistantMessage([verdict]));
     }
 
-    // Stage mode (acme-saas pipeline)
+    // Stage mode (nordic-roast pipeline)
     const revised = /修訂要求（若有）\n(?!無)/.test(userPrompt);
     const draftCalls: ToolCall[] = [];
     const submitCalls: ToolCall[] = [];
@@ -244,87 +237,106 @@ export function createMockLLM(options?: { s3CopyRevisions?: number }): MockLLM {
     if (stage === "S0_CATALOG") {
       draft(
         "drafts/00_site_audit.md",
-        "# 網站盤點\n\n抽樣 6 個頁面與 3 個站點檔。全站可辨識 2 個產品：免費匿名體檢、GEO 開箱包。",
+        "# 站點盤點\n\n抽樣首頁、產品頁與訂購條款。全站可辨識 2 個產品：精品咖啡體驗盒、企業禮盒。",
       );
       submit({
-        site_url: "https://acme-saas.example/",
+        site_url: "https://nordic-roast.example/",
         site_audit: {
           pages_sampled: 6,
-          files_checked: ["robots.txt", "sitemap.xml", "llms.txt"],
-          summary: "抽樣檢查完成，主要入口為免費匿名體檢。",
+          files_checked: ["首頁", "產品頁", "訂購條款"],
+          summary: "抽樣檢查完成，主要入口為精品咖啡體驗盒。",
           issues: [],
         },
         products: [
           {
-            product_id: "prod_starter_audit",
-            name: "免費匿名網站體檢",
-            category: "獲客工具",
-            description: "抽樣檢查 AI 爬蟲可見性並提供附證據修法。",
-            source_urls: ["https://acme-saas.example/#audit"],
+            product_id: "prod_starter_box",
+            name: "精品咖啡體驗盒",
+            category: "咖啡體驗盒",
+            description: "4 款單品咖啡豆，附風味卡與沖煮建議。",
+            source_urls: ["https://nordic-roast.example/box"],
           },
           {
-            product_id: "prod_geo_kit",
-            name: "GEO 開箱包",
-            category: "內容資產",
-            description: "llms.txt 與 robots.txt 範本。",
-            source_urls: ["https://acme-saas.example/kit"],
+            product_id: "prod_corporate_gift",
+            name: "企業禮盒",
+            category: "企業贈禮",
+            description: "可搭配品牌卡片與客製化說明卡的咖啡禮盒。",
+            source_urls: ["https://nordic-roast.example/corporate"],
           },
         ],
-        selected_product_id: "prod_starter_audit",
+        selected_product_id: "prod_starter_box",
         report_path: "drafts/00_site_audit.md",
       });
     } else if (stage === "S1A_PM_MACRO") {
-      draft("drafts/02a_macro_market.md", "# 大 PM 市場調整\n\n市場、競品與 SWOT 摘要。");
+      draft("drafts/02a_macro_market.md", "# 市場總監\n\n市場、競品與 SWOT 摘要。");
       submit({
-        market_summary: "台灣網站經營者開始關注 AI 搜尋可見度，但多數缺少可驗證的技術證據。",
+        market_summary: "台灣咖啡愛好者開始關注可在家比較產區風味的體驗盒，但多數通路缺少清楚的沖煮參數與風味說明。",
         competitors: [
-          { name: "既有網頁設計公司", note: "客戶現行做法，缺少 GEO 檢測工具。" },
-          { name: "免費官方指南", note: "提供通則但缺少站點個別證據。" },
+          { name: "既有咖啡禮盒品牌", note: "客戶現行做法，品項多但缺少風味卡與沖煮建議。" },
+          { name: "訂閱制咖啡服務", note: "提供定期配送，但較少一次比較多產區的體驗盒。" },
         ],
         swot: {
-          strengths: ["附證據的抽樣報告"],
+          strengths: ["附風味卡與沖煮建議", "可切換續訂或單次體驗"],
           weaknesses: ["品牌尚未建立"],
-          opportunities: ["GEO 需求正在形成"],
-          threats: ["免費工具替代"],
+          opportunities: ["在家手沖社群持續成長"],
+          threats: ["低價即溶咖啡替代"],
         },
-        gaps: ["缺少可重複檢查的歷史紀錄"],
+        gaps: ["缺少可重複比較產區風味的入門體驗"],
         report_path: "drafts/02a_macro_market.md",
       });
     } else if (stage === "S1B_PM_PRODUCT") {
-      draft("drafts/02b_positioning.md", "# 小 PM 定位\n\n主軸：痛點焦慮；副軸：使用情境。");
+      draft("drafts/02b_positioning.md", "# 產品經理定位\n\n主軸：痛點焦慮；副軸：使用情境。");
       submit({
-        product_id: "prod_starter_audit",
+        product_id: "prod_starter_box",
         primary_axis: "pain_anxiety",
         secondary_axis: "use_case",
-        positioning_statement: "用 AI 爬蟲視角幫網站經營者找出讀不懂的原因，並給出附證據的修法。",
-        target_segment: "台灣有官網的商家與網站經營者。",
-        anti_persona: "只想買排名保證的客戶。",
-        value_props: ["抽樣範圍明確", "每項附證據", "可複檢差異"],
-        proof_points: ["抽樣 6 頁＋3 站點檔", "匿名報告保存 15 天"],
-        cta_primary: "https://acme-saas.example/#audit",
-        cta_secondary: "https://acme-saas.example/kit",
+        positioning_statement: "把不同產區的精品咖啡整理成可在家慢慢比較的體驗盒，附沖煮建議與風味卡。",
+        target_segment: "喜歡在家手沖、想有系統嘗試不同產區的咖啡愛好者。",
+        anti_persona: "只想買即溶咖啡或追求低價大量囤貨的消費者。",
+        value_props: ["每盒 4 款 20g 單品咖啡豆", "風味卡標示產區與處理法", "附建議沖煮參數"],
+        proof_points: ["每盒 4 款 20g 單品咖啡豆", "附風味卡與建議沖煮參數"],
+        cta_primary: "https://nordic-roast.example/box",
+        cta_secondary: "https://nordic-roast.example/subscription",
         report_path: "drafts/02b_positioning.md",
       });
     } else if (stage === "S2_STRATEGY") {
-      draft("drafts/03_campaign_plan.md", "# 行銷路徑\n\nAARRR 路徑與渠道矩陣。");
+      draft("drafts/03_campaign_plan.md", "# 行銷企劃\n\nAARRR 路徑、5 屏線框與渠道矩陣。");
       submit({
-        product_id: "prod_starter_audit",
+        product_id: "prod_starter_box",
         primary_axis: "pain_anxiety",
-        funnel_stages: ["Acquisition", "Activation"],
-        channels: [{ channel: "threads", scene: "網站經營者滑到貼文時" }],
+        funnel_stages: ["Acquisition", "Activation", "Retention"],
+        channels: [{ channel: "threads", scene: "咖啡愛好者滑到風味比較貼文時" }],
         assets: [{ type: "copy", channel: "threads" }],
+        landing_wireframe: [
+          { screen: 1, purpose: "首屏承諾", content: "在家比較不同產區風味" },
+          { screen: 2, purpose: "問題情境", content: "想嘗試卻不知道從哪開始" },
+          { screen: 3, purpose: "證據與機制", content: "4 款 20g 單品豆與風味卡" },
+          { screen: 4, purpose: "方案比較", content: "單次體驗盒或雙週續訂" },
+          { screen: 5, purpose: "CTA", content: "查看體驗盒內容" },
+        ],
+        hooks: ["想在家比較產區風味", "不知道怎麼挑單品豆", "續訂可調整或暫停"],
+        creative_brief: {
+          channel: "threads",
+          format: "social_post",
+          goal: "引導讀者查看體驗盒內容",
+          message: "每盒 4 款 20g 單品咖啡豆，附風味卡與沖煮建議。",
+        },
+        distribution_schedule: [
+          { day: "D1", channel: "threads", action: "發佈體驗盒介紹", approval: "人類審核後推送草稿" },
+        ],
         report_path: "drafts/03_campaign_plan.md",
       });
     } else if (stage === "S3_COPY") {
-      const content = revised ? SAFE_GEO_COPY_V2 : SAFE_GEO_COPY_V1;
+      const content = revised ? SAFE_NORDIC_COPY_V2 : SAFE_NORDIC_COPY_V1;
       draft("drafts/copy_threads_01.md", content);
       submit({
-        product_id: "prod_starter_audit",
+        product_id: "prod_starter_box",
+        carrier_type: "social_post",
         copy_items: [
           {
             item_id: "threads_01",
             channel: "threads",
             content_path: "drafts/copy_threads_01.md",
+            carrier_type: "social_post",
           },
         ],
       });

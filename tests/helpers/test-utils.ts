@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Model } from "@mariozechner/pi-ai";
 
-/** 指向 marketing-os 套件根目錄（完全自包含，不依賴外部父目錄）。 */
+/** 指向 mango-pi 套件根目錄（完全自包含，不依賴外部父目錄）。 */
 export function packageRoot(): string {
   const here = path.dirname(fileURLToPath(import.meta.url));
   return path.resolve(here, "..", "..");
@@ -14,7 +14,7 @@ export function packageRoot(): string {
 export const repoRoot = packageRoot;
 
 export function makeTempTenantsCopy(): { tempRoot: string; tenantsRoot: string; cleanup: () => void } {
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "marketing-os-test-"));
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "mango-pi-test-"));
   const tenantsRoot = path.join(tempRoot, "tenants");
   fs.mkdirSync(tenantsRoot, { recursive: true });
   const src = path.join(packageRoot(), "examples", "demo-tenant");

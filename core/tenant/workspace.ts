@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { parse as parseYaml } from "yaml";
-import { defaultMarketingOsDir } from "../runtime/agent-factory";
+import { defaultMangoPiDir } from "../runtime/agent-factory";
 
 export interface BudgetConfig {
   max_turns?: number;
@@ -89,11 +89,11 @@ export class WorkspaceError extends Error {
 }
 
 export function defaultTenantsRoot(): string {
-  return path.resolve(defaultMarketingOsDir(), "..", "tenants");
+  return path.resolve(defaultMangoPiDir(), "..", "tenants");
 }
 
 export function defaultRegistryDir(): string {
-  return path.join(defaultMarketingOsDir(), "registry");
+  return path.join(defaultMangoPiDir(), "registry");
 }
 
 function readYamlFile<T>(filePath: string, label: string): T {

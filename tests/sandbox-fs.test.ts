@@ -50,12 +50,12 @@ describe("SandboxFs 硬路徑防越界與 PII 警告", () => {
     const root = tempDir();
     const warnings: unknown[] = [];
     const sandbox = new SandboxFs(root, {
-      publicContacts: ["service@acme-saas.example"],
+      publicContacts: ["service@nordic-roast.example"],
       onWarning: (w) => warnings.push(w),
     });
     const result = sandbox.writeText(
       "drafts/contact.md",
-      "聯絡 test@example.com 或 0912-345-678，也歡迎寄到 service@acme-saas.example。",
+      "聯絡 test@example.com 或 0912-345-678，也歡迎寄到 service@nordic-roast.example。",
     );
     expect(fs.existsSync(path.join(root, "drafts/contact.md"))).toBe(true);
     expect(result.warnings.length).toBe(2);
@@ -67,8 +67,8 @@ describe("SandboxFs 硬路徑防越界與 PII 警告", () => {
 
   it("publicContacts 白名單放行且無警告", () => {
     const root = tempDir();
-    const sandbox = new SandboxFs(root, { publicContacts: ["service@acme-saas.example"] });
-    const result = sandbox.writeText("drafts/ok.md", "客服信箱：service@acme-saas.example");
+    const sandbox = new SandboxFs(root, { publicContacts: ["service@nordic-roast.example"] });
+    const result = sandbox.writeText("drafts/ok.md", "客服信箱：service@nordic-roast.example");
     expect(result.warnings).toEqual([]);
     expect(sandbox.warnings).toEqual([]);
   });

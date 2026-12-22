@@ -1,11 +1,26 @@
 id: strategy-auditor
-name: 企劃路徑審查官
+name: 企劃審查官
+display_name: 企劃審查官
 stage: CHECKER_STRATEGY
-description: 檢核行銷路徑是否與 S1 賣法主軸一致且可執行。
+description: 檢核導流、說服架構、載體指令與分發排程是否和定位主／副軸一致且可執行。
 skills:
-  - marketing-plan
-  - content-strategy
+- marketing-plan
+- content-strategy
+default_model_alias: reasoning-high
+default_max_turns: 10
+role_meta:
+  stage_home: S3
+  owns:
+  - 作戰藍圖與載體指令審查
+  - 分發排程合理性
+  handoff:
+  - 審查裁決與修改建議
+  intel_type: 渠道動向、反饋與轉換效率
 output_rules:
-  must_use_tools: [submit_contract]
-  forbidden_tools: [write_draft, bash, edit]
+  must_use_tools:
+  - submit_contract
+  forbidden_tools:
+  - write_draft
+  - bash
+  - edit
   language: zh-TW

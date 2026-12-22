@@ -10,8 +10,8 @@ let brand: any;
 
 beforeAll(() => {
   workspace = new Workspace(path.join(repoRoot(), "examples"), path.join(repoRoot(), "registry"));
-  rules = workspace.loadGateRules("demo-tenant", "acme-saas");
-  brand = workspace.loadBrand("demo-tenant", "acme-saas");
+  rules = workspace.loadGateRules("demo-tenant", "nordic-roast");
+  brand = workspace.loadBrand("demo-tenant", "nordic-roast");
 });
 
 async function run(content: string, channel?: string, fetcher?: Fetcher) {
@@ -24,7 +24,7 @@ async function run(content: string, channel?: string, fetcher?: Fetcher) {
   });
 }
 
-describe("Gate 1A 真實 acme-saas gate-rules", () => {
+describe("Gate 1A 真實 nordic-roast gate-rules", () => {
   it("否定詞豁免：「我們不保證排名」通過並記 INFO", async () => {
     const result = await run("我們不保證排名，只提供可驗證的技術證據。");
     expect(result.blockingCount).toBe(0);
@@ -41,8 +41,8 @@ describe("Gate 1A 真實 acme-saas gate-rules", () => {
     expect(blocked).toBeDefined();
   });
 
-  it("「舊品牌名」即使加否定詞仍零容忍 BLOCK", async () => {
-    const result = await run("這不是舊品牌名，而是新的品牌名稱。");
+  it("「舊包裝名」即使加否定詞仍零容忍 BLOCK", async () => {
+    const result = await run("這不是舊包裝名，而是新的品牌名稱。");
     expect(result.verdict).toBe("BLOCK");
     const zero = result.checks.find((c) => c.id === "zero_tolerance_term");
     expect(zero).toBeDefined();
@@ -55,7 +55,7 @@ describe("Gate 1A 真實 acme-saas gate-rules", () => {
       called += 1;
       return { status: 500 };
     };
-    const result = await run("查看 GEO 開箱包範本：https://acme-saas.example/kit", undefined, fetcher);
+    const result = await run("查看 北歐烘焙體驗盒範本：https://nordic-roast.example/box", undefined, fetcher);
     expect(called).toBe(0);
     expect(result.verdict).toBe("PASS");
     expect(result.checks.some((c) => c.id === "link_planned_url" && c.severity === "INFO")).toBe(true);

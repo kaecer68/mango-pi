@@ -1,0 +1,82 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "FunnelAttribution",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "funnel_metrics",
+    "breakpoints",
+    "primary_owner_stage",
+    "corrective_tickets"
+  ],
+  "properties": {
+    "report_path": {
+      "type": "string",
+      "minLength": 1
+    },
+    "period": {
+      "type": [
+        "object",
+        "string"
+      ]
+    },
+    "generated_at": {
+      "type": "string"
+    },
+    "summary": {
+      "type": "string"
+    },
+    "funnel_metrics": {
+      "description": "6 階段漏斗指標：曝光 → CTR → 3 秒跳出 → 捲動 → 加購 → 結帳",
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "impressions": {},
+        "ctr": {},
+        "bounce_3s": {},
+        "scroll_depth": {},
+        "add_to_cart": {},
+        "checkout": {}
+      }
+    },
+    "breakpoints": {
+      "description": "異常斷點列表",
+      "type": "array",
+      "items": {
+        "type": [
+          "object",
+          "string"
+        ]
+      }
+    },
+    "primary_owner_stage": {
+      "description": "唯一主責關卡（S1–S6）",
+      "type": "string",
+      "enum": [
+        "S1",
+        "S2",
+        "S3",
+        "S4",
+        "S5",
+        "S6"
+      ]
+    },
+    "corrective_tickets": {
+      "description": "上位修正工單內容",
+      "type": "array",
+      "items": {
+        "type": [
+          "object",
+          "string"
+        ]
+      }
+    },
+    "evidence": {
+      "type": [
+        "array",
+        "object",
+        "string"
+      ]
+    }
+  }
+}

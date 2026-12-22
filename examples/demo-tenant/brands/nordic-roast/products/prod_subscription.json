@@ -1,0 +1,22 @@
+{
+  "product_id": "prod_subscription",
+  "product_name": "雙週續訂",
+  "primary_axis": "ideology",
+  "secondary_axis": "use_case",
+  "positioning_statement": "用固定節奏把新鮮烘焙的單品咖啡送到家，讓日常手沖更容易持續。",
+  "target_segment": "已建立手沖習慣、希望定期收到不同產區咖啡豆的消費者。",
+  "anti_persona": "不想固定收貨或只想一次性購買的消費者。",
+  "value_props": [
+    "雙週配送可調整或暫停",
+    "依風味偏好選擇產區",
+    "每次配送附沖煮建議"
+  ],
+  "proof_points": [
+    "可隨時調整或暫停配送",
+    "每期附風味卡與沖煮參數"
+  ],
+  "cta_primary": "https://nordic-roast.example/subscription",
+  "cta_secondary": "https://nordic-roast.example/box",
+  "report_path": "product-marketing.md",
+  "source": "examples/demo-tenant/brands/nordic-roast/product-marketing.md"
+}

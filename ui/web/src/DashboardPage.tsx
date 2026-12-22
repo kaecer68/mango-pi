@@ -256,7 +256,7 @@ export function DashboardPage() {
         <div>
           <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.22em] text-[#45e6b4]">
             <IconSpark className="h-3.5 w-3.5" />
-            Marketing OS Control Center
+            MANGO-PI Control Center
           </div>
           <h1 className="mt-2 text-2xl font-extrabold tracking-tight text-slate-50 sm:text-3xl">
             多租戶營運總覽

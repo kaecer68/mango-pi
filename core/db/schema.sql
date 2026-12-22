@@ -1,4 +1,4 @@
--- Marketing OS tenant-level catalog.db schema (M2)
+-- MANGO-PI tenant-level catalog.db schema (M2)
 -- 每個租戶各自持有獨立的 catalog.db，實體隔離。
 
 CREATE TABLE IF NOT EXISTS campaigns (

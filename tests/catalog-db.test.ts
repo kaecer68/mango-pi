@@ -21,13 +21,13 @@ function makeTenant(name: string, tokens?: Record<string, unknown>): {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "catalog-db-test-"));
   tempDirs.push(tempRoot);
   const tenantDir = path.join(tempRoot, name);
-  const brandDir = path.join(tenantDir, "brands", "acme-saas");
+  const brandDir = path.join(tenantDir, "brands", "nordic-roast");
   fs.mkdirSync(path.join(brandDir, "products"), { recursive: true });
   fs.writeFileSync(
     path.join(brandDir, "design-tokens.json"),
     JSON.stringify(
       tokens ?? {
-        brand_name: "Acme SaaS",
+        brand_name: "Nordic Roast",
         license_type: "ai_commercial",
         commercial_cleared: true,
       },
@@ -56,7 +56,7 @@ describe("CatalogDb 租戶級 SQLite", () => {
       expect(tables).toEqual(expect.arrayContaining(["campaigns", "assets", "usage_ledger", "loop_locks"]));
       db2.upsertCampaign({
         id: "camp-1",
-        brand_id: "acme-saas",
+        brand_id: "nordic-roast",
         mode: "pro",
         pipeline_id: "full-launch",
         current_stage: "S0_CATALOG",
@@ -67,7 +67,7 @@ describe("CatalogDb 租戶級 SQLite", () => {
       });
       db2.upsertCampaign({
         id: "camp-1",
-        brand_id: "acme-saas",
+        brand_id: "nordic-roast",
         mode: "pro",
         pipeline_id: "full-launch",
         current_stage: "S1B_PM_PRODUCT",
@@ -109,7 +109,7 @@ describe("CatalogDb 租戶級 SQLite", () => {
         db,
         tenantDir,
         tenantId: "tenant-a",
-        brandId: "acme-saas",
+        brandId: "nordic-roast",
         brandDir,
         filePath: pngA,
         campaignId: "camp-1",
@@ -131,7 +131,7 @@ describe("CatalogDb 租戶級 SQLite", () => {
         db,
         tenantDir,
         tenantId: "tenant-a",
-        brandId: "acme-saas",
+        brandId: "nordic-roast",
         brandDir,
         filePath: pngA,
         status: "draft",
@@ -143,7 +143,7 @@ describe("CatalogDb 租戶級 SQLite", () => {
         db,
         tenantDir,
         tenantId: "tenant-a",
-        brandId: "acme-saas",
+        brandId: "nordic-roast",
         brandDir,
         filePath: pngB,
         status: "draft",
@@ -176,7 +176,7 @@ describe("CatalogDb 租戶級 SQLite", () => {
         db,
         tenantDir,
         tenantId: "tenant-a",
-        brandId: "acme-saas",
+        brandId: "nordic-roast",
         brandDir,
         filePath: file,
         status: "draft",
@@ -190,7 +190,7 @@ describe("CatalogDb 租戶級 SQLite", () => {
 
       const approved = rateAsset({ db, tenantDir, assetId: id, status: "approved" });
       expect(approved.status).toBe("approved");
-      expect(approved.file_path).toMatch(/^assets\/approved\/acme-saas\//);
+      expect(approved.file_path).toMatch(/^assets\/approved\/nordic-roast\//);
       expect(fs.existsSync(path.join(tenantDir, approved.file_path))).toBe(true);
       expect(fs.readFileSync(path.join(tenantDir, approved.file_path)).equals(fs.readFileSync(file))).toBe(true);
     } finally {
@@ -279,13 +279,13 @@ describe("CatalogDb 租戶級 SQLite", () => {
         db: dbA,
         tenantDir: a.tenantDir,
         tenantId: "tenant-a",
-        brandId: "acme-saas",
+        brandId: "nordic-roast",
         brandDir: a.brandDir,
         filePath: fileA,
         status: "draft",
       });
-      expect(searchAssets(dbA, { brandId: "acme-saas" })).toHaveLength(1);
-      expect(searchAssets(dbB, { brandId: "acme-saas" })).toHaveLength(0);
+      expect(searchAssets(dbA, { brandId: "nordic-roast" })).toHaveLength(1);
+      expect(searchAssets(dbB, { brandId: "nordic-roast" })).toHaveLength(0);
       dbB.recordUsage({
         task_id: "task-b",
         role_id: "copywriter",

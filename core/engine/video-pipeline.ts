@@ -10,7 +10,7 @@ import {
   loadMktConfig,
   resolveModelAlias,
   resolveAliasThinking,
-  defaultMarketingOsDir,
+  defaultMangoPiDir,
   type MktConfig,
 } from "../runtime/agent-factory";
 import { composeSkills } from "../runtime/skill-composer";
@@ -126,7 +126,7 @@ export class VideoPipelineEngine {
     this.mktConfig = options.mktConfig ?? loadMktConfig();
     if (options.pricing) this.pricing = options.pricing;
     else {
-      const pricingPath = options.pricingPath ?? path.join(defaultMarketingOsDir(), "pricing.yaml");
+      const pricingPath = options.pricingPath ?? path.join(defaultMangoPiDir(), "pricing.yaml");
       this.pricing = fs.existsSync(pricingPath) ? loadPricingTable(pricingPath) : undefined;
     }
     this.streamFn = options.streamFn;

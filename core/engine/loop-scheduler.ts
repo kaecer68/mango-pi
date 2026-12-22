@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
 import { parse as parseYaml } from "yaml";
 import { Workspace, defaultRegistryDir, defaultTenantsRoot } from "../tenant/workspace";
 import { CatalogDb } from "../db/catalog-db";
@@ -144,44 +143,10 @@ function parseNow(value: Date | string | undefined): Date {
 }
 
 function defaultProbe(context: LoopTickContext): LoopSignal[] {
-  if (context.loopId === "weekly-seo-ai-check") {
-    const script = path.join(
-      process.env.HOME ?? "",
-      ".agents",
-      "skills",
-      "ai-seo",
-      "scripts",
-      "check-ai-crawlers.mjs",
-    );
-    if (!fs.existsSync(script)) return [];
-    try {
-      const output = execFileSync(process.execPath, [script], {
-        encoding: "utf8",
-        timeout: 20000,
-      });
-      const trimmed = output.trim();
-      if (!trimmed) return [];
-      try {
-        const parsed = JSON.parse(trimmed) as any;
-        const issues = Array.isArray(parsed?.issues) ? parsed.issues : [];
-        return issues.map((issue: any, i: number) => ({
-          key: `seo:${String(issue?.id ?? issue?.url ?? i)}`,
-          label: "AI crawler SEO check",
-          severity: (issue?.severity === "critical" ? "critical" : "warn") as LoopSignal["severity"],
-          message: String(issue?.message ?? issue?.title ?? "AI crawler 檢查發現異常"),
-          data: issue,
-        }));
-      } catch {
-        const lines = trimmed.split(/\r?\n/).filter((line) => /fail|error|block|異常/i.test(line));
-        return lines.slice(0, 10).map((line, i) => ({
-          key: `seo-line:${i}:${line.slice(0, 40)}`,
-          severity: "warn",
-          message: line,
-        }));
-      }
-    } catch {
-      return [];
-    }
+  if (context.loopId === "weekly-competitor-watch") {
+    // 通用競品與市場動態巡檢：由外部訊號源（選配 probe 或 signals）注入；
+    // 沒有新訊號時保持 noop，不執行任何第三方腳本。
+    return [];
   }
   if (context.loopId === "campaign-postmortem") {
     const metrics = context.db.queryPerformanceMetrics({ brandId: context.brandId });

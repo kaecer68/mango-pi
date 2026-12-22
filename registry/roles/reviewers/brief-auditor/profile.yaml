@@ -1,10 +1,27 @@
 id: brief-auditor
 name: 視覺構想審查官
+display_name: 視覺構想審查官
 stage: CHECKER_BRIEF
-description: 獨立檢查 Art Brief 是否忠於已核准文案、賣法主軸與 design-tokens，以及安全區與負向約束是否合理。
+description: 出圖前獨立檢查 Art Brief 是否忠於已核准文案、賣法主軸與 design-tokens，以及安全區與負向約束是否合理。
 skills:
-  - image
+- image
+default_model_alias: balanced
+default_max_turns: 10
+ref_vlm_optional: true
+ref_vlm: true
+role_meta:
+  stage_home: S5
+  owns:
+  - Art Brief 忠實度審查
+  - 安全區與負向約束審查
+  handoff:
+  - 審查裁決與修改建議
+  intel_type: 視覺構想與載體指令一致性
 output_rules:
-  must_use_tools: [submit_contract]
-  forbidden_tools: [write_draft, bash, edit]
+  must_use_tools:
+  - submit_contract
+  forbidden_tools:
+  - write_draft
+  - bash
+  - edit
   language: zh-TW

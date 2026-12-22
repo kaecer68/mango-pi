@@ -23,7 +23,7 @@ afterEach(() => {
 
 const designTokens = JSON.parse(
   fs.readFileSync(
-    path.join(repoRoot(), "examples", "demo-tenant", "brands", "acme-saas", "design-tokens.json"),
+    path.join(repoRoot(), "examples", "demo-tenant", "brands", "nordic-roast", "design-tokens.json"),
     "utf8",
   ),
 ) as Record<string, unknown>;
@@ -72,7 +72,7 @@ describe("Playwright 參數化 Layout Grammar 渲染", () => {
           enabled: true,
           headline: "主標題",
           subheadline: "副標題",
-          cta_badge: "免費體檢",
+          cta_badge: "查看體驗盒",
           show_logo: true,
         },
       },
@@ -117,7 +117,7 @@ describe("Playwright 參數化 Layout Grammar 渲染", () => {
             badge_position: "top_left",
           },
           visual_concept: {
-            subject: "AI 讀到的，才是你的網站。",
+            subject: "北歐烘焙咖啡體驗盒。",
             mood: "冷靜專業",
             color_palette: ["#090a0e", "#52f0be"],
             negative_constraints: ["不可出現亂碼"],
@@ -126,9 +126,9 @@ describe("Playwright 參數化 Layout Grammar 渲染", () => {
           },
           typography_overlay: {
             enabled: true,
-            headline: "AI 讀到的，才是你的網站。",
-            subheadline: "以 AI 爬蟲視角抽樣檢查，附證據的可執行修法。",
-            cta_badge: "免費體檢",
+            headline: "把不同產區的風味帶回家。",
+            subheadline: "每盒 4 款 20g 單品咖啡豆，附風味卡與沖煮建議。",
+            cta_badge: "查看體驗盒",
             show_logo: true,
           },
         },
@@ -164,7 +164,7 @@ describe("Playwright 參數化 Layout Grammar 渲染", () => {
             badge_position: "bottom_right",
           },
           visual_concept: {
-            subject: "網站 AI 能見度體檢",
+            subject: "北歐烘焙咖啡體驗盒",
             mood: "乾淨可信",
             color_palette: ["#101216", "#eec469"],
             negative_constraints: ["不可出現錯誤品牌名"],

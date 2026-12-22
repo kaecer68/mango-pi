@@ -16,7 +16,7 @@ export const CORE_SKILL_WHITELIST = [
   "social",
   "copy-editing",
   "reverse-engineer-marketing",
-  "ai-seo",
+  "market-research",
   "image",
   "video",
   "marketing-loops",

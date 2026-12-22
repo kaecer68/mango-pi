@@ -51,26 +51,26 @@ describe("UI server（hono + @hono/node-server）", () => {
     // camp-s0：只跑 S0 停在 waiting_gate
     await engine.createCampaign({
       tenantId: "demo-tenant",
-      brandId: "acme-saas",
+      brandId: "nordic-roast",
       mode: "pro",
       campaignId: "camp-s0",
     });
-    await engine.resumeCampaign("demo-tenant", "acme-saas", "camp-s0");
+    await engine.resumeCampaign("demo-tenant", "nordic-roast", "camp-s0");
 
     // camp-copy：推進到 S3_COPY waiting_gate
     await engine.createCampaign({
       tenantId: "demo-tenant",
-      brandId: "acme-saas",
+      brandId: "nordic-roast",
       mode: "pro",
       campaignId: "camp-copy",
     });
-    await engine.resumeCampaign("demo-tenant", "acme-saas", "camp-copy");
-    await engine.approveStage("demo-tenant", "acme-saas", "camp-copy", "S0_CATALOG");
-    await engine.resumeCampaign("demo-tenant", "acme-saas", "camp-copy");
-    await engine.approveStage("demo-tenant", "acme-saas", "camp-copy", "S1B_PM_PRODUCT");
-    await engine.resumeCampaign("demo-tenant", "acme-saas", "camp-copy");
-    await engine.approveStage("demo-tenant", "acme-saas", "camp-copy", "S2_STRATEGY");
-    await engine.resumeCampaign("demo-tenant", "acme-saas", "camp-copy");
+    await engine.resumeCampaign("demo-tenant", "nordic-roast", "camp-copy");
+    await engine.approveStage("demo-tenant", "nordic-roast", "camp-copy", "S0_CATALOG");
+    await engine.resumeCampaign("demo-tenant", "nordic-roast", "camp-copy");
+    await engine.approveStage("demo-tenant", "nordic-roast", "camp-copy", "S1B_PM_PRODUCT");
+    await engine.resumeCampaign("demo-tenant", "nordic-roast", "camp-copy");
+    await engine.approveStage("demo-tenant", "nordic-roast", "camp-copy", "S2_STRATEGY");
+    await engine.resumeCampaign("demo-tenant", "nordic-roast", "camp-copy");
 
     handle = await startUiServer({
       tenantsRoot: temp.tenantsRoot,
@@ -91,23 +91,23 @@ describe("UI server（hono + @hono/node-server）", () => {
     expect(home.status).toBe(200);
     const homeText = await home.text();
     expect(homeText).toContain("demo-tenant");
-    expect(homeText).toContain("acme-saas");
+    expect(homeText).toContain("nordic-roast");
     expect(homeText).toContain("camp-copy");
 
-    const s0Page = await fetch(`${handle.url}/campaigns/demo-tenant/acme-saas/camp-s0/s0`);
+    const s0Page = await fetch(`${handle.url}/campaigns/demo-tenant/nordic-roast/camp-s0/s0`);
     expect(s0Page.status).toBe(200);
     const s0Html = await s0Page.text();
-    expect(s0Html).toContain("免費匿名網站體檢");
+    expect(s0Html).toContain("精品咖啡體驗盒");
 
-    const res = await fetch(`${handle.url}/api/campaigns/demo-tenant/acme-saas/camp-s0/s0`, {
+    const res = await fetch(`${handle.url}/api/campaigns/demo-tenant/nordic-roast/camp-s0/s0`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        selected_product_id: "prod_starter_audit",
-        target_audience: "台灣有官網的網站經營者",
-        objections: ["擔心又是保證排名", "不想改太多"],
+        selected_product_id: "prod_starter_box",
+        target_audience: "喜歡在家手沖的咖啡愛好者",
+        objections: ["擔心咖啡豆不新鮮", "不想一次買太多"],
         taboos: ["不要提到未上線功能"],
-        goals: ["取得免費體檢名單"],
+        goals: ["取得體驗盒訂購名單"],
         notes: "由 UI 表單寫入",
         approve: true,
       }),
@@ -120,18 +120,18 @@ describe("UI server（hono + @hono/node-server）", () => {
       temp.tenantsRoot,
       "demo-tenant",
       "campaigns",
-      "acme-saas",
+      "nordic-roast",
       "camp-s0",
       "inputs",
       "01_human_intel.json",
     );
     expect(fs.existsSync(intelFile)).toBe(true);
     const intel = JSON.parse(fs.readFileSync(intelFile, "utf8")) as any;
-    expect(intel.target_audience).toBe("台灣有官網的網站經營者");
-    expect(intel.objections).toEqual(["擔心又是保證排名", "不想改太多"]);
+    expect(intel.target_audience).toBe("喜歡在家手沖的咖啡愛好者");
+    expect(intel.objections).toEqual(["擔心咖啡豆不新鮮", "不想一次買太多"]);
     const state = JSON.parse(
       fs.readFileSync(
-        path.join(temp.tenantsRoot, "demo-tenant", "campaigns", "acme-saas", "camp-s0", "campaign_state.json"),
+        path.join(temp.tenantsRoot, "demo-tenant", "campaigns", "nordic-roast", "camp-s0", "campaign_state.json"),
         "utf8",
       ),
     ) as any;
@@ -140,17 +140,17 @@ describe("UI server（hono + @hono/node-server）", () => {
 
   it("POST copy/save-approve：BLOCK 回 422；安全草稿儲存核准 S3；GET copy 正確 HTML 轉義", async () => {
     const copyPage = await fetch(
-      `${handle.url}/campaigns/demo-tenant/acme-saas/camp-copy/copy`,
+      `${handle.url}/campaigns/demo-tenant/nordic-roast/camp-copy/copy`,
     );
     expect(copyPage.status).toBe(200);
     const copyHtml = await copyPage.text();
     expect(copyHtml).toContain("文案雙欄修訂器");
-    const expectedReviseUrl = "/api/campaigns/demo-tenant/acme-saas/camp-copy/revise";
+    const expectedReviseUrl = "/api/campaigns/demo-tenant/nordic-roast/camp-copy/revise";
     expect(copyHtml).toContain(expectedReviseUrl);
     expect(copyHtml).not.toContain("/copy/revise");
 
     const blocked = await fetch(
-      `${handle.url}/api/campaigns/demo-tenant/acme-saas/camp-copy/copy/save-approve`,
+      `${handle.url}/api/campaigns/demo-tenant/nordic-roast/camp-copy/copy/save-approve`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -166,9 +166,9 @@ describe("UI server（hono + @hono/node-server）", () => {
     expect(blockedBody.verdict).toBe("BLOCK");
 
     const savedContent =
-      "修訂版內容 <script>alert('x')</script> 安全 https://acme-saas.example/#audit";
+      "修訂版內容 <script>alert('x')</script> 安全 https://nordic-roast.example/box";
     const saved = await fetch(
-      `${handle.url}/api/campaigns/demo-tenant/acme-saas/camp-copy/copy/save-approve`,
+      `${handle.url}/api/campaigns/demo-tenant/nordic-roast/camp-copy/copy/save-approve`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -188,7 +188,7 @@ describe("UI server（hono + @hono/node-server）", () => {
       temp.tenantsRoot,
       "demo-tenant",
       "campaigns",
-      "acme-saas",
+      "nordic-roast",
       "camp-copy",
       "drafts",
       "copy_threads_01.md",
@@ -201,7 +201,7 @@ describe("UI server（hono + @hono/node-server）", () => {
           temp.tenantsRoot,
           "demo-tenant",
           "campaigns",
-          "acme-saas",
+          "nordic-roast",
           "camp-copy",
           "campaign_state.json",
         ),
@@ -211,7 +211,7 @@ describe("UI server（hono + @hono/node-server）", () => {
     expect(state.stages.S3_COPY.status).toBe("approved");
 
     const afterPage = await fetch(
-      `${handle.url}/campaigns/demo-tenant/acme-saas/camp-copy/copy`,
+      `${handle.url}/campaigns/demo-tenant/nordic-roast/camp-copy/copy`,
     );
     expect(afterPage.status).toBe(200);
     const afterHtml = await afterPage.text();
@@ -219,7 +219,7 @@ describe("UI server（hono + @hono/node-server）", () => {
     expect(afterHtml).toContain("&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;");
 
     const reviseRes = await fetch(
-      `${handle.url}/api/campaigns/demo-tenant/acme-saas/camp-copy/revise`,
+      `${handle.url}/api/campaigns/demo-tenant/nordic-roast/camp-copy/revise`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -234,7 +234,7 @@ describe("UI server（hono + @hono/node-server）", () => {
 
   it("GET /api/assets/:tenant 篩選、POST rate 更新與歸檔，/files 阻擋路徑穿越", async () => {
     const tenantDir = path.join(temp.tenantsRoot, "demo-tenant");
-    const brandDir = path.join(tenantDir, "brands", "acme-saas");
+    const brandDir = path.join(tenantDir, "brands", "nordic-roast");
     const inbox = path.join(tenantDir, "assets", "inbox");
     fs.mkdirSync(inbox, { recursive: true });
     const pngA = path.join(inbox, "ui-asset-a.png");
@@ -247,7 +247,7 @@ describe("UI server（hono + @hono/node-server）", () => {
         db,
         tenantDir,
         tenantId: "demo-tenant",
-        brandId: "acme-saas",
+        brandId: "nordic-roast",
         brandDir,
         filePath: pngA,
         status: "draft",
@@ -258,7 +258,7 @@ describe("UI server（hono + @hono/node-server）", () => {
         db,
         tenantDir,
         tenantId: "demo-tenant",
-        brandId: "acme-saas",
+        brandId: "nordic-roast",
         brandDir,
         filePath: pngB,
         status: "draft",
@@ -271,7 +271,7 @@ describe("UI server（hono + @hono/node-server）", () => {
     }
 
     const apiRes = await fetch(
-      `${handle.url}/api/assets/demo-tenant?brand=acme-saas`,
+      `${handle.url}/api/assets/demo-tenant?brand=nordic-roast`,
     );
     expect(apiRes.status).toBe(200);
     const apiBody = (await apiRes.json()) as any;
@@ -279,7 +279,7 @@ describe("UI server（hono + @hono/node-server）", () => {
     expect(apiBody.assets).toHaveLength(2);
 
     const clearedRes = await fetch(
-      `${handle.url}/api/assets/demo-tenant?brand=acme-saas&commercialOnly=1&ratio=4:5`,
+      `${handle.url}/api/assets/demo-tenant?brand=nordic-roast&commercialOnly=1&ratio=4:5`,
     );
     const clearedBody = (await clearedRes.json()) as any;
     expect(clearedBody.assets).toHaveLength(1);
@@ -298,7 +298,7 @@ describe("UI server（hono + @hono/node-server）", () => {
     expect(rateBody.asset.human_score).toBe(5);
     expect(rateBody.asset.human_notes).toBe("UI 評分");
     expect(rateBody.asset.status).toBe("approved");
-    expect(rateBody.asset.file_path).toMatch(/^assets\/approved\/acme-saas\//);
+    expect(rateBody.asset.file_path).toMatch(/^assets\/approved\/nordic-roast\//);
     expect(fs.existsSync(path.join(tenantDir, rateBody.asset.file_path))).toBe(true);
 
     const badRate = await fetch(
@@ -311,7 +311,7 @@ describe("UI server（hono + @hono/node-server）", () => {
     );
     expect(badRate.status).toBe(400);
 
-    const assetsPage = await fetch(`${handle.url}/assets/demo-tenant?brand=acme-saas`);
+    const assetsPage = await fetch(`${handle.url}/assets/demo-tenant?brand=nordic-roast`);
     expect(assetsPage.status).toBe(200);
     expect(await assetsPage.text()).toContain("素材庫");
 
@@ -319,7 +319,7 @@ describe("UI server（hono + @hono/node-server）", () => {
     const validRelSegments = [
       "assets",
       "approved",
-      "acme-saas",
+      "nordic-roast",
       path.basename(rateBody.asset.file_path),
     ];
     const validFile = await fetch(

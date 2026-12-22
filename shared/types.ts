@@ -305,10 +305,41 @@ export interface RoleSummary {
   role_ref?: string;
   id: string;
   name?: string;
+  display_name?: string;
   stage?: string;
   description?: string;
   skills: string[];
   has_override: boolean;
+  default_model_alias?: string;
+  default_max_turns?: number;
+  ref_vlm_optional?: boolean;
+  internal_probe?: boolean;
+  role_meta?: RoleMeta;
+}
+
+export interface RoleMeta {
+  stage_home?: string;
+  owns?: string[];
+  handoff?: string[];
+  intel_type?: string;
+  [key: string]: unknown;
+}
+
+export interface RoleProfileFields {
+  id?: string;
+  name?: string;
+  display_name?: string;
+  stage?: string;
+  description?: string;
+  skills?: string[];
+  default_model_alias?: string;
+  default_max_turns?: number;
+  ref_vlm_optional?: boolean;
+  ref_vlm?: boolean;
+  internal_probe?: boolean;
+  role_meta?: RoleMeta;
+  output_rules?: Record<string, unknown>;
+  [key: string]: unknown;
 }
 
 export interface RoleDetail extends RoleSummary {

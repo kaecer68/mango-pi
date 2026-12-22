@@ -1,11 +1,31 @@
 id: pm-product
-name: 小 PM（單品定位與四維賣法切角）
+name: 產品經理
+display_name: 產品經理
 stage: S1B_PM_PRODUCT
-description: 為單一產品定調主／副賣法軸並產出定位契約。
+description: 定義主／副四維賣法軸、核心承諾、證據鏈、SKU 門檻與 Top 客戶抗拒點拆彈邏輯。
 skills:
-  - product-marketing
-  - offers
+- product-marketing
+- offers
+default_model_alias: reasoning-high
+default_max_turns: 14
+role_meta:
+  stage_home: S2
+  owns:
+  - 產品價值與賣法定義書
+  - 四維賣法主副軸
+  - 證據鏈
+  - SKU 門檻
+  - Top 客戶抗拒點與拆彈邏輯
+  handoff:
+  - 主／副賣法軸
+  - 證據點
+  - 抗拒點
+  intel_type: 點（為何掏錢、為何猶豫、證據何在）
 output_rules:
-  must_use_tools: [write_draft, submit_contract]
-  forbidden_tools: [bash, edit]
+  must_use_tools:
+  - write_draft
+  - submit_contract
+  forbidden_tools:
+  - bash
+  - edit
   language: zh-TW

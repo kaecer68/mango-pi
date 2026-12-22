@@ -10,7 +10,7 @@ function makeTempRoot(): string {
 }
 
 function makeCampaignDir(root: string): string {
-  const dir = path.join(root, "demo-tenant", "campaigns", "acme", "camp-1");
+  const dir = path.join(root, "demo-tenant", "campaigns", "nordic-roast", "camp-1");
   fs.mkdirSync(path.join(dir, "artifacts"), { recursive: true });
   fs.writeFileSync(
     path.join(dir, "campaign_state.json"),
@@ -18,7 +18,7 @@ function makeCampaignDir(root: string): string {
       schema_version: 1,
       campaign_id: "camp-1",
       tenant_id: "demo-tenant",
-      brand_id: "acme",
+      brand_id: "nordic-roast",
       mode: "pro",
       pipeline_id: "full-launch",
       created_at: new Date().toISOString(),
@@ -68,7 +68,7 @@ describe("RunManager", () => {
     });
     const info = await manager.startRun({
       tenantId: "demo-tenant",
-      brandId: "acme",
+      brandId: "nordic-roast",
       campaignId: "camp-1",
       action: "demo",
       fn: async ({ emit, abortSignal }) => {
@@ -89,7 +89,7 @@ describe("RunManager", () => {
     await expect(
       manager.startRun({
         tenantId: "demo-tenant",
-        brandId: "acme",
+        brandId: "nordic-roast",
         campaignId: "camp-1",
         action: "duplicate",
         fn: async () => {},
@@ -127,7 +127,7 @@ describe("RunManager", () => {
       JSON.stringify({
         run_id: "run-dead",
         tenant_id: "demo-tenant",
-        brand_id: "acme",
+        brand_id: "nordic-roast",
         campaign_id: "camp-1",
         action: "demo",
         status: "running",
@@ -192,7 +192,7 @@ describe("RunManager", () => {
     });
     const info = await manager.startRun({
       tenantId: "demo-tenant",
-      brandId: "acme",
+      brandId: "nordic-roast",
       campaignId: "camp-1",
       action: "long",
       fn: ({ abortSignal, emit }) =>

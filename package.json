@@ -1,9 +1,9 @@
 {
-  "name": "marketing-os",
+  "name": "mango-pi",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Marketing OS M1 — contract-driven marketing agent runtime",
+  "description": "MANGO-PI — Marketing Agent Network for Growth & Operations（多客戶獨立隔離、契約驅動的行銷 Agent 作業系統）",
   "engines": {
     "node": ">=22"
   },

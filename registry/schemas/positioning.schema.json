@@ -80,6 +80,28 @@
     },
     "source": {
       "type": "string"
+    },
+    "proof_chain": {
+      "type": [
+        "array",
+        "object"
+      ],
+      "description": "證據鏈：核心承諾對應的來源、證據等級與可對外使用方式"
+    },
+    "sku_structure": {
+      "type": [
+        "object",
+        "array",
+        "string"
+      ],
+      "description": "SKU 結構與門檻（入口／加購／續購）"
+    },
+    "top_objections": {
+      "type": [
+        "array",
+        "object"
+      ],
+      "description": "Top 客戶抗拒點與拆彈邏輯"
     }
   }
 }

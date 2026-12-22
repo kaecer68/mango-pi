@@ -1,5 +1,5 @@
 version: 1
-brand_id: acme-saas
+brand_id: nordic-roast
 negation_exemption:
   enabled: true
   window: 15
@@ -15,7 +15,6 @@ negation_exemption:
 banned_words:
   - 保證
   - 第一名
-  - 上首頁
   - 終身免費
   - 永久
   - 免費試用
@@ -24,15 +23,11 @@ banned_words:
   - 成功案例
   - 已服務
   - 立即見效
-  - 引用率提升
   - 流量成長
   - 營收成長
-additional_blocked_patterns:
-  - "只給前 ?[0-9N一二三四五六七八九十百]+ ?項"
-  - "鎖住其餘修法"
+additional_blocked_patterns: []
 zero_tolerance_terms:
-  - 舊品牌名
-  - LegacyBrand
+  - 舊包裝名
 undecided_claims:
   - pattern: "客戶說|客戶見證|見證|已協助"
   - pattern: '提升\s*[0-9]+\s*%|成長\s*[0-9]+\s*倍|排名從.{0,8}到'
@@ -63,7 +58,7 @@ channel_limits:
     max: 280
 hashtag_limit: 3
 cta:
-  primary: https://acme-saas.example/#audit
-  secondary: https://acme-saas.example/kit
+  primary: https://nordic-roast.example/box
+  secondary: https://nordic-roast.example/subscription
   forbidden_primary:
-    - https://acme-saas.example/
+    - https://nordic-roast.example/

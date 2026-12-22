@@ -83,6 +83,35 @@
     "report_path": {
       "type": "string",
       "minLength": 1
+    },
+    "landing_wireframe": {
+      "type": [
+        "array",
+        "object"
+      ],
+      "description": "5 屏銷售頁說服線框"
+    },
+    "hooks": {
+      "type": [
+        "array",
+        "object"
+      ],
+      "description": "3–5 組切角 Hooks"
+    },
+    "creative_brief": {
+      "type": [
+        "object",
+        "string",
+        "array"
+      ],
+      "description": "無廢話載體執行簡報"
+    },
+    "distribution_schedule": {
+      "type": [
+        "array",
+        "object"
+      ],
+      "description": "宣傳分發排程"
     }
   }
 }

@@ -8,7 +8,7 @@ stages:
   - id: S0_CATALOG
     name: 網站盤點與產品分類
     role: site-crawler
-    skills: [reverse-engineer-marketing, ai-seo]
+    skills: [reverse-engineer-marketing, market-research]
     requires_contracts: []
     provides: product_catalog@v1
     schema: product_catalog.schema.json
@@ -23,9 +23,9 @@ stages:
     gate_group: strategy_sheet
     model_alias: reasoning-high
     instructions: |
-      請完成 S0：網站盤點與全站多產品分類，並將結果併入本次策略確認單。
+      請完成 S0（內部確定性探針相容關卡）：依網站或輸入證據拆解全站多產品並鎖定目標產品，將結果併入本次策略確認單；不得寫死特定商品 ID。
   - id: S1A_PM_MACRO
-    name: 大 PM 市場與競品
+    name: 市場總監：方向與戰場邊界
     role: pm-macro
     skills: [competitor-profiling, customer-research, product-marketing]
     requires_contracts: [product_catalog@v1]
@@ -39,9 +39,9 @@ stages:
     gate_group: strategy_sheet
     model_alias: reasoning-high
     instructions: |
-      請完成 S1A：市場摘要、競品矩陣、SWOT 與缺口，併入策略確認單。
+      請完成 S1A（市場總監）：依年度規模目標定義方向與戰場邊界，產出市場摘要、競品矩陣、SWOT 與缺口（含 owner_scale_goal、battlefield_boundary、excluded_segments、mental_gap），併入策略確認單。
   - id: S1B_PM_PRODUCT
-    name: 小 PM 單品定位與四維賣法
+    name: 產品經理：產品價值與賣法定義
     role: pm-product
     skills: [product-marketing, offers]
     requires_contracts: [product_catalog@v1, macro_market@v1]
@@ -56,9 +56,9 @@ stages:
     gate_group: strategy_sheet
     model_alias: reasoning-high
     instructions: |
-      請完成 S1B：單品定位與四維賣法主／副軸，產出定位契約併入策略確認單。
+      請完成 S1B（產品經理）：單品定位與四維賣法主／副軸，補齊 proof_chain、sku_structure、top_objections，產出定位契約併入策略確認單。
   - id: S2_STRATEGY
-    name: 行銷路徑企劃（策略確認單）
+    name: 行銷企劃：導流、說服架構與分發作戰藍圖（策略確認單）
     role: strategist
     skills: [marketing-plan, content-strategy, launch]
     requires_contracts: [positioning@v1]
@@ -73,9 +73,9 @@ stages:
     gate_group: strategy_sheet
     model_alias: reasoning-high
     instructions: |
-      請完成 S2：行銷路徑與渠道矩陣，完成後整份策略確認單在此等待人類一次拍板。
+      請完成 S2（行銷企劃）：行銷路徑與渠道矩陣，含 landing_wireframe（5 屏說服線框）、hooks、creative_brief 與 distribution_schedule；完成後整份策略確認單在此等待人類一次拍板。
   - id: S3_COPY
-    name: 多渠道分流文案
+    name: 文案設計：依載體分流文案與腳本
     role: copywriter
     skills: [copywriting, social]
     requires_contracts: [positioning@v1, campaign_plan@v1]
@@ -89,7 +89,7 @@ stages:
     human_gate: true
     model_alias: creative-copy
     instructions: |
-      請完成 S3：策略確認單核准後，依渠道與場景產出分流文案草稿與索引。
+      請完成 S3（文案設計）：策略確認單核准後，依載體（carrier_type）與渠道場景產出分流文案草稿與索引；正向傳播彈藥優先，後置機械紅線安檢。
   - id: S4_CREATIVE
     name: 視覺構想與 Art Brief
     role: art-director

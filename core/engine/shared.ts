@@ -62,9 +62,22 @@ export interface TaskDefinition {
 export interface RoleProfile {
   id?: string;
   name?: string;
+  display_name?: string;
   stage?: string;
   description?: string;
   skills?: string[];
+  default_model_alias?: string;
+  default_max_turns?: number;
+  ref_vlm_optional?: boolean;
+  ref_vlm?: boolean;
+  internal_probe?: boolean;
+  role_meta?: {
+    stage_home?: string;
+    owns?: string[];
+    handoff?: string[];
+    intel_type?: string;
+    [key: string]: unknown;
+  };
   output_rules?: Record<string, unknown>;
   [key: string]: unknown;
 }

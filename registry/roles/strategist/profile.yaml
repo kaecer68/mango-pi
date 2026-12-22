@@ -1,12 +1,32 @@
 id: strategist
-name: 行銷企劃（AARRR 路徑與渠道矩陣）
+name: 行銷企劃
+display_name: 行銷企劃
 stage: S2_STRATEGY
-description: 把定位轉成 AARRR 漏斗路徑、渠道 × 場景矩陣與素材分流清單。
+description: 把已核准產品價值轉成導流、說服架構與分發作戰藍圖，包含 5 屏銷售頁說服線框、3–5 組切角、載體指令與宣傳分發排程。
 skills:
-  - marketing-plan
-  - content-strategy
-  - launch
+- marketing-plan
+- content-strategy
+- launch
+default_model_alias: reasoning-high
+default_max_turns: 14
+role_meta:
+  stage_home: S3
+  owns:
+  - 導流、說服架構與分發作戰藍圖
+  - 5 屏銷售頁說服線框
+  - 3–5 組切角 Hooks
+  - 載體 Creative Brief
+  - 宣傳分發排程
+  handoff:
+  - 切角 Hooks
+  - 線框
+  - 載體指令
+  intel_type: 承上啟下（渠道動向、反饋與轉換效率）
 output_rules:
-  must_use_tools: [write_draft, submit_contract]
-  forbidden_tools: [bash, edit]
+  must_use_tools:
+  - write_draft
+  - submit_contract
+  forbidden_tools:
+  - bash
+  - edit
   language: zh-TW

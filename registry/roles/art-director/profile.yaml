@@ -1,10 +1,29 @@
 id: art-director
-name: 視覺總監（三層分流 Art Brief）
+name: 美術設計
+display_name: 美術設計
 stage: S4_CREATIVE
-description: 依已核准文案與設計 tokens 產生視覺構想與 Art Brief，決定三層渲染策略與 Layout Grammar 參數。
+description: 依已核准載體指令與定稿字案產生視覺構想與 Art Brief，決定三層渲染策略與 Layout Grammar 參數。
 skills:
-  - image
+- image
+default_model_alias: balanced
+default_max_turns: 14
+ref_vlm_optional: true
+ref_vlm: true
+role_meta:
+  stage_home: S5
+  owns:
+  - 銷售頁視覺稿
+  - 多尺寸素材包
+  - Art Brief
+  handoff:
+  - 《銷售頁視覺稿與多尺寸素材包》（交給分發營運專員）
+  - Art Brief（送審視覺構想審查官）
+  intel_type: 視覺層級與定價質感匹配、安全留白
 output_rules:
-  must_use_tools: [write_draft, submit_contract]
-  forbidden_tools: [bash, edit]
+  must_use_tools:
+  - write_draft
+  - submit_contract
+  forbidden_tools:
+  - bash
+  - edit
   language: zh-TW

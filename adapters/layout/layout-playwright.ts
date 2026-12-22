@@ -367,7 +367,7 @@ export function buildLayoutHtml(input: LayoutRenderInput): BuiltLayoutHtml {
       ${ctaHtml}
     `;
   }
-  const html = `<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><title>Marketing OS Layout</title><style>${baseCss}</style></head><body class="family-${family}" style="${surfaceStyle === "light_clean" ? "background:#ffffff;" : ""}">${body}</body></html>`;
+  const html = `<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><title>MANGO-PI Layout</title><style>${baseCss}</style></head><body class="family-${family}" style="${surfaceStyle === "light_clean" ? "background:#ffffff;" : ""}">${body}</body></html>`;
   return {
     html,
     family,
