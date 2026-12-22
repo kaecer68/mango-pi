@@ -17,6 +17,13 @@ import { ConflictError, ValidationError } from "../core/runtime/yaml-guard";
 import { registerRegistryRoutes } from "./api/registry-routes";
 import { registerCampaignRoutes } from "./api/campaign-routes";
 import { registerRunRoutes } from "./api/run-routes";
+import { registerTeamRoutes } from "./api/team-routes";
+import { registerTargetRoutes } from "./api/target-routes";
+import { registerGovernanceRoutes } from "./api/governance-routes";
+import { registerHarnessRoutes } from "./api/harness-routes";
+import { registerSetupRoutes } from "./api/setup-routes";
+import type { ApiDeps, HarnessResponder } from "./api/deps";
+import type { SiteProbeFetcher } from "../core/adapters/site-probe";
 import {
   runDeterministicGate,
   type Fetcher,
@@ -100,6 +107,8 @@ export interface UiServerOptions {
   homeSkillsDir?: string;
   serveSpa?: boolean;
   spaDistDir?: string;
+  siteProbeFetcher?: SiteProbeFetcher;
+  harnessResponder?: HarnessResponder;
 }
 
 interface StartUiServerOptions extends UiServerOptions {
@@ -274,7 +283,7 @@ const STATIC_CONTENT_TYPES: Record<string, string> = {
 };
 
 export function createUiApp(options: UiServerOptions = {}): Hono {
-  const tenantsRoot = path.resolve(options.tenantsRoot ?? defaultTenantsRoot());
+  let tenantsRoot = path.resolve(options.tenantsRoot ?? defaultTenantsRoot());
   const registryDir = options.registryDir ?? defaultRegistryDir();
   const workspace = new Workspace(tenantsRoot, registryDir);
   const engine =
@@ -288,6 +297,26 @@ export function createUiApp(options: UiServerOptions = {}): Hono {
       engineFactory: options.engineFactory,
       homeSkillsDir: options.homeSkillsDir,
     });
+  const apiDeps: ApiDeps = {
+    get tenantsRoot() {
+      return tenantsRoot;
+    },
+    registryDir,
+    workspace,
+    engine,
+    runManager,
+    fetcher: options.fetcher,
+    homeSkillsDir: options.homeSkillsDir,
+    siteProbeFetcher: options.siteProbeFetcher,
+    harnessResponder: options.harnessResponder,
+    getTenantsRoot: () => tenantsRoot,
+    setTenantsRoot: (next: string) => {
+      tenantsRoot = path.resolve(next);
+      (workspace as unknown as { tenantsRoot: string }).tenantsRoot = tenantsRoot;
+      (engine.workspace as unknown as { tenantsRoot: string }).tenantsRoot = tenantsRoot;
+      (runManager as unknown as { tenantsRoot: string }).tenantsRoot = tenantsRoot;
+    },
+  };
   const app = new Hono();
   const spaDistDir = path.resolve(options.spaDistDir ?? defaultSpaDistDir());
   const spaEnabled =
@@ -425,33 +454,14 @@ export function createUiApp(options: UiServerOptions = {}): Hono {
     return c.json({ ok: false, error: message }, 500);
   });
 
-  registerRegistryRoutes(app, {
-    tenantsRoot,
-    registryDir,
-    workspace,
-    engine,
-    runManager,
-    fetcher: options.fetcher,
-    homeSkillsDir: options.homeSkillsDir,
-  });
-  registerCampaignRoutes(app, {
-    tenantsRoot,
-    registryDir,
-    workspace,
-    engine,
-    runManager,
-    fetcher: options.fetcher,
-    homeSkillsDir: options.homeSkillsDir,
-  });
-  registerRunRoutes(app, {
-    tenantsRoot,
-    registryDir,
-    workspace,
-    engine,
-    runManager,
-    fetcher: options.fetcher,
-    homeSkillsDir: options.homeSkillsDir,
-  });
+  registerRegistryRoutes(app, apiDeps);
+  registerCampaignRoutes(app, apiDeps);
+  registerRunRoutes(app, apiDeps);
+  registerTeamRoutes(app, apiDeps);
+  registerTargetRoutes(app, apiDeps);
+  registerGovernanceRoutes(app, apiDeps);
+  registerHarnessRoutes(app, apiDeps);
+  registerSetupRoutes(app, apiDeps);
 
   const renderLegacyHome = (c: Context) => {
     const tenantIds = workspace.listTenantIds();

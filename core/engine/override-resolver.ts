@@ -84,16 +84,56 @@ export function resolveRolePaths(
   };
 }
 
+export function tenantCustomRoleDir(tenantDir: string, roleRef: string): string {
+  return path.join(tenantDir, "overrides", "roles", roleRef);
+}
+
+export function resolveEffectiveRoleProfilePath(
+  registryDir: string,
+  roleRef: string,
+  tenantDir?: string,
+): string | null {
+  const paths = resolveRolePaths(registryDir, roleRef, tenantDir);
+  if (paths.overrideProfilePath && fs.existsSync(paths.overrideProfilePath)) {
+    return paths.overrideProfilePath;
+  }
+  if (tenantDir) {
+    const customProfile = path.join(tenantCustomRoleDir(tenantDir, roleRef), "profile.yaml");
+    if (fs.existsSync(customProfile)) return customProfile;
+  }
+  if (fs.existsSync(paths.baseProfilePath)) return paths.baseProfilePath;
+  return null;
+}
+
+export function resolveEffectiveRoleOverlayPath(
+  registryDir: string,
+  roleRef: string,
+  tenantDir?: string,
+): string | null {
+  const paths = resolveRolePaths(registryDir, roleRef, tenantDir);
+  if (fs.existsSync(paths.baseOverlayPath)) return paths.baseOverlayPath;
+  if (tenantDir) {
+    const customOverlay = path.join(tenantCustomRoleDir(tenantDir, roleRef), "overlay.md");
+    if (fs.existsSync(customOverlay)) return customOverlay;
+  }
+  return null;
+}
+
 export function loadEffectiveRoleProfile(
   registryDir: string,
   roleRef: string,
   tenantDir?: string,
 ): EffectiveRoleProfileResult {
   const paths = resolveRolePaths(registryDir, roleRef, tenantDir);
-  if (!fs.existsSync(paths.baseProfilePath)) {
-    throw new Error(`找不到角色 profile（${roleRef}）：${paths.baseProfilePath}`);
+  let baseProfilePath = paths.baseProfilePath;
+  if (!fs.existsSync(baseProfilePath) && tenantDir) {
+    const customProfilePath = path.join(tenantCustomRoleDir(tenantDir, roleRef), "profile.yaml");
+    if (fs.existsSync(customProfilePath)) baseProfilePath = customProfilePath;
   }
-  const baseProfile = (parseYaml(fs.readFileSync(paths.baseProfilePath, "utf8")) ?? {}) as RoleProfile;
+  if (!fs.existsSync(baseProfilePath)) {
+    throw new Error(`找不到角色 profile（${roleRef}）：${baseProfilePath}`);
+  }
+  const baseProfile = (parseYaml(fs.readFileSync(baseProfilePath, "utf8")) ?? {}) as RoleProfile;
 
   let overrideProfile: RoleProfile | null = null;
   const hasOverride = Boolean(paths.overrideProfilePath && fs.existsSync(paths.overrideProfilePath));
@@ -203,10 +243,37 @@ export function loadEffectiveRoleOverlay(
   tenantDir?: string,
 ): EffectiveRoleOverlayResult {
   const paths = resolveRolePaths(registryDir, roleRef, tenantDir);
-  if (!fs.existsSync(paths.baseOverlayPath)) {
-    throw new Error(`找不到角色 overlay（${roleRef}）：${paths.baseOverlayPath}`);
+  let baseOverlayPath = paths.baseOverlayPath;
+  if (!fs.existsSync(baseOverlayPath) && tenantDir) {
+    const customOverlayPath = path.join(tenantCustomRoleDir(tenantDir, roleRef), "overlay.md");
+    if (fs.existsSync(customOverlayPath)) baseOverlayPath = customOverlayPath;
   }
-  const baseOverlay = fs.readFileSync(paths.baseOverlayPath, "utf8");
+  if (!fs.existsSync(baseOverlayPath)) {
+    throw new Error(`找不到角色 overlay（${roleRef}）：${baseOverlayPath}`);
+  }
+  let baseOverlay = fs.readFileSync(baseOverlayPath, "utf8");
+  const baseOverlayIsCustom = baseOverlayPath !== paths.baseOverlayPath;
+  if (baseOverlayIsCustom) {
+    // 自訂租戶角色：overlay.md 即為有效 overlay，不再附加 TENANT OVERRIDE 區段。
+    const hasAppend = Boolean(paths.overrideOverlayPath && fs.existsSync(paths.overrideOverlayPath));
+    if (!hasAppend || !paths.overrideOverlayPath) {
+      return {
+        overlay: baseOverlay,
+        baseOverlay,
+        appendContent: null,
+        hasOverride: false,
+        overridePath: null,
+      };
+    }
+    const appendContent = fs.readFileSync(paths.overrideOverlayPath, "utf8");
+    return {
+      overlay: `${baseOverlay}\n\n---\n\n<!-- TENANT OVERRIDE APPEND -->\n\n${appendContent}`,
+      baseOverlay,
+      appendContent,
+      hasOverride: true,
+      overridePath: paths.overrideOverlayPath,
+    };
+  }
   const hasOverride = Boolean(paths.overrideOverlayPath && fs.existsSync(paths.overrideOverlayPath));
   if (!hasOverride || !paths.overrideOverlayPath) {
     return {

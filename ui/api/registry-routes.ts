@@ -14,7 +14,10 @@ import {
   loadEffectivePipeline,
   loadEffectiveRoleOverlay,
   loadEffectiveRoleProfile,
+  resolveEffectiveRoleProfilePath,
+  tenantCustomRoleDir,
 } from "../../core/engine/override-resolver";
+import { ConflictError, sha256Text } from "../../core/runtime/yaml-guard";
 import { loadTaskDefinition } from "../../core/engine/shared";
 import { CatalogDb } from "../../core/db/catalog-db";
 import type {
@@ -63,6 +66,36 @@ function scanRoleRefs(rolesDir: string, prefix = ""): string[] {
     refs.push(...scanRoleRefs(abs, rel));
   }
   return refs.sort();
+}
+
+function scanTenantCustomRoleRefs(tenantDir: string | undefined, registryDir: string): string[] {
+  if (!tenantDir) return [];
+  const customRoot = path.join(tenantDir, "overrides", "roles");
+  const refs: string[] = [];
+  const walk = (dir: string, prefix: string): void => {
+    if (!fs.existsSync(dir)) return;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const abs = path.join(dir, entry.name);
+      const hasCustomProfile = fs.existsSync(path.join(abs, "profile.yaml"));
+      const hasBaseProfile = fs.existsSync(path.join(registryDir, "roles", rel, "profile.yaml"));
+      if (hasCustomProfile && !hasBaseProfile) refs.push(rel);
+      walk(abs, rel);
+    }
+  };
+  walk(customRoot, "");
+  return refs.sort();
+}
+
+function roleDiskSha256(registryDir: string, ref: string, tenantDir?: string): string | undefined {
+  const file = resolveEffectiveRoleProfilePath(registryDir, ref, tenantDir);
+  if (!file) return undefined;
+  try {
+    return sha256Text(fs.readFileSync(file, "utf8"));
+  } catch {
+    return undefined;
+  }
 }
 
 function loadProductCatalog(
@@ -551,18 +584,32 @@ export function registerRegistryRoutes(app: Hono, deps: ApiDeps): void {
       c.req.query("include_internal") === "true" ||
       c.req.query("includeInternal") === "1" ||
       c.req.query("includeInternal") === "true";
-    const refs = scanRoleRefs(path.join(deps.registryDir, "roles")).filter((ref) => {
-      if (includeInternal) return true;
-      try {
-        const result = loadEffectiveRoleProfile(deps.registryDir, ref, tenantDir);
-        return result.profile.internal_probe !== true;
-      } catch {
-        return true;
-      }
-    });
+    const includeDisabled =
+      c.req.query("include_disabled") === "1" ||
+      c.req.query("include_disabled") === "true" ||
+      c.req.query("includeDisabled") === "1" ||
+      c.req.query("includeDisabled") === "true";
+    const refs = [
+      ...scanRoleRefs(path.join(deps.registryDir, "roles")),
+      ...scanTenantCustomRoleRefs(tenantDir, deps.registryDir),
+    ]
+      .filter((ref, index, all) => all.indexOf(ref) === index)
+      .filter((ref) => {
+        try {
+          const result = loadEffectiveRoleProfile(deps.registryDir, ref, tenantDir);
+          if (!includeInternal && result.profile.internal_probe === true) return false;
+          if (!includeDisabled && (result.profile as Record<string, unknown>).disabled === true) {
+            return false;
+          }
+          return true;
+        } catch {
+          return true;
+        }
+      });
     const roles: RoleSummary[] = refs.map((ref) => {
       const result = loadEffectiveRoleProfile(deps.registryDir, ref, tenantDir);
       const profile = result.profile;
+      const sha256 = roleDiskSha256(deps.registryDir, ref, tenantDir);
       return {
         ref,
         role_ref: ref,
@@ -580,6 +627,8 @@ export function registerRegistryRoutes(app: Hono, deps: ApiDeps): void {
         ref_vlm_optional: profile.ref_vlm_optional === true,
         internal_probe: profile.internal_probe === true,
         role_meta: profile.role_meta,
+        disabled: (profile as Record<string, unknown>).disabled === true,
+        ...(sha256 ? { sha256 } : {}),
       };
     });
     return c.json({ ok: true, tenant: tenant ?? null, roles });
@@ -589,8 +638,8 @@ export function registerRegistryRoutes(app: Hono, deps: ApiDeps): void {
     const ref = requireRoleRef(c);
     const tenant = optionalTenantQuery(c);
     const tenantDir = resolveTenantDir(deps, tenant);
-    const profilePath = path.join(deps.registryDir, "roles", ref, "profile.yaml");
-    if (!fs.existsSync(profilePath)) {
+    const profilePath = resolveEffectiveRoleProfilePath(deps.registryDir, ref, tenantDir);
+    if (!profilePath) {
       throw apiError(404, `找不到角色：${ref}`, "NOT_FOUND");
     }
     const profileResult = loadEffectiveRoleProfile(deps.registryDir, ref, tenantDir);
@@ -613,6 +662,8 @@ export function registerRegistryRoutes(app: Hono, deps: ApiDeps): void {
       ref_vlm_optional: profile.ref_vlm_optional === true,
       internal_probe: profile.internal_probe === true,
       role_meta: profile.role_meta,
+      disabled: (profile as Record<string, unknown>).disabled === true,
+      sha256: sha256Text(fs.readFileSync(profilePath, "utf8")),
       profile: profile as unknown as Record<string, unknown>,
       base_profile: profileResult.baseProfile as unknown as Record<string, unknown>,
       overlay: overlayResult.overlay,

@@ -1,0 +1,399 @@
+import fs from "node:fs";
+import path from "node:path";
+import type { Context, Hono } from "hono";
+import { parse as parseYaml } from "yaml";
+import type { ApiDeps } from "./deps";
+import {
+  apiError,
+  assertFileSha,
+  isPlainObject,
+  optionalStringArray,
+  pickString,
+  readExpectedSha256,
+  readJsonBody,
+  requireBrandDir,
+  requireParam,
+  requireString,
+  requireTenantDir,
+  writeJsonAtomic,
+  writeTextAtomic,
+} from "./utils";
+import { probeSite } from "../../core/adapters/site-probe";
+import {
+  ConflictError,
+  sha256Text,
+  updateYamlPreservingComments,
+} from "../../core/runtime/yaml-guard";
+import type { CampaignState } from "../../core/engine/state-machine";
+import type { ProductCatalogItem } from "../../shared/types";
+
+function campaignPaths(
+  deps: ApiDeps,
+  tenant: string,
+  brandId: string,
+  campId: string,
+): { dir: string; stateFile: string; stateDir: string } {
+  const stateDir = path.join(deps.tenantsRoot, tenant, "campaigns", brandId);
+  const dir = path.join(stateDir, campId);
+  return { dir, stateFile: path.join(dir, "campaign_state.json"), stateDir };
+}
+
+function readCampaignState(deps: ApiDeps, tenant: string, brandId: string, campId: string): CampaignState {
+  const { stateFile } = campaignPaths(deps, tenant, brandId, campId);
+  if (!fs.existsSync(stateFile)) {
+    throw apiError(404, `找不到 campaign：${tenant}/${brandId}/${campId}`, "NOT_FOUND");
+  }
+  return JSON.parse(fs.readFileSync(stateFile, "utf8")) as CampaignState;
+}
+
+function parseJsonObjectFile(filePath: string): Record<string, unknown> {
+  if (!fs.existsSync(filePath)) return {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as unknown;
+    return isPlainObject(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function cloneCampaignId(): string {
+  const stamp = Date.now().toString(36);
+  const rand = Math.random().toString(36).slice(2, 6);
+  return `camp-${stamp}-${rand}`;
+}
+
+function ensureUrlLike(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) throw apiError(400, "base_url 不可為空", "INVALID_BODY");
+  return trimmed;
+}
+
+export function registerTargetRoutes(app: Hono, deps: ApiDeps): void {
+  app.post("/api/targets/probe", async (c) => {
+    const body = await readJsonBody(c);
+    const url = requireString(body.url, "url").trim();
+    let maxLinks: number | undefined;
+    if (body.maxLinks !== undefined) {
+      const value = Number(body.maxLinks);
+      if (!Number.isFinite(value) || value < 0) {
+        throw apiError(400, "maxLinks 必須為非負數", "INVALID_BODY");
+      }
+      maxLinks = Math.floor(value);
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        throw new Error("protocol");
+      }
+    } catch {
+      throw apiError(400, "url 必須為有效的 http/https URL", "INVALID_BODY");
+    }
+    const result = await probeSite(parsed.toString(), {
+      ...(maxLinks !== undefined ? { maxLinks } : {}),
+      ...(deps.siteProbeFetcher ? { fetcher: deps.siteProbeFetcher } : {}),
+    });
+    return c.json({ ...result, probe: result, result });
+  });
+
+  app.put("/api/brands/:tenant/:brand/subject", async (c) => {
+    const tenant = requireParam(c, "tenant", "tenant");
+    const brandId = requireParam(c, "brand", "brand");
+    const brandDir = requireBrandDir(deps, tenant, brandId);
+    const brandPath = path.join(brandDir, "brand.yaml");
+    const rawBrand = fs.readFileSync(brandPath, "utf8");
+    const body = await readJsonBody(c);
+    const expected = readExpectedSha256(c, body);
+    assertFileSha(rawBrand, expected, "brand.yaml");
+
+    let ownerScaleGoal: string | undefined;
+    if (body.owner_scale_goal !== undefined) {
+      if (
+        body.owner_scale_goal !== "300k" &&
+        body.owner_scale_goal !== "10m" &&
+        body.owner_scale_goal !== "100m"
+      ) {
+        throw apiError(400, "owner_scale_goal 只能是 300k、10m 或 100m", "INVALID_BODY");
+      }
+      ownerScaleGoal = body.owner_scale_goal;
+    }
+    let mode: string | undefined;
+    if (body.mode !== undefined) {
+      if (body.mode !== "url" && body.mode !== "product") {
+        throw apiError(400, "mode 只能是 url 或 product", "INVALID_BODY");
+      }
+      mode = body.mode;
+    }
+    const baseUrl =
+      body.base_url === undefined ? undefined : ensureUrlLike(requireString(body.base_url, "base_url"));
+
+    const nextBrandRaw = updateYamlPreservingComments(rawBrand, (doc) => {
+      if (ownerScaleGoal !== undefined) doc.set("owner_scale_goal", ownerScaleGoal);
+      if (mode !== undefined) doc.set("mode", mode);
+      if (baseUrl !== undefined) doc.set("base_url", baseUrl);
+    });
+
+    let products: ProductCatalogItem[] | undefined;
+    let catalogSha: string | undefined;
+    let catalogPath: string | null = null;
+    if (body.products !== undefined) {
+      if (!Array.isArray(body.products)) {
+        throw apiError(400, "products 必須為陣列", "INVALID_BODY");
+      }
+      const items: ProductCatalogItem[] = [];
+      for (const item of body.products) {
+        if (!isPlainObject(item)) {
+          throw apiError(400, "products 內每項必須為物件", "INVALID_BODY");
+        }
+        const productId = pickString(item.product_id);
+        if (!productId) throw apiError(400, "每個產品必須有 product_id", "INVALID_BODY");
+        items.push({ ...(item as ProductCatalogItem), product_id: productId });
+      }
+      products = items;
+      catalogPath = path.join(brandDir, "products", "catalog.json");
+      let catalogNext: unknown;
+      if (fs.existsSync(catalogPath)) {
+        try {
+          const current = JSON.parse(fs.readFileSync(catalogPath, "utf8")) as unknown;
+          if (Array.isArray(current)) {
+            catalogNext = items;
+          } else if (isPlainObject(current)) {
+            catalogNext = { ...current, products: items };
+          } else {
+            catalogNext = { products: items };
+          }
+        } catch {
+          catalogNext = { products: items };
+        }
+      } else {
+        catalogNext = { products: items };
+      }
+      const catalogContent = `${JSON.stringify(catalogNext, null, 2)}\n`;
+      writeTextAtomic(catalogPath, catalogContent);
+      catalogSha = sha256Text(catalogContent);
+    }
+
+    writeTextAtomic(brandPath, nextBrandRaw);
+    const brandSha = sha256Text(nextBrandRaw);
+    const brand = parseYaml(nextBrandRaw) as Record<string, unknown> | null;
+    return c.json({
+      ok: true,
+      tenant_id: tenant,
+      brand_id: brandId,
+      sha256: brandSha,
+      brand_sha256: brandSha,
+      ...(catalogSha ? { catalog_sha256: catalogSha } : {}),
+      brand: isPlainObject(brand) ? brand : {},
+      products: products ?? [],
+    });
+  });
+
+  app.put("/api/brands/:tenant/:brand/redlines", async (c) => {
+    const tenant = requireParam(c, "tenant", "tenant");
+    const brandId = requireParam(c, "brand", "brand");
+    const brandDir = requireBrandDir(deps, tenant, brandId);
+    const body = await readJsonBody(c);
+    const gatePath = path.join(brandDir, "gate-rules.yaml");
+    const brandPath = path.join(brandDir, "brand.yaml");
+    const tokensPath = path.join(brandDir, "design-tokens.json");
+    const rawGate = fs.existsSync(gatePath) ? fs.readFileSync(gatePath, "utf8") : "";
+    const rawBrand = fs.readFileSync(brandPath, "utf8");
+    const rawTokens = fs.existsSync(tokensPath) ? fs.readFileSync(tokensPath, "utf8") : "{}";
+    const expected = readExpectedSha256(c, body);
+    if (expected !== undefined) {
+      const candidates = [
+        sha256Text(rawGate),
+        sha256Text(rawBrand),
+        sha256Text(rawTokens),
+      ];
+      if (!candidates.includes(expected)) {
+        throw new ConflictError("紅線設定已被其他操作修改（sha256 不符）");
+      }
+    }
+
+    const bannedWords = optionalStringArray(body.banned_words, "banned_words");
+    const blockedChannels = optionalStringArray(body.blocked_channels, "blocked_channels");
+    const contacts = optionalStringArray(body.public_contacts, "public_contacts");
+    const colors = optionalStringArray(body.colors, "colors");
+    const fontNote =
+      body.font_note === undefined ? undefined : requireString(body.font_note, "font_note");
+    let tone: string | Record<string, unknown> | undefined;
+    if (body.tone !== undefined) {
+      if (typeof body.tone === "string") tone = requireString(body.tone, "tone");
+      else if (isPlainObject(body.tone)) tone = body.tone;
+      else throw apiError(400, "tone 必須為字串或物件", "INVALID_BODY");
+    }
+
+    const gateBase = rawGate || "# 租戶品牌紅線（gate-rules）\n";
+    const nextGateRaw = updateYamlPreservingComments(gateBase, (doc) => {
+      if (bannedWords !== undefined) doc.set("banned_words", bannedWords);
+      if (blockedChannels !== undefined) doc.set("blocked_channels", blockedChannels);
+      if (tone !== undefined) doc.set("tone", tone);
+      if (fontNote !== undefined) doc.set("font_note", fontNote);
+    });
+    writeTextAtomic(gatePath, nextGateRaw);
+
+    let nextBrandRaw = rawBrand;
+    if (contacts !== undefined) {
+      nextBrandRaw = updateYamlPreservingComments(rawBrand, (doc) => {
+        doc.set("public_contacts", contacts);
+      });
+      writeTextAtomic(brandPath, nextBrandRaw);
+    }
+
+    let nextTokensRaw = rawTokens;
+    if (colors !== undefined || fontNote !== undefined) {
+      let tokens: Record<string, unknown> = parseJsonObjectFile(tokensPath);
+      tokens = { ...tokens };
+      if (colors !== undefined) {
+        tokens.colors = colors;
+        tokens.color_palette = colors;
+      }
+      if (fontNote !== undefined) tokens.font_note = fontNote;
+      tokens.updated_at = new Date().toISOString();
+      nextTokensRaw = `${JSON.stringify(tokens, null, 2)}\n`;
+      writeTextAtomic(tokensPath, nextTokensRaw);
+    }
+
+    const gateSha = sha256Text(nextGateRaw);
+    return c.json({
+      ok: true,
+      tenant_id: tenant,
+      brand_id: brandId,
+      sha256: gateSha,
+      gate_rules_sha256: gateSha,
+      brand_sha256: sha256Text(nextBrandRaw),
+      design_tokens_sha256: sha256Text(nextTokensRaw),
+    });
+  });
+
+  app.post("/api/campaigns/:tenant/:brand/:campId/clone", async (c) => {
+    const tenant = requireParam(c, "tenant", "tenant");
+    const brandId = requireParam(c, "brand", "brand");
+    const campId = requireParam(c, "campId", "campId");
+    requireTenantDir(deps, tenant);
+    requireBrandDir(deps, tenant, brandId);
+    const source = readCampaignState(deps, tenant, brandId, campId);
+    const body = await readJsonBody(c);
+    const name = pickString(body.name);
+    const note = pickString(body.note);
+    const productId =
+      body.product_id === undefined ? source.product_id : pickString(body.product_id);
+    if (body.product_id !== undefined && !productId) {
+      throw apiError(400, "product_id 不合法", "INVALID_BODY");
+    }
+
+    let newCampaignId = cloneCampaignId();
+    let dest = campaignPaths(deps, tenant, brandId, newCampaignId);
+    for (let attempt = 0; fs.existsSync(dest.dir) && attempt < 5; attempt += 1) {
+      newCampaignId = cloneCampaignId();
+      dest = campaignPaths(deps, tenant, brandId, newCampaignId);
+    }
+    if (fs.existsSync(dest.dir)) {
+      throw new ConflictError("無法配置不重複的 clone campaign id");
+    }
+
+    const sourceDir = campaignPaths(deps, tenant, brandId, campId).dir;
+    fs.mkdirSync(path.join(dest.dir, "inputs"), { recursive: true });
+    fs.mkdirSync(path.join(dest.dir, "drafts"), { recursive: true });
+    fs.mkdirSync(path.join(dest.dir, "artifacts"), { recursive: true });
+    const sourceInputs = path.join(sourceDir, "inputs");
+    if (fs.existsSync(sourceInputs)) {
+      fs.cpSync(sourceInputs, path.join(dest.dir, "inputs"), {
+        recursive: true,
+        filter: (src) => {
+          try {
+            return !fs.lstatSync(src).isSymbolicLink();
+          } catch {
+            return false;
+          }
+        },
+      });
+    }
+
+    const now = new Date().toISOString();
+    const cloned = JSON.parse(JSON.stringify(source)) as CampaignState & Record<string, unknown>;
+    cloned.campaign_id = newCampaignId;
+    cloned.created_at = now;
+    cloned.updated_at = now;
+    if (name) {
+      cloned.name = name;
+      cloned.campaign_name = name;
+    }
+    if (note) cloned.note = note;
+    if (productId !== undefined) cloned.product_id = productId;
+    cloned.source_campaign_id = campId;
+    const freshStages: CampaignState["stages"] = {};
+    for (const [stageId, st] of Object.entries(source.stages ?? {})) {
+      const fresh = { ...st, status: "pending" as const, attempts: 0, revision_count: 0 };
+      fresh.input_hashes = {};
+      fresh.output_hashes = {};
+      fresh.output_paths = [];
+      fresh.gate_history = [];
+      fresh.revision_notes = [];
+      delete (fresh as Record<string, unknown>).last_gate1a;
+      delete (fresh as Record<string, unknown>).last_review;
+      delete (fresh as Record<string, unknown>).started_at;
+      delete (fresh as Record<string, unknown>).completed_at;
+      delete (fresh as Record<string, unknown>).approved_at;
+      delete (fresh as Record<string, unknown>).last_error;
+      delete (fresh as Record<string, unknown>).forced_keep;
+      delete (fresh as Record<string, unknown>).forced_keep_reason;
+      delete (fresh as Record<string, unknown>).rejection_reason;
+      delete (fresh as Record<string, unknown>).rejected_from;
+      delete (fresh as Record<string, unknown>).rejected_at;
+      freshStages[stageId] = fresh;
+    }
+    cloned.stages = freshStages;
+    writeJsonAtomic(dest.stateFile, cloned);
+
+    const stagesSummary = Object.fromEntries(
+      Object.entries(freshStages).map(([id, st]) => [id, { status: st.status }]),
+    );
+    const campaign = {
+      campaign_id: newCampaignId,
+      tenant_id: tenant,
+      brand_id: brandId,
+      mode: cloned.mode,
+      pipeline_id: cloned.pipeline_id,
+      status: "in_progress",
+      current_stage: Object.keys(freshStages)[0] ?? null,
+      created_at: now,
+      updated_at: now,
+      url: cloned.url ?? null,
+      product_id: cloned.product_id ?? null,
+      ...(name ? { name } : {}),
+      ...(note ? { note } : {}),
+      source_campaign_id: campId,
+      stages: stagesSummary,
+    };
+    return c.json({
+      ok: true,
+      campaign_id: newCampaignId,
+      new_campaign_id: newCampaignId,
+      source_campaign_id: campId,
+      tenant_id: tenant,
+      brand_id: brandId,
+      mode: cloned.mode,
+      pipeline_id: cloned.pipeline_id,
+      status: "in_progress",
+      ...(name ? { name } : {}),
+      ...(note ? { note } : {}),
+      product_id: cloned.product_id ?? null,
+      campaign,
+    });
+  });
+
+  app.delete("/api/campaigns/:tenant/:brand/:campId", (c) => {
+    const tenant = requireParam(c, "tenant", "tenant");
+    const brandId = requireParam(c, "brand", "brand");
+    const campId = requireParam(c, "campId", "campId");
+    const { dir, stateFile } = campaignPaths(deps, tenant, brandId, campId);
+    if (!fs.existsSync(stateFile)) {
+      throw apiError(404, `找不到 campaign：${tenant}/${brandId}/${campId}`, "NOT_FOUND");
+    }
+    deps.runManager.assertCampaignIdle(tenant, brandId, campId);
+    fs.rmSync(dir, { recursive: true, force: true });
+    return c.json({ ok: true, deleted: true, tenant_id: tenant, brand_id: brandId, campaign_id: campId });
+  });
+}

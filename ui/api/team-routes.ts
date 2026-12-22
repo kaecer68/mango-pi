@@ -1,0 +1,820 @@
+import fs from "node:fs";
+import path from "node:path";
+import type { Context, Hono } from "hono";
+import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import type { ApiDeps } from "./deps";
+import {
+  apiError,
+  assertSafeSlug,
+  isPlainObject,
+  optionalTenantQuery,
+  pickString,
+  readExpectedSha256,
+  readJsonBody,
+  requireParam,
+  requireString,
+  requireTenantDir,
+  stringArray,
+  validateRoleRef,
+  writeTextAtomic,
+} from "./utils";
+import {
+  loadEffectiveRoleOverlay,
+  loadEffectiveRoleProfile,
+  resolveEffectiveRoleProfilePath,
+  resolveRolePaths,
+  tenantCustomRoleDir,
+} from "../../core/engine/override-resolver";
+import {
+  ConflictError,
+  sha256Text,
+  updateYamlPreservingComments,
+} from "../../core/runtime/yaml-guard";
+import { CatalogDb } from "../../core/db/catalog-db";
+import { loadEffectivePipeline } from "../../core/engine/override-resolver";
+import type {
+  RoleMetricsEntry,
+  RoleMetricsResponse,
+  RoleSummary,
+} from "../../shared/types";
+
+const REVIEWER_LOCKED = ["write_draft", "bash", "edit"];
+
+function roleParam(c: Context): string {
+  const direct = c.req.param("roleId");
+  if (direct !== undefined) {
+    let decoded = direct;
+    try {
+      decoded = decodeURIComponent(direct);
+    } catch {
+      // validateRoleRef handles bad encoding below
+    }
+    return validateRoleRef(decoded, "roleId");
+  }
+  const sub = c.req.param("subRole");
+  if (sub !== undefined) return validateRoleRef(`reviewers/${sub}`, "roleId");
+  throw apiError(400, "缺少 roleId", "INVALID_PARAM");
+}
+
+function roleExistingInfo(deps: ApiDeps, roleRef: string, tenantDir?: string) {
+  const paths = resolveRolePaths(deps.registryDir, roleRef, tenantDir);
+  const baseExists = fs.existsSync(paths.baseProfilePath);
+  const customDir = tenantDir ? tenantCustomRoleDir(tenantDir, roleRef) : null;
+  const customProfilePath = customDir ? path.join(customDir, "profile.yaml") : null;
+  const customExists = Boolean(customProfilePath && fs.existsSync(customProfilePath));
+  const overrideExists = Boolean(paths.overrideProfilePath && fs.existsSync(paths.overrideProfilePath));
+  return { paths, baseExists, customDir, customProfilePath, customExists, overrideExists };
+}
+
+function effectiveProfilePath(deps: ApiDeps, roleRef: string, tenantDir?: string): string | null {
+  return resolveEffectiveRoleProfilePath(deps.registryDir, roleRef, tenantDir);
+}
+
+function roleSummaryFromDisk(
+  deps: ApiDeps,
+  roleRef: string,
+  tenantDir?: string,
+): RoleSummary & { sha256: string } {
+  const result = loadEffectiveRoleProfile(deps.registryDir, roleRef, tenantDir);
+  const profile = result.profile;
+  const file = effectiveProfilePath(deps, roleRef, tenantDir);
+  if (!file) throw apiError(404, `找不到角色：${roleRef}`, "NOT_FOUND");
+  const sha256 = sha256Text(fs.readFileSync(file, "utf8"));
+  return {
+    ref: roleRef,
+    role_ref: roleRef,
+    id: String(profile.id ?? roleRef),
+    name: typeof profile.name === "string" ? profile.name : undefined,
+    display_name:
+      typeof profile.display_name === "string"
+        ? profile.display_name
+        : typeof profile.name === "string"
+          ? profile.name
+          : undefined,
+    stage: typeof profile.stage === "string" ? profile.stage : undefined,
+    description: typeof profile.description === "string" ? profile.description : undefined,
+    skills: profile.skills ?? [],
+    has_override: result.hasOverride,
+    default_model_alias:
+      typeof profile.default_model_alias === "string" ? profile.default_model_alias : undefined,
+    default_max_turns:
+      typeof profile.default_max_turns === "number" ? profile.default_max_turns : undefined,
+    ref_vlm_optional: profile.ref_vlm_optional === true,
+    internal_probe: profile.internal_probe === true,
+    role_meta: profile.role_meta,
+    disabled: (profile as Record<string, unknown>).disabled === true,
+    sha256,
+  };
+}
+
+function scanRoleRefs(dir: string, prefix = ""): string[] {
+  if (!fs.existsSync(dir)) return [];
+  const out: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    const abs = path.join(dir, entry.name);
+    if (fs.existsSync(path.join(abs, "profile.yaml"))) out.push(rel);
+    out.push(...scanRoleRefs(abs, rel));
+  }
+  return out.sort();
+}
+
+function isReviewerRole(roleRef: string, profile: Record<string, unknown>): boolean {
+  if (roleRef.startsWith("reviewers/")) return true;
+  if (profile.kind === "review" || profile.is_reviewer === true) return true;
+  if (typeof profile.stage === "string" && /^CHECKER/i.test(profile.stage)) return true;
+  return false;
+}
+
+function checkReviewerUnlockRequest(
+  isReviewer: boolean,
+  patch: Record<string, unknown>,
+): void {
+  if (!isReviewer) return;
+  const forbiddenCandidates: unknown[] = [];
+  if (patch.forbidden_tools !== undefined) forbiddenCandidates.push(patch.forbidden_tools);
+  if (isPlainObject(patch.output_rules) && patch.output_rules.forbidden_tools !== undefined) {
+    forbiddenCandidates.push(patch.output_rules.forbidden_tools);
+  }
+  for (const candidate of forbiddenCandidates) {
+    if (!Array.isArray(candidate)) {
+      throw apiError(400, "審查官 forbidden_tools 不可被覆寫為非陣列", "REVIEWER_LOCKED");
+    }
+    const values = stringArray(candidate);
+    if (!REVIEWER_LOCKED.every((tool) => values.includes(tool))) {
+      throw apiError(
+        400,
+        "審查官角色的 write_draft / bash / edit 屬強制不可覆寫聯集，不可移除",
+        "REVIEWER_LOCKED",
+      );
+    }
+  }
+  const allowedCandidates: unknown[] = [];
+  for (const key of ["allowed_tools", "must_use_tools", "tools"]) {
+    if (patch[key] !== undefined) allowedCandidates.push(patch[key]);
+  }
+  if (isPlainObject(patch.output_rules)) {
+    for (const key of ["allowed_tools", "must_use_tools", "tools"]) {
+      if (patch.output_rules[key] !== undefined) allowedCandidates.push(patch.output_rules[key]);
+    }
+  }
+  for (const candidate of allowedCandidates) {
+    if (!Array.isArray(candidate)) continue;
+    const values = stringArray(candidate);
+    const unlocked = REVIEWER_LOCKED.find((tool) => values.includes(tool));
+    if (unlocked) {
+      throw apiError(
+        400,
+        `審查官角色不可透過 allowed_tools 解鎖 ${unlocked}`,
+        "REVIEWER_LOCKED",
+      );
+    }
+  }
+}
+
+function applyProfilePatchToYaml(
+  raw: string,
+  patch: Record<string, unknown>,
+  options: { baseRoleMeta?: Record<string, unknown> } = {},
+): string {
+  return updateYamlPreservingComments(raw, (doc) => {
+    const currentMeta = isPlainObject(options.baseRoleMeta) ? options.baseRoleMeta : {};
+    for (const [key, value] of Object.entries(patch)) {
+      if (value === undefined) continue;
+      if (key === "overlay_append" || key === "expected_sha256" || key === "expectedSha256") {
+        continue;
+      }
+      if (key === "forbidden_tools") {
+        const tools = stringArray(value);
+        doc.setIn(["output_rules", "forbidden_tools"], tools);
+        continue;
+      }
+      if (key === "allowed_tools" || key === "must_use_tools" || key === "tools") {
+        doc.setIn(["output_rules", key], stringArray(value));
+        continue;
+      }
+      if (key === "output_rules") {
+        if (!isPlainObject(value)) continue;
+        for (const [nestedKey, nestedValue] of Object.entries(value)) {
+          if (nestedValue === undefined) continue;
+          if (nestedKey === "forbidden_tools") {
+            doc.setIn(["output_rules", "forbidden_tools"], stringArray(nestedValue));
+          } else if (
+            nestedKey === "allowed_tools" ||
+            nestedKey === "must_use_tools" ||
+            nestedKey === "tools"
+          ) {
+            doc.setIn(["output_rules", nestedKey], stringArray(nestedValue));
+          } else {
+            doc.setIn(["output_rules", nestedKey], nestedValue);
+          }
+        }
+        continue;
+      }
+      if (key === "role_meta") {
+        if (!isPlainObject(value)) continue;
+        doc.set("role_meta", { ...currentMeta, ...value });
+        continue;
+      }
+      if (key === "skills_add" || key === "skills_remove") {
+        const list = Array.isArray(value)
+          ? [...new Set(stringArray(value))]
+          : [];
+        doc.set(key, list);
+        continue;
+      }
+      doc.set(key, value);
+    }
+  });
+}
+
+function appendOverlayFile(overlayPath: string | null, content: string): void {
+  if (!overlayPath) return;
+  const existing = fs.existsSync(overlayPath) ? fs.readFileSync(overlayPath, "utf8") : "";
+  const next = existing.trim().length > 0 ? `${existing.replace(/\s+$/, "")}\n\n${content}\n` : `${content}\n`;
+  writeTextAtomic(overlayPath, next);
+}
+
+function tenantFromBody(c: Context, body: Record<string, unknown>): string {
+  const raw = pickString(body.tenant, body.tenant_id, body.tenantId, c.req.query("tenant"));
+  if (!raw) throw apiError(400, "缺少 tenant", "INVALID_BODY");
+  return assertSafeSlug(raw, "tenant");
+}
+
+function readYamlObject(raw: string): Record<string, unknown> {
+  const parsed = parseYaml(raw);
+  return isPlainObject(parsed) ? parsed : {};
+}
+
+function numericRate(value: number, total: number): number {
+  if (!Number.isFinite(value) || !Number.isFinite(total) || total <= 0) return 0;
+  return Math.round((value / total) * 10000) / 10000;
+}
+
+function zeroMetrics(roleId: string): RoleMetricsEntry {
+  return {
+    role_id: roleId,
+    active_count: 0,
+    total_count: 0,
+    pass_rate: 0,
+    intercept_rate: 0,
+    avg_cost_usd: 0,
+    total_cost_usd: 0,
+    top_rejection_reasons: [],
+  };
+}
+
+export function registerTeamRoutes(app: Hono, deps: ApiDeps): void {
+  const handlePatchRole = async (c: Context) => {
+    const roleRef = roleParam(c);
+    const body = await readJsonBody(c);
+    const scopeRaw = pickString(body.scope) ?? "tenant";
+    if (scopeRaw !== "tenant" && scopeRaw !== "engine") {
+      throw apiError(400, "scope 只能是 tenant 或 engine", "INVALID_BODY");
+    }
+    const tenantDir =
+      scopeRaw === "tenant"
+        ? (() => {
+            const tenant = tenantFromBody(c, body);
+            return requireTenantDir(deps, tenant);
+          })()
+        : undefined;
+    if (scopeRaw === "engine" && body.confirm_engine_edit !== true) {
+      throw apiError(
+        400,
+        "修改 engine 角色必須明確帶 confirm_engine_edit: true",
+        "CONFIRM_ENGINE_EDIT_REQUIRED",
+      );
+    }
+    const rawPatch = isPlainObject(body.patch) ? body.patch : body;
+    const patch: Record<string, unknown> = { ...rawPatch };
+    delete patch.scope;
+    delete patch.tenant;
+    delete patch.expected_sha256;
+    delete patch.expectedSha256;
+    delete patch.confirm_engine_edit;
+    delete patch.patch;
+
+    const info = roleExistingInfo(deps, roleRef, tenantDir);
+    if (!info.baseExists && !info.customExists) {
+      throw apiError(404, `找不到角色：${roleRef}`, "NOT_FOUND");
+    }
+    const effectiveBefore = loadEffectiveRoleProfile(deps.registryDir, roleRef, tenantDir);
+    const effectiveProfile = effectiveBefore.profile as unknown as Record<string, unknown>;
+    const reviewer = isReviewerRole(roleRef, effectiveProfile);
+    checkReviewerUnlockRequest(reviewer, patch);
+
+    let targetPath: string;
+    let lockRaw: string;
+    let transformRaw: string;
+    if (scopeRaw === "engine") {
+      if (!info.baseExists) throw apiError(404, `找不到引擎角色：${roleRef}`, "NOT_FOUND");
+      targetPath = info.paths.baseProfilePath;
+      lockRaw = fs.readFileSync(targetPath, "utf8");
+      transformRaw = lockRaw;
+    } else if (info.overrideExists && info.paths.overrideProfilePath) {
+      targetPath = info.paths.overrideProfilePath;
+      lockRaw = fs.readFileSync(targetPath, "utf8");
+      transformRaw = lockRaw;
+    } else if (info.customExists && info.customProfilePath) {
+      targetPath = info.customProfilePath;
+      lockRaw = fs.readFileSync(targetPath, "utf8");
+      transformRaw = lockRaw;
+    } else if (info.baseExists) {
+      targetPath = info.paths.overrideProfilePath!;
+      lockRaw = fs.readFileSync(info.paths.baseProfilePath, "utf8");
+      // 租戶 override 只寫差異，不整份拷貝公開引擎範本。
+      transformRaw = `# 租戶角色覆寫（${roleRef}）— 只記錄差異\n`;
+    } else {
+      throw apiError(404, `找不到角色：${roleRef}`, "NOT_FOUND");
+    }
+
+    const expectedSha = readExpectedSha256(c, body);
+    if (expectedSha !== undefined && expectedSha !== sha256Text(lockRaw)) {
+      throw new ConflictError(`${roleRef} profile 已被其他操作修改（sha256 不符）`);
+    }
+    const nextRaw = applyProfilePatchToYaml(transformRaw, patch, {
+      baseRoleMeta: effectiveProfile.role_meta as Record<string, unknown> | undefined,
+    });
+    writeTextAtomic(targetPath, nextRaw);
+
+    let appendedOverlay: string | null = null;
+    const overlayAppend = patch.overlay_append;
+    if (typeof overlayAppend === "string" && overlayAppend.trim().length > 0) {
+      if (scopeRaw === "engine") {
+        const baseOverlay = info.paths.baseOverlayPath;
+        appendOverlayFile(baseOverlay, overlayAppend);
+        appendedOverlay = baseOverlay;
+      } else {
+        const overlayPath = info.paths.overrideOverlayPath;
+        appendOverlayFile(overlayPath, overlayAppend);
+        appendedOverlay = overlayPath;
+      }
+    }
+    const role = roleSummaryFromDisk(deps, roleRef, tenantDir);
+    return c.json({
+      ok: true,
+      role,
+      path: path.relative(
+        scopeRaw === "engine" ? path.dirname(deps.registryDir) : tenantDir!,
+        targetPath,
+      ),
+      appended_overlay: appendedOverlay,
+    });
+  };
+
+  app.patch("/api/roles/:roleId", handlePatchRole);
+  app.patch("/api/roles/reviewers/:subRole", handlePatchRole);
+
+  app.post("/api/roles", async (c) => {
+    const body = await readJsonBody(c);
+    const tenant = tenantFromBody(c, body);
+    const tenantDir = requireTenantDir(deps, tenant);
+    const slugRaw = pickString(body.slug, body.id, body.role_id, body.roleId);
+    if (!slugRaw) throw apiError(400, "缺少 slug", "INVALID_BODY");
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(slugRaw) || slugRaw.includes("..")) {
+      throw apiError(400, `slug 不合法：${slugRaw}`, "INVALID_PARAM");
+    }
+    const slug = slugRaw;
+    const kindReview =
+      body.kind === "review" ||
+      body.kind === "reviewer" ||
+      body.role_type === "review" ||
+      body.is_reviewer === true;
+    const baseProfilePath = path.join(deps.registryDir, "roles", slug, "profile.yaml");
+    const customDir = tenantCustomRoleDir(tenantDir, slug);
+    if (fs.existsSync(baseProfilePath) || fs.existsSync(customDir)) {
+      throw new ConflictError(`角色 slug 已存在：${slug}`);
+    }
+    let schemaName = pickString(body.schema);
+    if (kindReview) schemaName = "review_verdict.schema.json";
+    if (!schemaName) throw apiError(400, "缺少 schema", "INVALID_BODY");
+    if (
+      schemaName.includes("/") ||
+      schemaName.includes("\\") ||
+      schemaName.includes("..") ||
+      !schemaName.endsWith(".json")
+    ) {
+      throw apiError(400, "schema 必須為單一 schema 檔名", "INVALID_BODY");
+    }
+    if (!fs.existsSync(path.join(deps.registryDir, "schemas", schemaName))) {
+      throw apiError(400, `找不到 schema：${schemaName}`, "SCHEMA_NOT_FOUND");
+    }
+    const displayName = pickString(body.display_name, body.name) ?? slug;
+    const allowed = Array.isArray(body.allowed_tools) ? stringArray(body.allowed_tools) : [];
+    const mustUse = Array.isArray(body.must_use_tools)
+      ? stringArray(body.must_use_tools)
+      : [];
+    const requestedForbidden = Array.isArray(body.forbidden_tools)
+      ? stringArray(body.forbidden_tools)
+      : [];
+    if (kindReview) {
+      for (const tool of REVIEWER_LOCKED) {
+        if (allowed.includes(tool) || mustUse.includes(tool)) {
+          throw apiError(
+            400,
+            `審查官角色不可允許或要求 ${tool}`,
+            "REVIEWER_LOCKED",
+          );
+        }
+      }
+    }
+    const forbidden = kindReview
+      ? [...new Set([...REVIEWER_LOCKED, ...requestedForbidden])]
+      : requestedForbidden;
+    const outputRules: Record<string, unknown> = {};
+    if (forbidden.length > 0) outputRules.forbidden_tools = forbidden;
+    if (allowed.length > 0) outputRules.allowed_tools = allowed;
+    if (mustUse.length > 0) outputRules.must_use_tools = mustUse;
+    if (kindReview) {
+      outputRules.must_use_tools = ["submit_contract", "read_input"];
+      outputRules.forbidden_tools = [...new Set([...REVIEWER_LOCKED, ...forbidden])];
+    }
+    const skills = stringArray(body.skills ?? body.skills_add);
+    const profile: Record<string, unknown> = {
+      id: slug,
+      name: displayName,
+      display_name: displayName,
+      stage: pickString(body.stage) ?? (kindReview ? "CHECKER_REVIEW" : "CUSTOM"),
+      description: pickString(body.description) ?? "",
+      kind: kindReview ? "review" : pickString(body.kind) ?? "exec",
+      schema: schemaName,
+      skills,
+      default_model_alias: pickString(body.default_model_alias) ?? "balanced",
+      default_max_turns:
+        typeof body.default_max_turns === "number" && Number.isFinite(body.default_max_turns)
+          ? body.default_max_turns
+          : kindReview
+            ? 8
+            : 10,
+      output_rules: outputRules,
+    };
+    if (kindReview) {
+      profile.forbidden_tools = outputRules.forbidden_tools;
+    }
+    if (isPlainObject(body.role_meta)) profile.role_meta = body.role_meta;
+    if (typeof body.ref_vlm_optional === "boolean") {
+      profile.ref_vlm_optional = body.ref_vlm_optional;
+    }
+    for (const key of ["description", "language", "model_alias"]) {
+      if (typeof body[key] === "string" && !(key in profile)) profile[key] = body[key];
+    }
+    const profileYaml = `# 租戶自訂角色（${slug}）— 由 Team API 建立\n${stringifyYaml(profile)}`;
+    const overlayContent =
+      pickString(body.overlay, body.overlay_md) ??
+      `# ${displayName}\n\n此為租戶自訂角色，請依綁定的 schema 契約交付輸出。\n`;
+    writeTextAtomic(path.join(customDir, "profile.yaml"), profileYaml);
+    writeTextAtomic(path.join(customDir, "overlay.md"), overlayContent);
+    const role = roleSummaryFromDisk(deps, slug, tenantDir);
+    return c.json({
+      ok: true,
+      slug,
+      role,
+      path: `${slug}/profile.yaml`,
+    });
+  });
+
+  app.delete("/api/roles/:roleId", async (c) => {
+    const roleRef = roleParam(c);
+    const tenant = optionalTenantQuery(c) ?? pickString(c.req.query("tenant"));
+    if (!tenant) throw apiError(400, "缺少 tenant 參數", "INVALID_PARAM");
+    const safeTenant = assertSafeSlug(tenant, "tenant");
+    const tenantDir = requireTenantDir(deps, safeTenant);
+    const info = roleExistingInfo(deps, roleRef, tenantDir);
+    if (info.baseExists) {
+      const overridePath = info.paths.overrideProfilePath!;
+      const existing = fs.existsSync(overridePath) ? fs.readFileSync(overridePath, "utf8") : "";
+      const next = updateYamlPreservingComments(existing, (doc) => {
+        doc.set("disabled", true);
+      });
+      writeTextAtomic(overridePath, next);
+      const role = roleSummaryFromDisk(deps, roleRef, tenantDir);
+      return c.json({ ok: true, deleted: false, disabled: true, role });
+    }
+    if (info.customDir && fs.existsSync(info.customDir)) {
+      fs.rmSync(info.customDir, { recursive: true, force: true });
+      return c.json({ ok: true, deleted: true, disabled: false, custom: true, role_id: roleRef });
+    }
+    throw apiError(404, `找不到角色：${roleRef}`, "NOT_FOUND");
+  });
+
+  app.delete("/api/roles/reviewers/:subRole", async (c) => {
+    const roleRef = roleParam(c);
+    const tenant = assertSafeSlug(c.req.query("tenant") ?? "", "tenant");
+    const tenantDir = requireTenantDir(deps, tenant);
+    const info = roleExistingInfo(deps, roleRef, tenantDir);
+    if (info.baseExists) {
+      const overridePath = info.paths.overrideProfilePath!;
+      const existing = fs.existsSync(overridePath) ? fs.readFileSync(overridePath, "utf8") : "";
+      const next = updateYamlPreservingComments(existing, (doc) => {
+        doc.set("disabled", true);
+      });
+      writeTextAtomic(overridePath, next);
+      return c.json({
+        ok: true,
+        deleted: false,
+        disabled: true,
+        role: roleSummaryFromDisk(deps, roleRef, tenantDir),
+      });
+    }
+    if (info.customDir && fs.existsSync(info.customDir)) {
+      fs.rmSync(info.customDir, { recursive: true, force: true });
+      return c.json({ ok: true, deleted: true, disabled: false, custom: true, role_id: roleRef });
+    }
+    throw apiError(404, `找不到角色：${roleRef}`, "NOT_FOUND");
+  });
+
+  app.post("/api/roles/restore-defaults", async (c) => {
+    const body = await readJsonBody(c);
+    const tenant = tenantFromBody(c, body);
+    const tenantDir = requireTenantDir(deps, tenant);
+    const clearCustom =
+      body.clear_custom === true ||
+      body.clearCustom === true ||
+      body.remove_custom === true ||
+      body.removeCustom === true ||
+      body.purge_custom === true ||
+      body.purgeCustom === true;
+    const overridesRoot = path.join(tenantDir, "overrides", "roles");
+    let restored = 0;
+    let customRemoved = 0;
+    const walk = (dir: string, prefix: string): void => {
+      if (!fs.existsSync(dir)) return;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+        const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+        const abs = path.join(dir, entry.name);
+        const basePath = path.join(deps.registryDir, "roles", rel, "profile.yaml");
+        if (fs.existsSync(basePath)) {
+          let changed = false;
+          for (const filename of ["profile.override.yaml", "overlay.append.md"]) {
+            const file = path.join(abs, filename);
+            if (fs.existsSync(file)) {
+              fs.rmSync(file, { force: true });
+              changed = true;
+            }
+          }
+          if (changed) restored += 1;
+        } else if (clearCustom) {
+          fs.rmSync(abs, { recursive: true, force: true });
+          customRemoved += 1;
+          continue;
+        }
+        walk(abs, rel);
+      }
+    };
+    walk(overridesRoot, "");
+    const refs = [
+      ...scanRoleRefs(path.join(deps.registryDir, "roles")),
+      ...scanRoleRefs(path.join(overridesRoot)),
+    ].filter((ref, index, all) => all.indexOf(ref) === index);
+    const roles: RoleSummary[] = [];
+    for (const ref of refs) {
+      try {
+        const result = loadEffectiveRoleProfile(deps.registryDir, ref, tenantDir);
+        if (result.profile.internal_probe === true) continue;
+        if ((result.profile as Record<string, unknown>).disabled === true) continue;
+        roles.push(roleSummaryFromDisk(deps, ref, tenantDir));
+      } catch {
+        // skip broken roles
+      }
+    }
+    return c.json({ ok: true, tenant, restored, custom_removed: customRemoved, roles });
+  });
+
+  app.get("/api/tenants/:tenant/roles/metrics", (c) => {
+    const tenant = requireParam(c, "tenant", "tenant");
+    const tenantDir = requireTenantDir(deps, tenant);
+    const metrics = new Map<string, RoleMetricsEntry>();
+    const ensure = (roleId: string): RoleMetricsEntry => {
+      let entry = metrics.get(roleId);
+      if (!entry) {
+        entry = zeroMetrics(roleId);
+        metrics.set(roleId, entry);
+      }
+      return entry;
+    };
+
+    const baseRefs = scanRoleRefs(path.join(deps.registryDir, "roles"));
+    for (const ref of baseRefs) {
+      try {
+        const eff = loadEffectiveRoleProfile(deps.registryDir, ref, tenantDir);
+        if (eff.profile.internal_probe === true) continue;
+        if ((eff.profile as Record<string, unknown>).disabled === true) continue;
+        ensure(ref);
+      } catch {
+        // skip
+      }
+    }
+    if (fs.existsSync(path.join(tenantDir, "overrides", "roles"))) {
+      for (const ref of scanRoleRefs(path.join(tenantDir, "overrides", "roles"))) {
+        if (!metrics.has(ref)) ensure(ref);
+      }
+    }
+
+    const stageStats = new Map<
+      string,
+      { total: number; active: number; passed: number; intercepted: number; reasons: Map<string, number> }
+    >();
+    const statsFor = (roleId: string) => {
+      let stat = stageStats.get(roleId);
+      if (!stat) {
+        stat = { total: 0, active: 0, passed: 0, intercepted: 0, reasons: new Map() };
+        stageStats.set(roleId, stat);
+      }
+      return stat;
+    };
+    const addReason = (map: Map<string, number>, raw: unknown): void => {
+      if (typeof raw !== "string") return;
+      const reason = raw.trim().replace(/\s+/g, " ").slice(0, 160);
+      if (!reason) return;
+      map.set(reason, (map.get(reason) ?? 0) + 1);
+    };
+
+    // 1) 掃描 campaign_state.json
+    const campaignsRoot = path.join(tenantDir, "campaigns");
+    if (fs.existsSync(campaignsRoot)) {
+      for (const brandEntry of fs.readdirSync(campaignsRoot, { withFileTypes: true })) {
+        if (!brandEntry.isDirectory() || brandEntry.name.startsWith(".")) continue;
+        const brandCampaignsDir = path.join(campaignsRoot, brandEntry.name);
+        for (const campEntry of fs.readdirSync(brandCampaignsDir, { withFileTypes: true })) {
+          if (!campEntry.isDirectory() || campEntry.name.startsWith(".")) continue;
+          const campaignDir = path.join(brandCampaignsDir, campEntry.name);
+          const stateFile = path.join(campaignDir, "campaign_state.json");
+          if (!fs.existsSync(stateFile)) continue;
+          let state: Record<string, unknown>;
+          try {
+            state = JSON.parse(fs.readFileSync(stateFile, "utf8")) as Record<string, unknown>;
+          } catch {
+            continue;
+          }
+          const stages = isPlainObject(state.stages)
+            ? (state.stages as Record<string, Record<string, unknown>>)
+            : {};
+          let pipelineStages: Array<Record<string, unknown>> = [];
+          const pipelineId =
+            typeof state.pipeline_id === "string" ? state.pipeline_id : "full-launch";
+          try {
+            pipelineStages = loadEffectivePipeline(deps.registryDir, pipelineId, tenantDir)
+              .stages as unknown as Array<Record<string, unknown>>;
+          } catch {
+            pipelineStages = [];
+          }
+          const stageByRoleDef = new Map<string, Record<string, unknown>>();
+          for (const def of pipelineStages) {
+            if (typeof def.id === "string") stageByRoleDef.set(def.id, def);
+          }
+          for (const [stageId, st] of Object.entries(stages)) {
+            if (!isPlainObject(st)) continue;
+            const def = stageByRoleDef.get(stageId);
+            const roleId =
+              pickString(st.role, st.role_id, def?.role) ?? stageId;
+            const status = String(st.status ?? "pending");
+            const stat = statsFor(roleId);
+            const entry = ensure(roleId);
+            stat.total += 1;
+            entry.total_count += 1;
+            if (["running", "waiting_gate", "revised", "interrupted"].includes(status)) {
+              stat.active += 1;
+              entry.active_count += 1;
+            }
+            if (status === "approved") {
+              stat.passed += 1;
+            } else if (["revised", "halted", "interrupted"].includes(status)) {
+              stat.intercepted += 1;
+            }
+            if (typeof st.rejection_reason === "string") addReason(stat.reasons, st.rejection_reason);
+            if (Array.isArray(st.revision_notes)) {
+              for (const note of st.revision_notes) {
+                if (isPlainObject(note)) addReason(stat.reasons, note.note ?? note.reason);
+                else if (typeof note === "string") addReason(stat.reasons, note);
+              }
+            }
+            if (Array.isArray(st.gate_history)) {
+              for (const item of st.gate_history) {
+                if (isPlainObject(item) && typeof item.action === "string") {
+                  if (/reject|revise|block|gate/i.test(item.action)) {
+                    addReason(stat.reasons, item.note ?? item.action);
+                  }
+                }
+              }
+            }
+          }
+
+          // 審查裁決檔
+          const reviewsDir = path.join(campaignDir, "artifacts", "reviews");
+          const stateStageIds = Object.keys(stages).sort((a, b) => b.length - a.length);
+          if (fs.existsSync(reviewsDir)) {
+            for (const file of fs.readdirSync(reviewsDir).sort()) {
+              if (!file.endsWith(".json")) continue;
+              let review: Record<string, unknown>;
+              try {
+                review = JSON.parse(fs.readFileSync(path.join(reviewsDir, file), "utf8")) as Record<
+                  string,
+                  unknown
+                >;
+              } catch {
+                continue;
+              }
+              const matchedStageId =
+                stateStageIds.find((id) => file.startsWith(`${id}_`)) ??
+                stateStageIds.find((id) => file.startsWith(id)) ??
+                (typeof review.stage_id === "string" ? review.stage_id : undefined);
+              const def = matchedStageId ? stageByRoleDef.get(matchedStageId) : undefined;
+              const checkerRole =
+                pickString(
+                  review.checker_role,
+                  review.role_id,
+                  def?.checker_role,
+                  matchedStageId ? stages[matchedStageId]?.checker_role : undefined,
+                ) ??
+                (matchedStageId ? stages[matchedStageId]?.role : undefined) ??
+                "reviewer";
+              const reviewerId = String(checkerRole);
+              const rEntry = ensure(reviewerId);
+              const rStat = statsFor(reviewerId);
+              const verdict = String(review.verdict ?? "").toUpperCase();
+              if (verdict === "PASS" || verdict === "REVISE" || verdict === "FAIL") {
+                rStat.total += 1;
+                rEntry.total_count += 1;
+                if (verdict === "PASS") rStat.passed += 1;
+                else rStat.intercepted += 1;
+                if (Array.isArray(review.issues)) {
+                  for (const issue of review.issues) {
+                    if (isPlainObject(issue)) {
+                      const category = pickString(issue.category);
+                      const message = pickString(issue.message);
+                      addReason(
+                        rStat.reasons,
+                        category && message ? `${category}：${message}` : message ?? category,
+                      );
+                    }
+                  }
+                }
+                if (typeof review.summary === "string" && verdict !== "PASS") {
+                  addReason(rStat.reasons, review.summary);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 2) usage_ledger（catalog.db）
+    const dbFile = path.join(tenantDir, "assets", "catalog.db");
+    if (fs.existsSync(dbFile)) {
+      let db: CatalogDb | null = null;
+      try {
+        db = CatalogDb.open(tenantDir);
+        const summary = db.summarizeUsage();
+        for (const [roleId, usage] of Object.entries(summary.byRole ?? {})) {
+          const entry = ensure(roleId);
+          entry.total_cost_usd = Math.round(Number(usage.estimated_usd ?? 0) * 1e6) / 1e6;
+          const calls = Math.max(1, Number(usage.entries ?? 0));
+          entry.avg_cost_usd = Math.round((entry.total_cost_usd / calls) * 1e6) / 1e6;
+        }
+      } catch {
+        // 無資料庫或尚未建立表時回安全零值
+      } finally {
+        db?.close();
+      }
+    }
+
+    // 3) 合併統計
+    for (const [roleId, stat] of stageStats) {
+      const entry = ensure(roleId);
+      entry.pass_rate = numericRate(stat.passed, stat.total);
+      entry.intercept_rate = numericRate(stat.intercepted, stat.total);
+      entry.top_rejection_reasons = [...stat.reasons.entries()]
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        .slice(0, 3)
+        .map(([reason, count]) => ({ reason, count }));
+    }
+
+    const entries = [...metrics.values()].sort((a, b) => a.role_id.localeCompare(b.role_id));
+    const totals = entries.reduce(
+      (acc, item) => ({
+        active_count: acc.active_count + item.active_count,
+        total_count: acc.total_count + item.total_count,
+        total_cost_usd: acc.total_cost_usd + item.total_cost_usd,
+      }),
+      { active_count: 0, total_count: 0, total_cost_usd: 0 },
+    );
+    const roleMap = Object.fromEntries(entries.map((entry) => [entry.role_id, entry]));
+    const response: RoleMetricsResponse & {
+      metrics: Record<string, RoleMetricsEntry>;
+      role_metrics: Record<string, RoleMetricsEntry>;
+    } = {
+      ok: true,
+      tenant,
+      roles: roleMap,
+      metrics: roleMap,
+      role_metrics: roleMap,
+      entries,
+      totals,
+    };
+    return c.json(response);
+  });
+}

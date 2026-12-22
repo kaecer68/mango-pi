@@ -315,6 +315,8 @@ export interface RoleSummary {
   ref_vlm_optional?: boolean;
   internal_probe?: boolean;
   role_meta?: RoleMeta;
+  sha256?: string;
+  disabled?: boolean;
 }
 
 export interface RoleMeta {
@@ -509,4 +511,350 @@ export interface ArtBriefUpdateResponse {
 export interface ArtBriefReviseRequest {
   note: string;
   expectedSha256?: string;
+}
+
+
+// ── Phase 2 API DTOs ────────────────────────────────────────────────
+
+export type RoleWriteScope = "tenant" | "engine";
+
+export interface RolePatchFields {
+  display_name?: string;
+  description?: string;
+  default_model_alias?: string;
+  default_max_turns?: number;
+  ref_vlm_optional?: boolean;
+  skills_add?: string[];
+  skills_remove?: string[];
+  role_meta?: RoleMeta;
+  forbidden_tools?: string[];
+  allowed_tools?: string[];
+  overlay_append?: string;
+  disabled?: boolean;
+  [key: string]: unknown;
+}
+
+export interface RoleUpdateRequest {
+  scope?: RoleWriteScope;
+  tenant?: string;
+  expected_sha256?: string;
+  confirm_engine_edit?: boolean;
+  patch?: RolePatchFields;
+}
+
+export interface RoleWriteResponse {
+  ok: true;
+  role: RoleSummary & { sha256: string; [key: string]: unknown };
+  path?: string;
+  appended_overlay?: string | null;
+}
+
+export interface CustomRoleCreateRequest {
+  tenant?: string;
+  slug?: string;
+  id?: string;
+  role_id?: string;
+  name?: string;
+  display_name?: string;
+  description?: string;
+  kind?: "exec" | "review" | string;
+  schema?: string;
+  stage?: string;
+  skills?: string[];
+  default_model_alias?: string;
+  default_max_turns?: number;
+  forbidden_tools?: string[];
+  role_meta?: RoleMeta;
+  overlay?: string;
+  overlay_md?: string;
+  [key: string]: unknown;
+}
+
+export interface RoleMetricsEntry {
+  role_id: string;
+  active_count: number;
+  total_count: number;
+  pass_rate: number;
+  intercept_rate: number;
+  avg_cost_usd: number;
+  total_cost_usd: number;
+  top_rejection_reasons: Array<{ reason: string; count: number }>;
+}
+
+export interface RoleMetricsResponse {
+  ok: true;
+  tenant: string;
+  roles: Record<string, RoleMetricsEntry>;
+  entries: RoleMetricsEntry[];
+  totals: {
+    active_count: number;
+    total_count: number;
+    total_cost_usd: number;
+  };
+}
+
+export interface BrandSubjectUpdateRequest {
+  owner_scale_goal?: "300k" | "10m" | "100m";
+  mode?: "url" | "product";
+  base_url?: string;
+  products?: ProductCatalogItem[];
+  expected_sha256?: string;
+}
+
+export interface BrandSubjectUpdateResponse {
+  ok: true;
+  tenant_id: string;
+  brand_id: string;
+  sha256: string;
+  brand_sha256: string;
+  catalog_sha256?: string;
+  brand: Record<string, unknown>;
+  products: ProductCatalogItem[];
+}
+
+export interface BrandRedlinesUpdateRequest {
+  banned_words?: string[];
+  blocked_channels?: string[];
+  tone?: string | Record<string, unknown>;
+  public_contacts?: string[];
+  colors?: string[];
+  font_note?: string;
+  expected_sha256?: string;
+}
+
+export interface BrandRedlinesUpdateResponse {
+  ok: true;
+  tenant_id: string;
+  brand_id: string;
+  sha256: string;
+  gate_rules_sha256: string;
+  brand_sha256: string;
+  design_tokens_sha256: string;
+}
+
+export interface TargetProbeRequest {
+  url: string;
+  maxLinks?: number;
+}
+
+export interface TargetProbeResponse {
+  ok: boolean;
+  probe: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export interface CampaignCloneRequest {
+  name?: string;
+  product_id?: string;
+  note?: string;
+  [key: string]: unknown;
+}
+
+export interface CampaignCloneResponse {
+  ok: true;
+  campaign_id: string;
+  source_campaign_id: string;
+  tenant_id: string;
+  brand_id: string;
+  mode: "pro" | "lite";
+  pipeline_id: string;
+  status: string;
+  name?: string;
+  note?: string;
+  product_id?: string | null;
+  campaign: CampaignSummary & { [key: string]: unknown };
+}
+
+export interface RejectUpstreamRequest {
+  target_stage_id: string;
+  reason: string;
+}
+
+export interface RejectUpstreamResponse {
+  ok: true;
+  target_stage_id: string;
+  revised_stages: string[];
+  stale_stages: string[];
+  campaign: Record<string, unknown>;
+}
+
+export interface FunnelMetrics {
+  impressions?: number;
+  ctr?: number;
+  bounce_3s?: number;
+  scroll_depth?: number;
+  add_to_cart?: number;
+  checkout?: number;
+  [key: string]: unknown;
+}
+
+export interface FunnelBreakpoint {
+  metric: string;
+  value: number;
+  threshold: string;
+  owner_stage: "S1" | "S2" | "S3" | "S4" | "S5" | "S6";
+  reason: string;
+  recommended_action: string;
+}
+
+export interface CorrectiveTicket {
+  ticket_id: string;
+  stage_id: string;
+  owner_stage: string;
+  metric: string;
+  title: string;
+  reason: string;
+  action: string;
+  status: "open" | "needs_attention" | string;
+  created_at: string;
+}
+
+export interface FunnelDiagnoseRequest {
+  funnel_metrics: FunnelMetrics;
+  feedback_notes?: string;
+  dispatch_ticket?: boolean;
+}
+
+export interface FunnelAttributionReport {
+  report_path: string;
+  generated_at: string;
+  summary: string;
+  funnel_metrics: FunnelMetrics;
+  breakpoints: FunnelBreakpoint[];
+  primary_owner_stage: "S1" | "S2" | "S3" | "S4" | "S5" | "S6";
+  corrective_tickets: CorrectiveTicket[];
+  evidence?: string[];
+  [key: string]: unknown;
+}
+
+export interface FunnelDiagnoseResponse {
+  ok: true;
+  report: FunnelAttributionReport;
+  artifact_path: string;
+  primary_owner_stage: string;
+  dispatched: boolean;
+}
+
+export type EvolutionLayer = "rule" | "skill" | "strategy_weight";
+
+export interface EvolutionProposal {
+  id: string;
+  layer: EvolutionLayer | string;
+  title?: string;
+  description?: string;
+  tenant_id?: string;
+  brand_id?: string;
+  status: "proposed" | "adopted" | string;
+  adopted_at?: string;
+  [key: string]: unknown;
+}
+
+export interface EvolutionsResponse {
+  ok: true;
+  tenant: string;
+  evolutions: EvolutionProposal[];
+  proposals: EvolutionProposal[];
+  initialized?: boolean;
+}
+
+export interface EvolutionAdoptResponse {
+  ok: true;
+  already_applied: boolean;
+  evolution: EvolutionProposal;
+  proposal: EvolutionProposal;
+  applied?: Record<string, unknown>;
+}
+
+export interface HarnessSnapshot {
+  role_id: string;
+  role_name: string;
+  model_alias: string;
+  locked_truths: string[];
+  active_skills: string[];
+  hard_boundaries: string[];
+  [key: string]: unknown;
+}
+
+export interface HarnessProposal {
+  kind:
+    | "backfill_objection"
+    | "backfill_market_gap"
+    | "normalize_creative_brief"
+    | "route_s3_traffic"
+    | "install_skill"
+    | "update_s4_copy"
+    | string;
+  title?: string;
+  description?: string;
+  stage_id?: string;
+  [key: string]: unknown;
+}
+
+export interface HarnessChatRequest {
+  tenant: string;
+  brand: string;
+  campId?: string;
+  stageId?: string;
+  roleId?: string;
+  mode: "intel" | "collab" | string;
+  message: string;
+}
+
+export interface HarnessChatResponse {
+  ok?: boolean;
+  harness: HarnessSnapshot;
+  reply: string;
+  guard?: boolean;
+  proposal?: HarnessProposal;
+  [key: string]: unknown;
+}
+
+export interface HarnessApplyRequest {
+  tenant: string;
+  brand: string;
+  campId?: string;
+  proposal: HarnessProposal;
+}
+
+export interface HarnessApplyResponse {
+  ok: true;
+  kind: string;
+  applied: boolean;
+  result?: Record<string, unknown>;
+  gate1a?: GateSummaryDto | Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export interface SetupStorageInfo {
+  tenantsRoot: string;
+  path: string;
+  exists: boolean;
+}
+
+export interface BackupSnapshotMeta {
+  id: string;
+  created_at: string;
+  size_bytes: number;
+  note: string;
+  tenant_count: number;
+  tenants?: string[];
+}
+
+export interface BackupCreateResponse {
+  ok: true;
+  backup: BackupSnapshotMeta;
+}
+
+export interface BackupListResponse {
+  ok: true;
+  backups: BackupSnapshotMeta[];
+  backups_dir: string;
+}
+
+export interface RestoreBackupResponse {
+  ok: true;
+  backup_id: string;
+  restored_tenants: string[];
+  restored_files: number;
+  skipped_files: number;
 }

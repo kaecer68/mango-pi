@@ -1,4 +1,7 @@
+import fs from "node:fs";
+import path from "node:path";
 import type { Context } from "hono";
+import { assertExpectedSha256, sha256Text } from "../../core/runtime/yaml-guard";
 
 export interface ApiHttpError extends Error {
   statusCode: number;
@@ -46,28 +49,28 @@ export function requireParam(c: Context, name: string, label: string): string {
 export function requireRoleRef(c: Context): string {
   const raw = c.req.query("ref") ?? "";
   if (!raw) throw apiError(400, "缺少 ref 參數", "INVALID_PARAM");
+  return validateRoleRef(raw, "ref");
+}
+
+/** 驗證角色 ref / roleId（允許 reviewers/foo 這種路徑，但禁止穿越）。 */
+export function validateRoleRef(raw: string, label = "roleId"): string {
+  if (!raw) throw apiError(400, `${label} 不可為空`, "INVALID_PARAM");
   let decoded = raw;
   try {
     decoded = decodeURIComponent(raw);
   } catch {
-    throw apiError(400, "ref 編碼不合法", "INVALID_PARAM");
+    throw apiError(400, `${label} URL 編碼不合法`, "INVALID_PARAM");
   }
   if (decoded.includes("\u0000") || decoded.startsWith("/") || /^[A-Za-z]:/.test(decoded)) {
     throw apiError(403, "路徑穿越被拒絕", "PATH_TRAVERSAL");
   }
   const normalized = decoded.replace(/\\/g, "/");
-  if (normalized.split("/").some((segment) => segment === "..")) {
+  if (normalized.split("/").some((segment) => segment === ".." || segment === ".")) {
     throw apiError(403, "路徑穿越被拒絕", "PATH_TRAVERSAL");
   }
   const segments = normalized.split("/");
-  if (
-    segments.length === 0 ||
-    segments.length > 4 ||
-    segments.some(
-      (segment) => !segment || segment === "." || segment === ".." || !SLUG_RE.test(segment),
-    )
-  ) {
-    throw apiError(400, `ref 不合法：${decoded}`, "INVALID_PARAM");
+  if (segments.length === 0 || segments.length > 4 || segments.some((segment) => !segment || !SLUG_RE.test(segment))) {
+    throw apiError(400, `${label} 不合法：${decoded}`, "INVALID_PARAM");
   }
   return segments.join("/");
 }
@@ -117,4 +120,102 @@ export function pickString(...values: unknown[]): string | undefined {
 
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+export function stringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is string => typeof item === "string")
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+export function optionalStringArray(value: unknown, label: string): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
+    throw apiError(400, `${label} 必須為字串陣列`, "INVALID_BODY");
+  }
+  return (value as string[]).map((item) => item.trim()).filter(Boolean);
+}
+
+export function readExpectedSha256(c: Context, body: Record<string, unknown>): string | undefined {
+  const rawBody = pickString(body.expected_sha256, body.expectedSha256);
+  const header = c.req.header("if-match");
+  let value = rawBody ?? header;
+  if (!value) return undefined;
+  value = value.trim();
+  if (value.startsWith("W/")) value = value.slice(2).trim();
+  if (value.startsWith('"') && value.endsWith('"')) value = value.slice(1, -1);
+  if (value.startsWith("sha256:")) value = value.slice(7);
+  value = value.trim();
+  return value.length > 0 ? value : undefined;
+}
+
+export function assertFileSha(
+  rawContent: string,
+  expectedSha256: string | undefined,
+  label: string,
+): string {
+  const actual = sha256Text(rawContent);
+  if (expectedSha256 !== undefined && expectedSha256 !== actual) {
+    // 透過 yaml-guard 的 assertExpectedSha256 統一回 ConflictError(409)
+    assertExpectedSha256(rawContent, expectedSha256, label);
+  }
+  return actual;
+}
+
+export function writeTextAtomic(filePath: string, content: string): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+  fs.writeFileSync(tmp, content, "utf8");
+  fs.renameSync(tmp, filePath);
+}
+
+export function writeJsonAtomic(filePath: string, value: unknown): void {
+  writeTextAtomic(filePath, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+export function requireTenantDir(deps: { tenantsRoot: string }, tenant: string): string {
+  const dir = path.join(deps.tenantsRoot, tenant);
+  if (!fs.existsSync(path.join(dir, "tenant.yaml"))) {
+    throw apiError(404, `找不到租戶：${tenant}`, "NOT_FOUND");
+  }
+  return dir;
+}
+
+export function requireBrandDir(
+  deps: { tenantsRoot: string },
+  tenant: string,
+  brandId: string,
+): string {
+  requireTenantDir(deps, tenant);
+  const dir = path.join(deps.tenantsRoot, tenant, "brands", brandId);
+  if (!fs.existsSync(path.join(dir, "brand.yaml"))) {
+    throw apiError(404, `找不到品牌：${tenant}/${brandId}`, "NOT_FOUND");
+  }
+  return dir;
+}
+
+/** 確保相對路徑不逃出 root，並拒絕對稱連結越界（若已存在）。 */
+export function resolveInside(rootDir: string, relPath: string, label = "path"): string {
+  if (!relPath || relPath.includes("\u0000") || path.isAbsolute(relPath)) {
+    throw apiError(400, `${label} 不合法`, "PATH_TRAVERSAL");
+  }
+  const parts = relPath.replace(/\\/g, "/").split("/");
+  if (parts.some((part) => part === "..")) {
+    throw apiError(400, `${label} 不合法`, "PATH_TRAVERSAL");
+  }
+  const rootAbs = path.resolve(rootDir);
+  const abs = path.resolve(rootAbs, relPath);
+  if (abs !== rootAbs && !abs.startsWith(rootAbs + path.sep)) {
+    throw apiError(400, `${label} 不合法`, "PATH_TRAVERSAL");
+  }
+  if (fs.existsSync(abs)) {
+    const realRoot = fs.realpathSync(rootAbs);
+    const realAbs = fs.realpathSync(abs);
+    if (realAbs !== realRoot && !realAbs.startsWith(realRoot + path.sep)) {
+      throw apiError(403, `${label} 跨越目錄邊界`, "PATH_TRAVERSAL");
+    }
+  }
+  return abs;
 }
