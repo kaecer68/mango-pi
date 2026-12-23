@@ -118,6 +118,67 @@ describe("M10A 模組 1：唯寫憑證庫與安全 API", () => {
     expect(cleared.credential.configured).toBe(false);
     expect(cleared.credential.source).toBe("none");
   });
+
+  it("內建包含 commandcode、deepinfra 與 openrouter，並支援預設模型與各自 /models 刷新", async () => {
+    const calledUrls: string[] = [];
+    const mockFetcher = (async (input: any) => {
+      const url = String(input);
+      calledUrls.push(url);
+      return {
+        status: 200,
+        ok: true,
+        json: async () => ({
+          data: [{ id: url.includes("commandcode") ? "commandcode/live-model" : "deepinfra/live-model" }],
+        }),
+      };
+    }) as unknown as typeof fetch;
+    const { app, credentialsPath } = setupProviderTest(mockFetcher);
+    saveProviderCredential("commandcode", "sk-cc-test-key", credentialsPath);
+    saveProviderCredential("deepinfra", "sk-di-test-key", credentialsPath);
+
+    const res = await jsonRequest(app, "/api/setup/providers");
+    expect(res.status).toBe(200);
+    const byId = new Map<string, any>(res.body.providers.map((p: any) => [p.id, p]));
+
+    const cc = byId.get("commandcode");
+    expect(cc).toBeTruthy();
+    expect(cc.base_url).toBe("https://api.commandcode.ai/provider/v1");
+    expect(cc.supports_refresh).toBe(true);
+    expect(cc.env_vars).toEqual(["COMMANDCODE_API_KEY", "COMMAND_CODE_API_KEY"]);
+    expect(cc.models.some((m: any) => m.id === "deepseek/deepseek-v4.1-flash")).toBe(true);
+
+    const di = byId.get("deepinfra");
+    expect(di).toBeTruthy();
+    expect(di.base_url).toBe("https://api.deepinfra.com/v1/openai");
+    expect(di.supports_refresh).toBe(true);
+    expect(di.env_vars).toEqual(["DEEPINFRA_API_KEY"]);
+    expect(di.models.some((m: any) => m.id === "deepseek-ai/DeepSeek-V4.1-Flash-1214")).toBe(true);
+
+    const or = byId.get("openrouter");
+    expect(or).toBeTruthy();
+    expect(or.base_url).toBe("https://openrouter.ai/api/v1");
+    expect(or.supports_refresh).toBe(true);
+    expect(or.env_vars).toEqual(["OPENROUTER_API_KEY"]);
+
+    const ccRefresh = await jsonRequest(app, "/api/setup/providers/commandcode/refresh", {
+      method: "POST",
+      body: "{}",
+    });
+    expect(ccRefresh.status).toBe(200);
+    expect(ccRefresh.body.refresh_mode).toBe("live_api");
+    expect(ccRefresh.body.models.some((m: any) => m.id === "commandcode/live-model")).toBe(true);
+
+    const diRefresh = await jsonRequest(app, "/api/setup/providers/deepinfra/refresh", {
+      method: "POST",
+      body: "{}",
+    });
+    expect(diRefresh.status).toBe(200);
+    expect(diRefresh.body.refresh_mode).toBe("live_api");
+    expect(diRefresh.body.models.some((m: any) => m.id === "deepinfra/live-model")).toBe(true);
+
+    expect(calledUrls).toContain("https://api.commandcode.ai/provider/v1/models");
+    expect(calledUrls).toContain("https://api.deepinfra.com/v1/openai/models");
+  });
 });
 
 describe("M10A 模組 2：模型列表刷新", () => {

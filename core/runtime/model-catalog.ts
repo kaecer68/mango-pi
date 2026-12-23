@@ -280,20 +280,31 @@ function capabilitiesList(flags: {
 
 function builtinModelsFor(definition: ProviderDefinition): ProviderModelSeed[] {
   if (definition.kind === "image") return definition.defaultModels ?? [];
+  const merged = new Map<string, ProviderModelSeed>();
   try {
     const rawModels = getModels(definition.id as any) as unknown as Array<Record<string, any>>;
-    if (!Array.isArray(rawModels)) return [];
-    return rawModels.map((model) => ({
-      id: String(model.id),
-      name: typeof model.name === "string" ? model.name : String(model.id),
-      ...(Array.isArray(model.input) ? { input: model.input } : {}),
-      ...(typeof model.reasoning === "boolean" ? { reasoning: model.reasoning } : {}),
-      ...(typeof model.contextWindow === "number" ? { context_window: model.contextWindow } : {}),
-      ...(typeof model.maxTokens === "number" ? { max_tokens: model.maxTokens } : {}),
-    })) as ProviderModelSeed[];
+    if (Array.isArray(rawModels)) {
+      for (const model of rawModels) {
+        const id = String(model.id);
+        merged.set(id, {
+          id,
+          name: typeof model.name === "string" ? model.name : id,
+          ...(Array.isArray(model.input) ? { input: model.input } : {}),
+          ...(typeof model.reasoning === "boolean" ? { reasoning: model.reasoning } : {}),
+          ...(typeof model.contextWindow === "number" ? { context_window: model.contextWindow } : {}),
+          ...(typeof model.maxTokens === "number" ? { max_tokens: model.maxTokens } : {}),
+        } as ProviderModelSeed);
+      }
+    }
   } catch {
-    return [];
+    // ignore unknown pi-ai provider
   }
+  for (const seed of definition.defaultModels ?? []) {
+    if (!merged.has(seed.id)) {
+      merged.set(seed.id, seed);
+    }
+  }
+  return [...merged.values()];
 }
 
 function stringArray(value: unknown): string[] | undefined {

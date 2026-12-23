@@ -179,6 +179,12 @@ function providerDefaults(provider: string): { api: Api; baseUrl: string } {
       return { api: "openai-completions", baseUrl: "https://api.moonshot.cn/v1" };
     case "opencode-go":
       return { api: "openai-completions", baseUrl: "https://opencode.ai/zen/go/v1" };
+    case "commandcode":
+      return { api: "openai-completions", baseUrl: "https://api.commandcode.ai/provider/v1" };
+    case "deepinfra":
+      return { api: "openai-completions", baseUrl: "https://api.deepinfra.com/v1/openai" };
+    case "openrouter":
+      return { api: "openai-completions", baseUrl: "https://openrouter.ai/api/v1" };
     case "custom-openai":
       return { api: "openai-completions", baseUrl: "http://127.0.0.1:8080/v1" };
     case "openai":
