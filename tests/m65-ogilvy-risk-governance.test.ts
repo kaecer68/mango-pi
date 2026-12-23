@@ -56,6 +56,24 @@ describe("M6.5 模組 1：risk_appetite 與 buildBrandNonNegotiables", () => {
     expect(wild).not.toContain("不用誇飾、驚嘆號或恐嚇行銷");
     expect(missing).toContain("進攻破圈");
   });
+
+  it("channel_limits 存在時會注入 Layer 2 品牌不可妥協清單（Gate 1A 前置揭露）", () => {
+    const text = buildBrandNonNegotiables(
+      { brand_id: "nordic-roast", name: "Nordic Roast", risk_appetite: "bold" },
+      {
+        ...rules,
+        channel_limits: {
+          linkedin: { min: 150, max: 300 },
+          threads: { max: 500 },
+          newsletter: { min: 400 },
+        },
+      },
+    );
+    expect(text).toContain("各渠道字數上限（Gate 1A 嚴格檢查）：");
+    expect(text).toContain("linkedin 150–300 字");
+    expect(text).toContain("threads 最多 500 字");
+    expect(text).toContain("newsletter 至少 400 字");
+  });
 });
 
 describe("M6.5 模組 2：Gate 1A L1 BLOCK vs L3 WARN", () => {

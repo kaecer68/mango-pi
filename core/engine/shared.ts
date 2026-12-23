@@ -149,6 +149,21 @@ export function buildBrandNonNegotiables(brand: BrandConfig, rules: GateRules): 
   if (blockedChannels.length > 0) {
     lines.push(`本季禁發渠道：${blockedChannels.join("、")}`);
   }
+  const channelLimitEntries = Object.entries(rules.channel_limits ?? {}).filter(
+    ([, limit]) => limit?.min !== undefined || limit?.max !== undefined,
+  );
+  if (channelLimitEntries.length > 0) {
+    const formatted = channelLimitEntries.map(([ch, limit]) => {
+      if (limit.min !== undefined && limit.max !== undefined) {
+        return `${ch} ${limit.min}–${limit.max} 字`;
+      }
+      if (limit.max !== undefined) {
+        return `${ch} 最多 ${limit.max} 字`;
+      }
+      return `${ch} 至少 ${limit.min} 字`;
+    });
+    lines.push(`各渠道字數上限（Gate 1A 嚴格檢查）：${formatted.join("、")}`);
+  }
   const displayName = brand.entity_rules?.display_name ?? brand.display_name ?? brand.name;
   const alternate = brand.entity_rules?.alternate_name;
   lines.push(`品牌實體寫法：${displayName}${alternate ? `（中文別名僅限「${alternate}」）` : ""}`);
