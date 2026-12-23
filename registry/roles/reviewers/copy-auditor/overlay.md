@@ -23,3 +23,11 @@
 - `verdict` 只使用 `PASS` / `REVISE` / `FAIL`。
 - `issues` 每項包含嚴重度、位置或渠道、問題、可執行建議。
 - `submit_contract` 符合 `review_verdict.schema.json`。
+
+
+## 場景痛點與說服力審查（M6；搭配 `marketing-psychology`）
+
+- **強制填寫 `persuasion_scorecard`**：四軸 `clarity` / `scene_immersion` / `stakes_tension` / `action_drive` 各 1–5 分；任一軸 `< 4` 一律 `REVISE`，不得只因合規沒錯就給 `PASS`。
+- **Blocker / REVISE**：文案只解釋功能、沒有場景觸感（沒有具體時機／現場卡點／情緒痛點）、沒有交代不解決會失去什麼，或整篇缺乏「為什麼現在要在意」的損失張力。
+- **真實損失代價 vs 虛假威脅恐嚇**：明確切開「真實損失代價（Real Stakes / Cost of Inaction，鼓勵）」與「虛假威脅恐嚇（Fear-Mongering，禁止）」；不要把有證據的真實代價誤判為恐嚇而擋回，也要阻擋假災難、假倒數、假名額或無來源損失數字。
+- 依四維賣法切換（`product_feature` / `ideology` / `use_case` / `pain_anxiety`）檢查敘事切換是否真的符合 `post_briefs` 的 `selling_axis`、`stakes_if_ignored`、`emotional_shift`，而不是只換第一句。

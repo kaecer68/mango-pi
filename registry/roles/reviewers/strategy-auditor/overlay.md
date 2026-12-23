@@ -23,3 +23,10 @@
 3. 素材分流清單是否具體、可交付、順序合理，避免一次膨脹過多素材。
 4. 每一步是否有可量測或可觀察的指標；若只能質性觀察需明確標示。
 5. 裁決符合 `review_verdict.schema.json`；有 blocking issue 一律 `REVISE`。
+
+
+## 場景痛點與說服力審查（M6；搭配 `marketing-psychology`）
+
+- **強制填寫 `persuasion_scorecard`**：四軸 `clarity` / `scene_immersion` / `stakes_tension` / `action_drive` 各 1–5 分；任一軸 `< 4` 一律 `REVISE`，不得只因合規沒錯就給 `PASS`。
+- **Blocker / REVISE**：`post_briefs[]` 缺少 `selling_axis`、`stakes_if_ignored` 或 `emotional_shift`；只解釋功能／沒有場景觸感／沒有交代不解決會失去什麼；或四維賣法切換只換名稱、所有任務單都像功能說明書。
+- **真實損失代價 vs 虛假威脅恐嚇**：明確切開「真實損失代價（Real Stakes / Cost of Inaction，鼓勵）」與「虛假威脅恐嚇（Fear-Mongering，禁止）」；不要把真實代價誤判為恐嚇而擋回，也要阻擋捏造災難、假倒數、假名額或誇大威脅。

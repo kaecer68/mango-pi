@@ -5,6 +5,7 @@ stage: CHECKER_COPY
 description: 以 copy-editing Seven Sweeps 審查分流文案，阻擋 AI 味、誇飾與載體違規。
 skills:
 - copy-editing
+- marketing-psychology
 default_model_alias: reasoning-high
 default_max_turns: 10
 role_meta:

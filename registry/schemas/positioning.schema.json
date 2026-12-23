@@ -102,6 +102,80 @@
         "object"
       ],
       "description": "Top 客戶抗拒點與拆彈邏輯"
+    },
+    "trigger_scenes": {
+      "type": "array",
+      "description": "具體觸發場景（時機 → 現場麻煩 → 情緒痛點）",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "scene_id",
+          "trigger_moment",
+          "friction",
+          "emotional_pain"
+        ],
+        "properties": {
+          "scene_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "trigger_moment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "friction": {
+            "type": "string",
+            "minLength": 1
+          },
+          "emotional_pain": {
+            "type": "string",
+            "minLength": 1
+          },
+          "evidence_basis": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "cost_of_inaction": {
+      "type": "array",
+      "description": "不解決此問題的真實商業／時間／信任代價",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "loss_type",
+          "what_user_loses",
+          "concrete_consequence",
+          "real_stakes_line"
+        ],
+        "properties": {
+          "loss_type": {
+            "type": "string",
+            "minLength": 1
+          },
+          "what_user_loses": {
+            "type": "string",
+            "minLength": 1
+          },
+          "concrete_consequence": {
+            "type": "string",
+            "minLength": 1
+          },
+          "real_stakes_line": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "axis_playbook": {
+      "type": [
+        "string",
+        "object"
+      ],
+      "description": "說明為何不能只靠功能說明，必須以主副賣法軸搭配情境與損失張力切入"
     }
   }
 }

@@ -206,6 +206,25 @@
             "items": {
               "type": "string"
             }
+          },
+          "selling_axis": {
+            "type": "string",
+            "enum": [
+              "product_feature",
+              "ideology",
+              "use_case",
+              "pain_anxiety"
+            ]
+          },
+          "stakes_if_ignored": {
+            "type": "string",
+            "minLength": 1,
+            "description": "不解決這件事會白白失去什麼具體代價"
+          },
+          "emotional_shift": {
+            "type": "string",
+            "minLength": 1,
+            "description": "讀者看前狀態 → 看中刺痛警覺 → 看後行動衝動"
           }
         }
       }

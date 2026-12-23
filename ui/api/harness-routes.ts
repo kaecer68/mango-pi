@@ -317,6 +317,73 @@ function guardProposal(
       },
     };
   }
+  if (/買單觸發|觸發句|哪一句實話|點頭|決定試用/.test(trimmed)) {
+    return {
+      reply: "已辨識為買單觸發句情報，建議回填 S1B 定位的 top_objections（買單理由與抗拒拆彈）與情報庫。",
+      proposal: {
+        kind: "backfill_pain_stakes",
+        title: "回填買單觸發句至 S1B",
+        description: trimmed.slice(0, 200),
+        stage_id: "S1B",
+        field: "top_objections",
+        top_objections: [
+          {
+            objection: trimmed,
+            response: "以此買單觸發句作為後續文案與銷售頁的具體對比素材。",
+            source: "harness",
+          },
+        ],
+        entries: [
+          {
+            objection: trimmed,
+            response: "以此買單觸發句作為後續文案與銷售頁的具體對比素材。",
+            source: "harness",
+          },
+        ],
+      },
+    };
+  }
+  if (/不解決|損失了什麼|機會成本|信任成本|真實代價|白白流失|流失了什麼/.test(trimmed)) {
+    const entry = {
+      loss_type: "機會與信任成本",
+      what_user_loses: trimmed,
+      concrete_consequence: trimmed,
+      real_stakes_line: trimmed,
+    };
+    return {
+      reply: "已辨識為不解決的代價情報，建議回填 S1B 定位的 cost_of_inaction 與情報庫。",
+      proposal: {
+        kind: "backfill_pain_stakes",
+        title: "回填不解決的代價至 S1B",
+        description: trimmed.slice(0, 200),
+        stage_id: "S1B",
+        field: "cost_of_inaction",
+        cost_of_inaction: [entry],
+        entries: [entry],
+      },
+    };
+  }
+  if (/真實痛點場景|痛點瞬間|痛點場景|卡住|浪費時間|後悔|工作或生活瞬間/.test(trimmed)) {
+    const entry = {
+      scene_id: `scene_${Date.now()}`,
+      trigger_moment: trimmed,
+      friction: trimmed,
+      emotional_pain: trimmed,
+      evidence_basis: "harness_intel",
+    };
+    return {
+      reply: "已辨識為真實痛點場景情報，建議回填 S1B 定位的 trigger_scenes 與情報庫。",
+      proposal: {
+        kind: "backfill_pain_stakes",
+        title: "回填真實痛點場景至 S1B",
+        description: trimmed.slice(0, 200),
+        stage_id: "S1B",
+        field: "trigger_scenes",
+        trigger_scenes: [entry],
+        entries: [entry],
+      },
+    };
+  }
   if (/抗拒|異議|阻力|太貴|不會用|不知道怎麼|私訊|擔心|不敢|疑慮/.test(trimmed)) {
     return {
       reply: "已辨識為客戶抗拒／私訊阻力，建議回填 S2 抗拒點與拆彈邏輯。",
@@ -548,6 +615,75 @@ export function registerHarnessRoutes(app: Hono, deps: ApiDeps): void {
       }
       return { campaignDir, state, campId };
     };
+
+    if (kind === "backfill_pain_stakes") {
+      const ctx = requireCampaign();
+      const rawField = pickString(proposal.field, proposal.target_field) ?? "";
+      const allowedFields = ["trigger_scenes", "cost_of_inaction", "top_objections"] as const;
+      if (!allowedFields.includes(rawField as (typeof allowedFields)[number])) {
+        throw apiError(400, "backfill_pain_stakes 需要 field：trigger_scenes / cost_of_inaction / top_objections", "INVALID_BODY");
+      }
+      const field = rawField as (typeof allowedFields)[number];
+      const rawPayload = proposal[field] ?? proposal.entries ?? proposal.items ?? proposal.entry;
+      const entries: unknown[] = Array.isArray(rawPayload)
+        ? rawPayload.filter((item) => isPlainObject(item) || typeof item === "string")
+        : isPlainObject(rawPayload) || typeof rawPayload === "string"
+          ? [rawPayload]
+          : [];
+      if (entries.length === 0) {
+        throw apiError(400, `缺少 ${field} 條目`, "INVALID_BODY");
+      }
+      const artPath = path.join(ctx.campaignDir, "artifacts", "02b_positioning.json");
+      const artifactExists = fs.existsSync(artPath);
+      const artifact = readJsonIfExists(artPath);
+      const existing = artifact[field];
+      let next: unknown[];
+      if (Array.isArray(existing)) {
+        next = [...existing];
+      } else if (isPlainObject(existing)) {
+        next = [existing];
+      } else if (typeof existing === "string" && existing.trim()) {
+        next = [existing];
+      } else {
+        next = [];
+      }
+      const keyOf = (item: unknown): string =>
+        isPlainObject(item)
+          ? String(item.scene_id ?? item.loss_type ?? item.objection ?? JSON.stringify(item))
+          : String(item);
+      const seen = new Set(next.map(keyOf));
+      for (const entry of entries) {
+        const key = keyOf(entry);
+        if (!seen.has(key)) {
+          next.push(entry);
+          seen.add(key);
+        }
+      }
+      if (!artifactExists) {
+        fs.mkdirSync(path.dirname(artPath), { recursive: true });
+      }
+      artifact[field] = next;
+      writeJsonAtomic(artPath, artifact);
+      appendIntelBank(ctx.campaignDir, {
+        kind: "pain_stakes",
+        field,
+        entries,
+        artifact: "artifacts/02b_positioning.json",
+      });
+      const response: HarnessApplyResponse = {
+        ok: true,
+        kind,
+        applied: true,
+        result: {
+          file: "artifacts/02b_positioning.json",
+          ...(artifactExists ? {} : { artifact_created: true, note: "02b_positioning.json 原先不存在，已安全建立並寫入條目" }),
+          field,
+          [field]: next,
+          intel_bank: "intel_bank.json",
+        },
+      };
+      return c.json(response);
+    }
 
     if (kind === "backfill_objection") {
       const ctx = requireCampaign();

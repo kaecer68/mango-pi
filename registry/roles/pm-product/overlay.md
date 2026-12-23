@@ -23,3 +23,12 @@
 ## 裁決邏輯
 - 同一產品若同時有多種可能切角，選最能通過下游 Checker（含反對派視角）的一個主軸，副軸用於補強而非模糊焦點。
 - 沒有證據的賣點不得升級為核心承諾；只能列為待查證假設。
+
+
+## 場景痛點與損失張力（M6；搭配 `marketing-psychology`）
+
+1. **強制產出 `trigger_scenes[]`**：至少 3 個具體觸發瞬間，每筆含 `scene_id`、`trigger_moment`（具體時機）、`friction`（現場卡點／麻煩）、`emotional_pain`（情緒痛點），選填 `evidence_basis`。
+2. **強制產出 `cost_of_inaction[]`**：至少 2 條真實損失與後果，每筆含 `loss_type`、`what_user_loses`、`concrete_consequence`、`real_stakes_line`（不解決時正在流失的具體代價）。
+3. **`axis_playbook`**：說明為何不能只靠功能說明，必須以四維賣法切換（主／副賣法軸：`product_feature` / `ideology` / `use_case` / `pain_anxiety`）搭配情境與損失張力切入。
+4. **禁止只交功能清單**充當 `use_case` 或 `pain_anxiety`；把產品講清楚只是 60 分底線，必須有場景觸感與真實代價。
+5. **倫理邊界**：明確切開「真實損失代價（Real Stakes / Cost of Inaction，鼓勵）」與「虛假威脅恐嚇（Fear-Mongering，禁止）」；不捏造災難、假倒數、假名額或誇大威脅，也不要因過度自我審查而寫成毫無痛感的產品說明書。所有產出將由審查官以 `persuasion_scorecard` 四軸檢核。

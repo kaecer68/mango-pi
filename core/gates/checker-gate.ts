@@ -107,6 +107,9 @@ export async function runCheckerGate(options: CheckerGateOptions): Promise<Check
       ? ["", `## 圖片附件`, `已附上 ${options.attachments.length} 張圖片（見使用者訊息中的 image 附件），請直接檢視後審查。`]
       : []),
     "",
+    "## 說服力計分卡（必填）",
+    "請審查官務必填寫 `persuasion_scorecard`（`clarity` / `scene_immersion` / `stakes_tension` / `action_drive`，各 1–5 分；任一軸 `< 4` 必須回傳 `REVISE`，不得僅因合規沒錯就給 `PASS`）。",
+    "",
     "請依角色 overlay 進行審查，完成後呼叫 submit_contract 提交審查契約（verdict 只能是 PASS / REVISE / FAIL）。",
   ].join("\n");
 
@@ -131,13 +134,43 @@ export async function runCheckerGate(options: CheckerGateOptions): Promise<Check
 
   const contract = (run.contract?.data ?? null) as Record<string, unknown> | null;
   const verdictRaw = contract?.verdict;
-  const verdict =
+  let verdict: "PASS" | "REVISE" | "FAIL" | undefined =
     verdictRaw === "PASS" || verdictRaw === "REVISE" || verdictRaw === "FAIL"
       ? verdictRaw
       : undefined;
   const issues = Array.isArray(contract?.issues)
     ? (contract?.issues as CheckerIssue[])
     : [];
+
+  const scorecard = contract?.persuasion_scorecard;
+  if (
+    contract &&
+    scorecard &&
+    typeof scorecard === "object" &&
+    !Array.isArray(scorecard) &&
+    verdict === "PASS"
+  ) {
+    const dimensions = ["clarity", "scene_immersion", "stakes_tension", "action_drive"] as const;
+    const below: string[] = [];
+    for (const dimension of dimensions) {
+      const rawScore = (scorecard as Record<string, unknown>)[dimension];
+      const score = typeof rawScore === "number" ? rawScore : Number(rawScore);
+      if (!Number.isFinite(score) || score < 4) {
+        below.push(`${dimension}=${rawScore === undefined ? "missing" : String(rawScore)}`);
+      }
+    }
+    if (below.length > 0) {
+      verdict = "REVISE";
+      issues.push({
+        severity: "blocker",
+        category: "persuasion_scorecard_below_threshold",
+        message: `說服力計分卡未達標（任一軸需 >= 4）：${below.join("、")}，已強制降級為 REVISE。`,
+        suggestion: "請針對低分維度補強具體觸發場景、不解決的真實代價與行動動機，避免只做功能說明。",
+      });
+      contract.verdict = "REVISE";
+      contract.issues = issues;
+    }
+  }
   return {
     status: run.status,
     ...(verdict ? { verdict } : {}),

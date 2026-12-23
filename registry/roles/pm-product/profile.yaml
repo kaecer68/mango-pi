@@ -6,6 +6,7 @@ description: 定義主／副四維賣法軸、核心承諾、證據鏈、SKU 門
 skills:
 - product-marketing
 - offers
+- marketing-psychology
 default_model_alias: reasoning-high
 default_max_turns: 14
 role_meta:

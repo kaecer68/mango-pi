@@ -44,31 +44,33 @@ stages:
   - id: S1B_PM_PRODUCT
     name: 產品經理：產品價值與賣法定義
     role: pm-product
-    skills: [product-marketing, offers]
+    skills: [product-marketing, offers, marketing-psychology]
     requires_contracts: [product_catalog@v1, macro_market@v1]
     provides: positioning@v1
     schema: positioning.schema.json
     artifact: 02b_positioning.json
     pointer_fields: [report_path]
     checker_role: reviewers/positioning-auditor
-    checker_skills: [marketing-council]
+    checker_skills: [marketing-council, marketing-psychology]
     deterministic_gate: false
     human_gate: false
     gate_group: strategy_sheet
     model_alias: reasoning-high
     instructions: |
       請完成 S1B（產品經理）：單品定位與四維賣法主／副軸，補齊 proof_chain、sku_structure、top_objections，產出定位契約併入策略確認單。
+      1. 依 marketing-psychology 強制產出 trigger_scenes[]（至少 3 個：trigger_moment、friction、emotional_pain）、cost_of_inaction[]（至少 2 條：loss_type、what_user_loses、concrete_consequence、real_stakes_line）與 axis_playbook，不得只交功能清單充當 use_case 或 pain_anxiety。
+      2. 明確切開「真實損失代價（Real Stakes / Cost of Inaction，鼓勵）」與「虛假威脅恐嚇（Fear-Mongering，禁止）」；產出由審查官以 persuasion_scorecard 四軸檢核。
   - id: S2_STRATEGY
     name: 行銷企劃：導流、說服架構與分發作戰藍圖（策略確認單）
     role: strategist
-    skills: [marketing-plan, content-strategy, launch]
+    skills: [marketing-plan, content-strategy, launch, marketing-psychology]
     requires_contracts: [positioning@v1]
     provides: campaign_plan@v1
     schema: campaign_plan.schema.json
     artifact: 03_campaign_plan.json
     pointer_fields: [report_path]
     checker_role: reviewers/strategy-auditor
-    checker_skills: [marketing-plan, content-strategy]
+    checker_skills: [marketing-plan, content-strategy, marketing-psychology]
     deterministic_gate: false
     human_gate: true
     gate_group: strategy_sheet
@@ -78,17 +80,19 @@ stages:
       1. 每個渠道必須指定具體平台（threads / facebook / linkedin / instagram / blog_seo / landing_page / line_oa 等）與 awareness_stage（冷流量 cold_unaware / cold_problem_aware、溫熱流量 warm_solution_aware / hot_product_aware），並填 single_goal 與 single_cta。
       2. 必填 post_briefs[]：每則交給 S3 的貼文／圖卡／輪播／短影音要有 brief_id、platform、carrier_type、awareness_stage、cold_category_line（陌生人不用背景知識也看得懂的品類白話定義）、reader_pain_hook、single_goal、single_cta、max_links、forbidden_in_post，並以 Cold-Reader 3 秒盲測與陌生人視角自我檢查。
       3. 社群貼文（social_post）的 max_links 必須為 0 或 1（最多 1 條連結），禁止隱私／法務連結塞入社群貼文，也不得要求雙重 CTA；隱私／條款／退款連結只放站內銷售頁與 FAQ。
+      4. 依 marketing-psychology，post_briefs[] 每則必須填入 selling_axis（product_feature / ideology / use_case / pain_anxiety）並落實四維賣法切換、stakes_if_ignored（不解決會白白失去什麼具體代價）與 emotional_shift（看前狀態 → 看中刺痛警覺 → 看後行動衝動）。
+      5. 明確切開「真實損失代價（Real Stakes / Cost of Inaction，鼓勵）」與「虛假威脅恐嚇（Fear-Mongering，禁止）」；不得因過度自我審查而寫成沒有痛感的功能說明書，審查官會以 persuasion_scorecard 四軸檢核。
   - id: S3_COPY
     name: 文案設計：依載體分流文案與腳本
     role: copywriter
-    skills: [copywriting, social]
+    skills: [copywriting, social, marketing-psychology]
     requires_contracts: [positioning@v1, campaign_plan@v1]
     provides: copy_bundle@v1
     schema: copy_bundle.schema.json
     artifact: 04_copy_bundle.json
     pointer_fields: ["copy_items[].content_path"]
     checker_role: reviewers/copy-auditor
-    checker_skills: [copy-editing]
+    checker_skills: [copy-editing, marketing-psychology]
     deterministic_gate: true
     human_gate: true
     model_alias: creative-copy
@@ -98,6 +102,8 @@ stages:
       1. 嚴格遵守 Cold-Reader 3 秒盲測：前 3 行～中段需用白話交代品類（可沿用 S2 post_briefs 的 cold_category_line）與陌生人痛點，不得預設讀者知道品牌背景。
       2. 每個 copy_items[] 必須填 platform、awareness_stage、single_goal、cold_category_statement、cta_count；並遵守 S2 post_briefs 的 single_goal、single_cta、max_links。
       3. 每則社群貼文（social_post）只能有 1 個目的＋最多 1 條連結（max_links <= 1），禁止隱私／法務連結塞入社群貼文，不可同時塞教學頁＋註冊頁＋隱私頁或雙重 CTA。
+      4. 依 marketing-psychology 與四維賣法寫作切換器（Axis-Specific Persuasion Formula）決定每篇敘事：product_feature / ideology / use_case / pain_anxiety；把產品講清楚只是 60 分底線，依 post_briefs 的 selling_axis、stakes_if_ignored、emotional_shift 寫出場景觸感與真實代價。
+      5. 明確切開「真實損失代價（Real Stakes / Cost of Inaction，鼓勵）」與「虛假威脅恐嚇（Fear-Mongering，禁止）」；文案將由 copy-auditor 以 persuasion_scorecard 四軸檢核，任一軸 < 4 會強制 REVISE。
   - id: S4_CREATIVE
     name: 視覺構想與 Art Brief
     role: art-director

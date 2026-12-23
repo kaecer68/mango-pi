@@ -6,6 +6,7 @@ description: 檢核導流、說服架構、載體指令與分發排程是否和�
 skills:
 - marketing-plan
 - content-strategy
+- marketing-psychology
 default_model_alias: reasoning-high
 default_max_turns: 10
 role_meta:

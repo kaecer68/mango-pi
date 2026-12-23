@@ -53,6 +53,41 @@
           }
         }
       }
+    },
+    "persuasion_scorecard": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "clarity",
+        "scene_immersion",
+        "stakes_tension",
+        "action_drive"
+      ],
+      "properties": {
+        "clarity": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5
+        },
+        "scene_immersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5
+        },
+        "stakes_tension": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5
+        },
+        "action_drive": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5
+        },
+        "notes": {
+          "type": "string"
+        }
+      }
     }
   }
 }

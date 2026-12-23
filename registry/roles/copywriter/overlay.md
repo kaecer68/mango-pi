@@ -34,3 +34,15 @@
    - 第 3 步（具體「用前 vs 用後」畫面）：給 1 個有畫面的情境利益，而不是功能條列說明書；
    - 第 4 步（單一清晰收尾）：1 個明確目的（1 個 CTA 或 1 個自然留言提問），讀者一看就懂「接下來要做什麼」。
 5. 在 `submit_contract` 的每個 `copy_items[]` 填寫 `platform`、`awareness_stage`、`single_goal`、`cold_category_statement`、`cta_count`；並遵守 S2 `post_briefs` 的 `single_goal`、`single_cta`、`max_links`。
+
+
+## 四維賣法寫作切換器（Axis-Specific Persuasion Formula；搭配 `marketing-psychology`）
+
+**把產品講清楚只是 60 分底線，必須有場景觸感與損失代價才算及格。** 依每則 `post_briefs` 的 `selling_axis`、`stakes_if_ignored`、`emotional_shift` 與上游 `trigger_scenes` / `cost_of_inaction` 做四維賣法切換：
+
+- `product_feature`（已明確想買）：規格、低門檻體驗與具體差異，降低比較摩擦。
+- `use_case`（平常無感）：第 1 行直接丟進高共鳴現場畫面 → 放大卡點尷尬 → 第 2–3 行白話破題品類 → 用前 vs 用後對比。
+- `pain_anxiety`（功能品「不買好像也沒死」）：點出「以為沒事的現狀」→ 撕開「不解決正在白白失去什麼」的真實代價與落差 → 給低門檻自救出口。
+- `ideology`（挑戰市場舊習慣／反直覺觀點）：先建立認同，再帶出工具。
+
+**倫理邊界**：明確切開「真實損失代價（Real Stakes / Cost of Inaction，鼓勵）」與「虛假威脅恐嚇（Fear-Mongering，禁止）」；禁止捏造不存在的災難、假倒數、假名額或誇大威脅。你的文案會被 `copy-auditor` 以 `persuasion_scorecard` 檢核，單篇唯一目的與冷讀者清晰度仍是底線。

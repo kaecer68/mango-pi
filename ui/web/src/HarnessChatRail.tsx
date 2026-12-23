@@ -17,6 +17,9 @@ interface ChatMessage {
 
 const QUICK_CHIPS: Record<ChatMode, Array<{ label: string; message: string }>> = {
   intel: [
+    { label: "真實痛點場景", message: "客戶最常在什麼真實工作或生活瞬間卡住、後悔或白白浪費時間？" },
+    { label: "不解決的代價", message: "還沒用我們之前，客戶因為這個問題實際損失了什麼機會、時間或信任成本？" },
+    { label: "買單觸發句", message: "過去哪一句實話或對比，曾讓客戶當場點頭決定試用？" },
     { label: "抗拒點私訊", message: "客戶私訊反映：想試用但擔心導入太麻煩，一直不敢下決定" },
     { label: "競品動態", message: "競品推出低價方案搶市，客戶開始比較價格" },
     { label: "「高級一點」模糊指令", message: "幫我把圖畫高級一點" },
@@ -34,6 +37,7 @@ function proposalTitle(proposal: HarnessProposal): string {
     proposal.title ||
     ({
       backfill_objection: "回填客戶抗拒點至 S2",
+      backfill_pain_stakes: "回填痛點場景與不解決的代價",
       backfill_market_gap: "回填競品心智空缺至 S1",
       normalize_creative_brief: "正規化模糊創意簡報",
       route_s3_traffic: "駁回改圖，轉回 S3 補強導流",
@@ -48,6 +52,12 @@ function proposalDesc(proposal: HarnessProposal): string {
   if (proposal.description) return String(proposal.description);
   if (proposal.kind === "backfill_objection") {
     return String(proposal.objection ?? proposal.text ?? "將一手客戶阻力寫入定位抗拒點與情報庫。");
+  }
+  if (proposal.kind === "backfill_pain_stakes") {
+    const field = String(proposal.field ?? "");
+    if (field === "trigger_scenes") return "將真實痛點場景回填 S1B positioning 的 trigger_scenes 與情報庫。";
+    if (field === "cost_of_inaction") return "將不解決的代價回填 S1B positioning 的 cost_of_inaction 與情報庫。";
+    return "將買單觸發句回填 S1B positioning 的 top_objections 與情報庫。";
   }
   if (proposal.kind === "backfill_market_gap") {
     return String(proposal.mental_gap ?? proposal.text ?? "更新市場總監的競品心智空缺。");

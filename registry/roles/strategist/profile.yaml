@@ -7,6 +7,7 @@ skills:
 - marketing-plan
 - content-strategy
 - launch
+- marketing-psychology
 default_model_alias: reasoning-high
 default_max_turns: 14
 role_meta:

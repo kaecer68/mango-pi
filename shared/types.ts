@@ -809,6 +809,7 @@ export interface HarnessSnapshot {
 export interface HarnessProposal {
   kind:
     | "backfill_objection"
+    | "backfill_pain_stakes"
     | "backfill_market_gap"
     | "normalize_creative_brief"
     | "route_s3_traffic"

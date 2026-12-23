@@ -22,6 +22,7 @@ export const CORE_SKILL_WHITELIST = [
   "marketing-loops",
   "analytics",
   "ab-testing",
+  "marketing-psychology",
 ] as const;
 
 export type CoreSkillName = (typeof CORE_SKILL_WHITELIST)[number];

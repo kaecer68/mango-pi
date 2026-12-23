@@ -5,6 +5,7 @@ stage: CHECKER_POSITIONING
 description: 以 marketing-council 審查市場方向、賣法定位與證據鏈，必須提出至少一位反對派視角。
 skills:
 - marketing-council
+- marketing-psychology
 default_model_alias: reasoning-high
 default_max_turns: 10
 role_meta:

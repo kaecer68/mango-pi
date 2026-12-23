@@ -1096,7 +1096,10 @@ export class CampaignEngine {
       pipeline.max_auto_revisions ??
       this.mktConfig.defaults?.max_auto_revisions ??
       2;
-    const totalAttempts = maxRevisions + 1;
+    const maxGate1aRetries = 2;
+    const maxTotalAttempts = maxRevisions + maxGate1aRetries + 1;
+    let gate1aBlocks = 0;
+    let checkerRevisions = 0;
     const breakerConfig = {
       maxTurns:
         stageDef.max_turns ?? tenant.default_budget?.max_turns ?? DEFAULT_MAKER_MAX_TURNS,
@@ -1110,7 +1113,7 @@ export class CampaignEngine {
     };
 
     const localFeedback: RevisionNote[] = [...stageState.revision_notes];
-    for (let attempt = 1; attempt <= totalAttempts; attempt += 1) {
+    for (let attempt = 1; attempt <= maxTotalAttempts; attempt += 1) {
       if (abortSignal?.aborted) {
         this.markStageInterrupted(stageState, sandbox, state);
         return;
@@ -1285,11 +1288,12 @@ export class CampaignEngine {
             verdict: "BLOCK",
             note,
           });
-          if (attempt < totalAttempts) continue;
+          gate1aBlocks += 1;
+          if (gate1aBlocks <= maxGate1aRetries && attempt < maxTotalAttempts) continue;
           stageState.status = "waiting_gate";
           stageState.output_paths = outputPaths;
           stageState.output_hashes = outputHashes;
-          stageState.last_error = "Gate 1A 阻擋且已達自動修訂上限，待人工裁決";
+          stageState.last_error = `Gate 1A 阻擋且已達機械重試上限（${gate1aBlocks} 次），待人工裁決`;
           this.saveCampaignState(sandbox, state);
           return;
         }
@@ -1422,11 +1426,12 @@ export class CampaignEngine {
           const note = `Checker ${checkerResult.verdict}: ${checkerResult.summary ?? ""}\n${issueLines}`;
           stageState.revision_notes.push({ at: nowIso(), source: "checker", note, attempt });
           localFeedback.push({ at: nowIso(), source: "checker", note, attempt });
-          if (attempt < totalAttempts) continue;
+          checkerRevisions += 1;
+          if (checkerRevisions <= maxRevisions && attempt < maxTotalAttempts) continue;
           stageState.status = "waiting_gate";
           stageState.output_paths = outputPaths;
           stageState.output_hashes = outputHashes;
-          stageState.last_error = "Checker 未通過且已達自動修訂上限，待人工裁決";
+          stageState.last_error = `Checker 未通過且已達自動修訂上限（已修訂 ${checkerRevisions} 次），待人工裁決`;
           this.saveCampaignState(sandbox, state);
           return;
         }

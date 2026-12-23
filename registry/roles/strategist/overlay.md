@@ -26,3 +26,11 @@
 2. **標註受眾認知溫層（`awareness_stage`）**：明確區分冷流量陌生人（`cold_unaware` / `cold_problem_aware`，從未聽過品牌、也沒在找這類工具）與溫／熱流量（`warm_solution_aware` / `hot_product_aware`，主動搜尋或比較中）。
 3. **必填 `post_briefs[]`（單篇任務單）**：每則交給 S3 文案的社群貼文／圖卡／輪播／短影音，必須寫明 `brief_id`、`platform`、`carrier_type`、`awareness_stage`、`cold_category_line`（不靠任何背景知識就能看懂的品類白話定義）、`reader_pain_hook`、`single_goal`（唯一目的）、`single_cta`、`max_links` 與 `forbidden_in_post`；並以 Cold-Reader 3 秒盲測與陌生人視角檢查每則任務單是否看得懂品類與目的。
 4. **社群短貼文單目的＋零法務汙染紀律**：社群貼文（`social_post`）的 `max_links` 必須設為 **0 或 1**（最多 1 條連結，或純互動提問）；**嚴禁要求 S3 在社群貼文內附加隱私／法務連結或雙重 CTA**（禁止隱私／法務連結塞入社群貼文；隱私／條款／退款連結一律放在站內銷售頁頁尾與 FAQ）。
+
+
+## 場景痛點與損失張力分配（M6；搭配 `marketing-psychology`）
+
+- `post_briefs[]` 每則必須填入 `selling_axis`（`product_feature` / `ideology` / `use_case` / `pain_anxiety`）、`stakes_if_ignored`（不解決會白白失去什麼具體代價）與 `emotional_shift`（讀者看前狀態 → 看中刺痛警覺 → 看後行動衝動），把上游痛點場景與真實損失代價精準分配給每則載體。
+- 依四維賣法切換每個任務單的敘事角度，禁止每則都寫成功能說明書；`use_case` 與 `pain_anxiety` 必須承接 S1B 的 `trigger_scenes` 與 `cost_of_inaction`。
+- 明確切開「真實損失代價（Real Stakes / Cost of Inaction，鼓勵）」與「虛假威脅恐嚇（Fear-Mongering，禁止）」：不捏造災難、假倒數、假名額或誇大威脅，也不因過度自我審查而抽掉真實代價。
+- 你的企劃會由 `strategy-auditor` 以 `persuasion_scorecard` 檢核；只解釋功能、沒有場景觸感或沒有交代不解決會失去什麼，會被列為 Blocker。
