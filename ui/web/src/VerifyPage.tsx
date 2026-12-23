@@ -42,6 +42,34 @@ const TRIGGER_LABELS: Record<string, string> = {
   product_launch: "新品推廣",
 };
 
+const ASSET_TYPE_LABELS: Record<string, string> = {
+  poster: "海報",
+  social_graphic: "社群圖卡",
+  blog_illustration: "文章配圖",
+  product_mockup: "產品示意",
+  comic_4panel: "四格漫畫",
+};
+
+const LAYOUT_FAMILY_LABELS: Record<string, string> = {
+  full_bleed_scrim: "滿版遮罩",
+  editorial_split: "編輯分欄",
+  floating_card: "浮動卡片",
+  typographic_hero: "字體主視覺",
+  comic_4panel_grid: "四格漫畫 2×2",
+};
+
+const RENDER_STRATEGY_LABELS: Record<string, string> = {
+  direct_image: "直出圖",
+  hybrid_bg_plus_layout: "底圖＋排版",
+  ai_native_poster: "AI 直出圖文",
+};
+
+const VLM_VERDICT_LABELS: Record<string, string> = {
+  PASS: "通過",
+  REVISE: "建議修改",
+  FAIL: "不通過",
+};
+
 const AXIS_LABELS: Record<string, string> = {
   product_feature: "產品功能",
   use_case: "應用場景",
@@ -351,6 +379,8 @@ export function VerifyPage() {
   const brand = selectedBrandId;
   const campId = selectedCampaignId;
   const canOperate = Boolean(ten && brand && campId);
+  const fileUrl = (rel: string) =>
+    `/files/${encodeURIComponent(ten ?? "")}/${rel.split("/").map(encodeURIComponent).join("/")}`;
 
   const refreshEverything = async () => {
     await refreshAll();
@@ -542,6 +572,9 @@ export function VerifyPage() {
   const briefItems = Array.isArray(artifactObj.brief_items)
     ? (artifactObj.brief_items as ArtBriefItemDto[])
     : [];
+  const productionItems = Array.isArray(artifactObj.items)
+    ? (artifactObj.items as Array<Record<string, unknown>>)
+    : [];
   const reviews = stageDetail?.reviews ?? [];
   const gate1a = (stageDetail?.gate1a ?? null) as Record<string, unknown> | null;
 
@@ -591,6 +624,24 @@ export function VerifyPage() {
       await api.reviseArtBriefItem(ten, brand, campId, item.brief_id, note);
       setBriefNotice(`已僅退回 ${item.brief_id}（其他卡片保留）`);
       setBriefNotes((prev) => ({ ...prev, [item.brief_id]: "" }));
+      await refreshEverything();
+    } catch (caught) {
+      setBriefError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBriefBusyId(null);
+    }
+  };
+
+  const reviseProductionItem = async (briefId: string) => {
+    if (!canOperate || briefBusyId) return;
+    const note = (briefNotes[briefId] || "").trim() || `S5 成品退回：請依 VLM 品檢意見重做 ${briefId}。`;
+    setBriefBusyId(briefId);
+    setBriefError(null);
+    setBriefNotice(null);
+    try {
+      await api.reviseArtBriefItem(ten, brand, campId, briefId, note);
+      setBriefNotice(`已將 ${briefId} 退回 S4 重做（其他卡片保留）`);
+      setBriefNotes((prev) => ({ ...prev, [briefId]: "" }));
       await refreshEverything();
     } catch (caught) {
       setBriefError(caught instanceof Error ? caught.message : String(caught));
@@ -1128,8 +1179,17 @@ export function VerifyPage() {
                       <div className="card card-sm stack" key={item.brief_id} style={{ gap: 8 }}>
                         <div className="between">
                           <strong>{item.brief_id}</strong>
-                          <span className="pill">{item.asset_type || "asset"}</span>
+                          <span className="pill">{ASSET_TYPE_LABELS[item.asset_type ?? ""] ?? item.asset_type ?? "素材"}</span>
                         </div>
+                        <div className="tiny">
+                          排版：{LAYOUT_FAMILY_LABELS[String(item.layout_grammar?.family ?? "")] ?? String(item.layout_grammar?.family ?? "未指定")}
+                        </div>
+                        {(item.derived_from_master_id || item.source_item_id) && (
+                          <div className="row">
+                            {item.derived_from_master_id && <span className="pill">來源母本：{item.derived_from_master_id}</span>}
+                            {item.source_item_id && <span className="pill">來源派生：{item.source_item_id}</span>}
+                          </div>
+                        )}
                         <div className="field">
                           <label>渲染策略</label>
                           <select
@@ -1178,6 +1238,31 @@ export function VerifyPage() {
                         <div className="tiny">
                           {item.visual_concept ? JSON.stringify(item.visual_concept).slice(0, 120) : "尚無 visual_concept"}
                         </div>
+                        {Array.isArray(item.comic_panels) && item.comic_panels.length > 0 && (
+                          <div className="stack" style={{ gap: 6 }}>
+                            <div className="tiny">四格分鏡預覽（2×2）</div>
+                            <div className="grid-2" style={{ gap: 6 }}>
+                              {item.comic_panels.map((panel, idx) => (
+                                <div
+                                  key={idx}
+                                  className="card-sm"
+                                  style={{ background: "rgba(0,0,0,0.22)", border: "1px solid var(--border)", borderRadius: 8, padding: 8 }}
+                                >
+                                  <div className="between">
+                                    <strong className="tiny">第 {String(panel.panel_no ?? idx + 1)} 格</strong>
+                                    <span className="pill">{String(panel.beat ?? "")}</span>
+                                  </div>
+                                  <div className="tiny" style={{ marginTop: 4 }}>畫面：{String(panel.scene_visual ?? "")}</div>
+                                  <div className="tiny" style={{ marginTop: 4 }}>字幕：{String(panel.caption ?? "")}</div>
+                                  <div className="tiny" style={{ marginTop: 4 }}>對話：{String(panel.dialogue_or_vo ?? "")}</div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                        {Boolean(item.storyboard_bridge) && (
+                          <div className="tiny">已附影音分鏡銜接摘要</div>
+                        )}
                         <div className="row">
                           <button
                             type="button"
@@ -1217,7 +1302,146 @@ export function VerifyPage() {
             </div>
           )}
 
-          {activeStageId !== "S3_COPY" && activeStageId !== "S4_CREATIVE" && stageDetail && (
+          {activeStageId === "S5_PRODUCTION" && stageDetail && (
+            <div className="stack">
+              <div className="block-tag">成品預覽與 VLM 品檢</div>
+              {briefNotice && <div className="banner banner-green"><span>{briefNotice}</span></div>}
+              {briefError && <div className="banner banner-red"><span>{briefError}</span></div>}
+              {productionItems.length === 0 ? (
+                <div className="sub">尚未產生渲染成品；請先完成 S4 視覺構想並執行 S5 渲染關卡。</div>
+              ) : (
+                <div className="grid-2">
+                  {productionItems.map((item) => {
+                    const briefId = String(item.brief_id ?? "");
+                    const assetType = String(item.asset_type ?? "");
+                    const finalRel = typeof item.final_path === "string" ? item.final_path : "";
+                    const backgroundRel = typeof item.background_path === "string" ? item.background_path : "";
+                    const finalUrl = finalRel
+                      ? fileUrl(`campaigns/${brand ?? ""}/${campId ?? ""}/${finalRel}`)
+                      : "";
+                    const backgroundUrl = backgroundRel
+                      ? fileUrl(`campaigns/${brand ?? ""}/${campId ?? ""}/${backgroundRel}`)
+                      : "";
+                    const verdict = String(item.vlm_verdict ?? "");
+                    const verdictClass =
+                      verdict === "PASS" ? "pill-green" : verdict === "REVISE" ? "pill-amber" : verdict === "FAIL" ? "pill-red" : "";
+                    const issues = Array.isArray(item.vlm_issues)
+                      ? (item.vlm_issues as Array<Record<string, unknown>>)
+                      : [];
+                    const flags = (item.vlm_flags ?? {}) as Record<string, unknown>;
+                    const masterId =
+                      typeof item.master_id === "string"
+                        ? item.master_id
+                        : typeof item.derived_from_master_id === "string"
+                          ? item.derived_from_master_id
+                          : "";
+                    const sourceItemId =
+                      typeof item.item_id === "string"
+                        ? item.item_id
+                        : typeof item.source_item_id === "string"
+                          ? item.source_item_id
+                          : "";
+                    const strategy = String(item.final_strategy ?? "");
+                    return (
+                      <div className="card card-sm stack" key={briefId} style={{ gap: 8 }}>
+                        <div className="between">
+                          <strong>{briefId}</strong>
+                          <div className="row">
+                            <span className="pill">{ASSET_TYPE_LABELS[assetType] ?? (assetType || "素材")}</span>
+                            <span className={`pill ${verdictClass}`}>
+                              VLM {VLM_VERDICT_LABELS[verdict] ?? (verdict || "待品檢")}
+                            </span>
+                          </div>
+                        </div>
+                        {finalUrl ? (
+                          <img
+                            src={finalUrl}
+                            alt={`${briefId} 成品預覽`}
+                            style={{
+                              width: "100%",
+                              maxHeight: 420,
+                              objectFit: "contain",
+                              borderRadius: 10,
+                              border: "1px solid var(--border)",
+                              background: "rgba(0,0,0,0.22)",
+                            }}
+                          />
+                        ) : (
+                          <div className="sub">找不到最終成品圖</div>
+                        )}
+                        <div className="tiny">
+                          渲染策略：{RENDER_STRATEGY_LABELS[strategy] ?? (strategy || "—")}
+                          {item.fallback_triggered ? "（已降級）" : ""}
+                          {item.fallback_reason ? ` ｜ ${String(item.fallback_reason)}` : ""}
+                        </div>
+                        <div className="tiny">
+                          尺寸：{String(item.width ?? "—")}×{String(item.height ?? "—")} ｜ 比例：{String(item.aspect_ratio ?? "—")}
+                        </div>
+                        {(masterId || sourceItemId) && (
+                          <div className="row">
+                            {masterId && <span className="pill">來源母本：{masterId}</span>}
+                            {sourceItemId && <span className="pill">來源派生：{sourceItemId}</span>}
+                          </div>
+                        )}
+                        {backgroundUrl && (
+                          <div className="tiny">
+                            底圖：<a href={backgroundUrl} target="_blank" rel="noreferrer">查看底圖</a>
+                          </div>
+                        )}
+                        <div className="tiny">
+                          VLM 分數：{String(item.vlm_score ?? "—")} ｜ 意見：{String(item.vlm_summary ?? "（無摘要）")}
+                        </div>
+                        {(Boolean(flags.text_artifact_detected) || Boolean(flags.contrast_ok === false) || Boolean(flags.subject_occluded)) && (
+                          <div className="tiny">
+                            品檢燈號：
+                            {flags.text_artifact_detected ? "字體畸形 " : ""}
+                            {flags.contrast_ok === false ? "對比不足 " : ""}
+                            {flags.subject_occluded ? "主體遮擋" : ""}
+                          </div>
+                        )}
+                        {issues.length > 0 && (
+                          <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12.5, color: "var(--ink-secondary)" }}>
+                            {issues.slice(0, 4).map((issue, idx) => (
+                              <li key={idx}>
+                                {String(issue.message ?? "")}
+                                {issue.suggestion ? `（建議：${String(issue.suggestion)}）` : ""}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                        {Array.isArray(item.vlm_tags) && item.vlm_tags.length > 0 && (
+                          <div className="tiny">VLM 標籤：{(item.vlm_tags as unknown[]).map(String).join("、")}</div>
+                        )}
+                        <div className="field">
+                          <label>單張退回 S4 重做</label>
+                          <div className="field-row">
+                            <input
+                              type="text"
+                              placeholder="退回原因（可留空）"
+                              value={briefNotes[briefId] ?? ""}
+                              onChange={(e) =>
+                                setBriefNotes((prev) => ({ ...prev, [briefId]: e.target.value }))
+                              }
+                            />
+                            <button
+                              type="button"
+                              className="btn btn-amber btn-sm"
+                              onClick={() => void reviseProductionItem(briefId)}
+                              disabled={briefBusyId === briefId}
+                            >
+                              退回 S4 重做
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeStageId !== "S3_COPY" && activeStageId !== "S4_CREATIVE" && activeStageId !== "S5_PRODUCTION" && stageDetail && (
             <div className="stack">
               {Object.keys(artifactObj).length > 0 ? (
                 <>

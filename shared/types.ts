@@ -502,6 +502,14 @@ export interface DraftUpdateResponse {
   gate1a: GateSummaryDto | Record<string, unknown>;
 }
 
+export interface ComicPanelDto {
+  panel_no: number;
+  beat: string;
+  scene_visual: string;
+  caption: string;
+  dialogue_or_vo: string;
+}
+
 export interface ArtBriefItemDto {
   brief_id: string;
   source_copy_ref?: string;
@@ -513,6 +521,10 @@ export interface ArtBriefItemDto {
   visual_concept?: Record<string, unknown>;
   typography_overlay?: Record<string, unknown>;
   selling_axis?: string;
+  derived_from_master_id?: string;
+  source_item_id?: string;
+  comic_panels?: ComicPanelDto[];
+  storyboard_bridge?: Record<string, unknown>;
   [key: string]: unknown;
 }
 
@@ -529,6 +541,10 @@ export interface ArtBriefUpdateRequest {
       | "visual_concept"
       | "typography_overlay"
       | "selling_axis"
+      | "derived_from_master_id"
+      | "source_item_id"
+      | "comic_panels"
+      | "storyboard_bridge"
     >
   >;
   [key: string]: unknown;

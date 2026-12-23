@@ -7,7 +7,8 @@ export type LayoutFamily =
   | "full_bleed_scrim"
   | "editorial_split"
   | "floating_card"
-  | "typographic_hero";
+  | "typographic_hero"
+  | "comic_4panel_grid";
 export type LayoutAlignment = "left" | "center" | "right";
 export type SurfaceStyle = "dark_glass" | "light_clean" | "solid_brand" | "minimal_border";
 export type AccentVariant = "primary" | "secondary" | "gold" | "muted";
@@ -21,8 +22,21 @@ export interface LayoutGrammar {
   badge_position?: BadgePosition;
 }
 
+export interface ComicPanelInput {
+  panel_no?: number;
+  beat?: string;
+  scene_visual?: string;
+  caption?: string;
+  dialogue_or_vo?: string;
+}
+
 export interface LayoutBriefItem {
   brief_id?: string;
+  asset_type?: string;
+  derived_from_master_id?: string;
+  source_item_id?: string;
+  comic_panels?: ComicPanelInput[];
+  storyboard_bridge?: Record<string, unknown>;
   dimensions?: { width: number; height: number };
   aspect_ratio?: string;
   layout_grammar?: Partial<LayoutGrammar>;
@@ -366,6 +380,85 @@ export function buildLayoutHtml(input: LayoutRenderInput): BuiltLayoutHtml {
       </div>
       ${ctaHtml}
     `;
+  }
+  if (family === "comic_4panel_grid") {
+    const rawPanels = Array.isArray(item.comic_panels) ? item.comic_panels : [];
+    if (rawPanels.length !== 4) {
+      throw new Error("comic_4panel_grid 需要恰好 4 格 comic_panels");
+    }
+    const beatFallback = ["起", "承", "轉", "合"];
+    const panelPositions = ["0% 0%", "100% 0%", "0% 100%", "100% 100%"];
+    const panels = rawPanels.map((panel, idx) => ({
+      no: idx + 1,
+      beat: escapeHtml(panel?.beat || beatFallback[idx]),
+      scene: escapeHtml(panel?.scene_visual ?? ""),
+      caption: escapeHtml(panel?.caption ?? ""),
+      dialogue: escapeHtml(panel?.dialogue_or_vo ?? ""),
+    }));
+    const outer = Math.max(22, Math.round(Math.min(width, height) * 0.036));
+    const gap = Math.max(10, Math.round(Math.min(width, height) * 0.016));
+    const panelRadius = Math.max(12, Math.round(Math.min(width, height) * 0.018));
+    const panelBg = (idx: number): string => {
+      if (bgUri) {
+        return `background-image:url("${bgUri}"); background-size:200% 200%; background-position:${panelPositions[idx]};`;
+      }
+      const mix = idx % 2 === 0 ? palette.accent : palette.gold;
+      return `background:linear-gradient(135deg, ${palette.surface2} 0%, ${palette.bg} 58%, ${mix} 145%);`;
+    };
+    const comicCss = `
+      .comic-page { position:relative; width:${width}px; height:${height}px; padding:${outer}px; display:flex; flex-direction:column; gap:${gap}px; background:${palette.bg}; overflow:hidden; }
+      .comic-head { flex:0 0 auto; display:flex; align-items:center; justify-content:space-between; gap:16px; min-height:${Math.round(height * 0.06)}px; color:${palette.fg}; }
+      .comic-brand { font-size:${Math.max(18, Math.round(width * 0.023))}px; font-weight:800; letter-spacing:0.08em; color:${accent}; white-space:nowrap; }
+      .comic-title { font-size:${Math.max(18, Math.round(Math.min(width, height) * 0.027))}px; font-weight:800; line-height:1.25; text-align:right; max-width:74%; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+      .comic-grid { flex:1 1 auto; min-height:0; display:grid; grid-template-columns:1fr 1fr; grid-template-rows:1fr 1fr; gap:${gap}px; }
+      .comic-panel { position:relative; overflow:hidden; border-radius:${panelRadius}px; border:3px solid rgba(255,255,255,0.24); background:${palette.surface}; box-shadow:0 10px 28px rgba(0,0,0,0.26); }
+      .comic-visual { position:absolute; inset:0; background-size:cover; background-position:center; }
+      .comic-shade { position:absolute; inset:0; background:linear-gradient(180deg, rgba(0,0,0,0.06) 0%, rgba(0,0,0,0.10) 42%, rgba(0,0,0,0.78) 100%); }
+      .comic-top { position:absolute; top:${Math.round(outer * 0.38)}px; left:${Math.round(outer * 0.38)}px; right:${Math.round(outer * 0.38)}px; z-index:3; display:flex; align-items:center; justify-content:space-between; gap:8px; }
+      .comic-no { display:inline-flex; align-items:center; justify-content:center; min-width:${Math.max(36, Math.round(width * 0.042))}px; padding:6px 10px; border-radius:999px; background:${accent}; color:${palette.accentFg}; font-size:${Math.max(15, Math.round(width * 0.018))}px; font-weight:800; letter-spacing:0.04em; }
+      .comic-beat { padding:6px 12px; border-radius:999px; background:rgba(0,0,0,0.58); color:${palette.fg}; border:1px solid rgba(255,255,255,0.28); font-size:${Math.max(14, Math.round(width * 0.017))}px; font-weight:700; }
+      .comic-caption { position:absolute; z-index:2; left:${Math.round(outer * 0.38)}px; right:${Math.round(outer * 0.38)}px; top:${Math.round(outer * 1.55)}px; padding:9px 13px; border-radius:10px; background:rgba(0,0,0,0.58); color:${palette.fg}; font-size:${Math.max(14, Math.round(Math.min(width, height) * 0.017))}px; line-height:1.35; font-weight:600; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+      .comic-bubble { position:absolute; z-index:3; left:${Math.round(outer * 0.38)}px; right:${Math.round(outer * 0.38)}px; bottom:${Math.round(outer * 0.45)}px; padding:12px 15px; border-radius:18px 18px 18px 4px; background:rgba(255,255,255,0.94); color:#141c18; font-size:${Math.max(14, Math.round(Math.min(width, height) * 0.0185))}px; line-height:1.4; font-weight:700; box-shadow:0 8px 20px rgba(0,0,0,0.22); display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+      .comic-foot { flex:0 0 auto; display:flex; align-items:center; justify-content:space-between; gap:14px; color:${palette.muted}; }
+      .comic-sub { font-size:${Math.max(13, Math.round(width * 0.016))}px; line-height:1.35; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .comic-cta { flex:0 0 auto; padding:9px 18px; border-radius:999px; background:${accent}; color:${palette.accentFg}; font-size:${Math.max(14, Math.round(width * 0.017))}px; font-weight:800; }
+    `;
+    body = `
+      <div class="comic-page">
+        <div class="comic-head">
+          ${showLogo ? `<div class="comic-brand">${brandName}</div>` : `<div></div>`}
+          ${headline ? `<div class="comic-title">${headline}</div>` : ""}
+        </div>
+        <div class="comic-grid">
+          ${panels
+            .map(
+              (panel, idx) => `<div class="comic-panel" data-panel-no="${panel.no}" aria-label="${panel.scene}">
+                <div class="comic-visual" style="${panelBg(idx)}"></div>
+                <div class="comic-shade"></div>
+                <div class="comic-top"><span class="comic-no">${String(panel.no).padStart(2, "0")}</span><span class="comic-beat">${panel.beat}</span></div>
+                ${panel.caption ? `<div class="comic-caption">${panel.caption}</div>` : ""}
+                ${panel.dialogue ? `<div class="comic-bubble">${panel.dialogue}</div>` : ""}
+              </div>`,
+            )
+            .join("")}
+        </div>
+        <div class="comic-foot">
+          <div class="comic-sub">${subheadline || "四格漫畫分鏡"}</div>
+          ${ctaBadge ? `<div class="comic-cta">${ctaBadge}</div>` : ""}
+        </div>
+      </div>
+    `;
+    const comicHtml = `<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><title>MANGO-PI Comic Layout</title><style>${baseCss}${comicCss}</style></head><body class="family-${family}">${body}</body></html>`;
+    return {
+      html: comicHtml,
+      family,
+      variables: {
+        alignment,
+        surface_style: surfaceStyle,
+        accent_variant: accentVariant,
+        badge_position: badgePosition,
+      },
+    };
   }
   const html = `<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><title>MANGO-PI Layout</title><style>${baseCss}</style></head><body class="family-${family}" style="${surfaceStyle === "light_clean" ? "background:#ffffff;" : ""}">${body}</body></html>`;
   return {

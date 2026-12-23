@@ -1695,6 +1695,17 @@ export class CampaignEngine {
           const sellingAxis =
             (typeof briefItem?.selling_axis === "string" && briefItem.selling_axis) ||
             (state.product_id ? "positioning" : "");
+          const derivedFromMasterId =
+            (typeof briefItem?.derived_from_master_id === "string" &&
+              briefItem.derived_from_master_id.trim()) ||
+            (typeof item.master_id === "string" && item.master_id.trim()) ||
+            (typeof item.derived_from_master_id === "string" && item.derived_from_master_id.trim()) ||
+            "";
+          const sourceItemId =
+            (typeof briefItem?.source_item_id === "string" && briefItem.source_item_id.trim()) ||
+            (typeof item.item_id === "string" && item.item_id.trim()) ||
+            (typeof item.source_item_id === "string" && item.source_item_id.trim()) ||
+            "";
           const indexed = indexAsset({
             db: catalog,
             tenantDir,
@@ -1721,6 +1732,10 @@ export class CampaignEngine {
               product_id: state.product_id ?? null,
               selling_axis: sellingAxis || null,
               brief_id: briefId,
+              master_id: derivedFromMasterId || null,
+              derived_from_master_id: derivedFromMasterId || null,
+              item_id: sourceItemId || null,
+              source_item_id: sourceItemId || null,
               source_copy_ref:
                 typeof briefItem?.source_copy_ref === "string" ? briefItem.source_copy_ref : null,
               background_path: item.background_path ?? null,
@@ -2132,6 +2147,10 @@ export class CampaignEngine {
       "visual_concept",
       "typography_overlay",
       "selling_axis",
+      "derived_from_master_id",
+      "source_item_id",
+      "comic_panels",
+      "storyboard_bridge",
     ];
     const updatedItem: Record<string, unknown> = { ...items[targetIndex]! };
     for (const field of editableFields) {

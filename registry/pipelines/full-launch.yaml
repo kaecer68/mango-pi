@@ -129,7 +129,8 @@ stages:
     model_alias: creative-copy
     instructions: |
       請完成 S4：依已核准定位與文案，產生 visual brief 與三層渲染策略（direct_image / hybrid_bg_plus_layout / ai_native_poster）。
-      Hybrid 必須指定 Layout Grammar 4 結構家族與 4 變數，並保留上下安全區；草稿寫入 drafts/05_art_brief.md。
+      Hybrid 必須指定 Layout Grammar 5 結構家族與 4 變數，並保留上下安全區；草稿寫入 drafts/05_art_brief.md。
+      直接消費 S3 `poster_copy` 產海報 Brief、消費 `comic_4panel` 產 `asset_type: comic_4panel` + `layout_grammar.family: comic_4panel_grid` 的四格漫畫 Brief（2×2、1080×1080 或 1080×1350），並填 `derived_from_master_id`、`source_item_id`、4 格 `comic_panels[]` 與 `storyboard_bridge` 影音銜接摘要。
   - id: S5_PRODUCTION
     name: 渲染與視覺品檢
     role: visual-production
@@ -146,7 +147,7 @@ stages:
     human_gate: true
     model_alias: vlm-qa
     instructions: |
-      由 visual-production 執行器依 Art Brief 三層分流渲染，並以 vlm-visual-qa 進行多模態品檢；ai_native_poster 連續 2 次 text_artifact_detected 自動降級 hybrid。
+      由 visual-production 執行器依 Art Brief 三層分流渲染，並以 vlm-visual-qa 進行多模態品檢；ai_native_poster 連續 2 次 text_artifact_detected 自動降級 hybrid。`comic_4panel_grid` 四格漫畫一律走底圖＋Playwright 2×2 排版＋VLM 品檢，並繼承 `master_id` / `item_id` 血緣。
   - id: S6_VAULT
     name: 入庫與血緣回流
     role: asset-indexer

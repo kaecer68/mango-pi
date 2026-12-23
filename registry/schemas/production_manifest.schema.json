@@ -47,7 +47,8 @@
               "poster",
               "social_graphic",
               "blog_illustration",
-              "product_mockup"
+              "product_mockup",
+              "comic_4panel"
             ]
           },
           "initial_strategy": {
@@ -119,6 +120,71 @@
           "estimated_usd": {
             "type": "number",
             "minimum": 0
+          },
+          "master_id": {
+            "type": "string"
+          },
+          "item_id": {
+            "type": "string"
+          },
+          "derived_from_master_id": {
+            "type": "string"
+          },
+          "source_item_id": {
+            "type": "string"
+          },
+          "vlm_summary": {
+            "type": "string"
+          },
+          "vlm_score": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "vlm_issues": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "severity",
+                "message"
+              ],
+              "properties": {
+                "severity": {
+                  "type": "string",
+                  "enum": [
+                    "info",
+                    "warn",
+                    "blocker"
+                  ]
+                },
+                "location": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "suggestion": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "vlm_flags": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "text_artifact_detected": {
+                "type": "boolean"
+              },
+              "contrast_ok": {
+                "type": "boolean"
+              },
+              "subject_occluded": {
+                "type": "boolean"
+              }
+            }
           }
         }
       }

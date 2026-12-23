@@ -42,7 +42,8 @@
               "poster",
               "social_graphic",
               "blog_illustration",
-              "product_mockup"
+              "product_mockup",
+              "comic_4panel"
             ]
           },
           "render_strategy": {
@@ -88,7 +89,8 @@
                   "full_bleed_scrim",
                   "editorial_split",
                   "floating_card",
-                  "typographic_hero"
+                  "typographic_hero",
+                  "comic_4panel_grid"
                 ]
               },
               "alignment": {
@@ -196,6 +198,83 @@
           },
           "selling_axis": {
             "type": "string"
+          },
+          "derived_from_master_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "source_item_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "comic_panels": {
+            "type": "array",
+            "minItems": 4,
+            "maxItems": 4,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "panel_no",
+                "beat",
+                "scene_visual",
+                "caption",
+                "dialogue_or_vo"
+              ],
+              "properties": {
+                "panel_no": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 4
+                },
+                "beat": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "scene_visual": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "caption": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "dialogue_or_vo": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          },
+          "storyboard_bridge": {
+            "type": "object",
+            "description": "與 video_storyboard.schema.json 銜接的四格分鏡摘要，供後續影音鏈零重複轉錄接軌。",
+            "properties": {
+              "storyboard_id": {
+                "type": "string"
+              },
+              "report_path": {
+                "type": "string"
+              },
+              "music_style": {
+                "type": "string"
+              },
+              "source_panel_count": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "shots": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              },
+              "notes": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": true
           }
         }
       }

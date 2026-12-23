@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { startUiServer } from "../ui/server";
+import { generateMockPng } from "../adapters/image/image-mock";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
@@ -89,14 +90,193 @@ function seedFixture(tenantsRoot: string): void {
     ),
     "utf8",
   );
+  fs.writeFileSync(
+    path.join(campDir, "drafts", "05_art_brief.md"),
+    "# 視覺構想\n\n海報與四格漫畫 Art Brief（M7B fixture）。",
+    "utf8",
+  );
+  const visualDir = path.join(campDir, "artifacts", "visual");
+  fs.mkdirSync(visualDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(visualDir, "brief_poster_background.png"),
+    generateMockPng(1080, 1350, ["#090a0e", "#101216", "#52f0be"]),
+  );
+  fs.writeFileSync(
+    path.join(visualDir, "brief_poster_final.png"),
+    generateMockPng(1080, 1350, ["#090a0e", "#181b1f", "#52f0be"]),
+  );
+  fs.writeFileSync(
+    path.join(visualDir, "brief_comic_background.png"),
+    generateMockPng(1080, 1080, ["#101216", "#181b1f", "#eec469"]),
+  );
+  fs.writeFileSync(
+    path.join(visualDir, "brief_comic_final.png"),
+    generateMockPng(1080, 1080, ["#090a0e", "#52f0be", "#eec469"]),
+  );
+  fs.writeFileSync(
+    path.join(campDir, "artifacts", "05_art_brief.json"),
+    JSON.stringify(
+      {
+        report_path: "drafts/05_art_brief.md",
+        brief_items: [
+          {
+            brief_id: "brief_poster",
+            source_copy_ref: "drafts/copy_main.md",
+            asset_type: "poster",
+            render_strategy: "hybrid_bg_plus_layout",
+            aspect_ratio: "4:5",
+            dimensions: { width: 1080, height: 1350 },
+            layout_grammar: {
+              family: "full_bleed_scrim",
+              alignment: "left",
+              surface_style: "dark_glass",
+              accent_variant: "primary",
+              badge_position: "top_left",
+            },
+            visual_concept: {
+              subject: "北歐烘焙咖啡體驗盒",
+              mood: "冷靜專業",
+              color_palette: ["#090a0e", "#52f0be"],
+              negative_constraints: ["不可出現亂碼"],
+              safe_zone_top_pct: 8,
+              safe_zone_bottom_pct: 12,
+            },
+            typography_overlay: {
+              enabled: true,
+              headline: "把不同產區的風味帶回家。",
+              subheadline: "每盒 4 款 20g 單品咖啡豆，附風味卡與沖煮建議。",
+              cta_badge: "查看體驗盒",
+              show_logo: true,
+            },
+            selling_axis: "use_case",
+            derived_from_master_id: "master_hero_safe",
+            source_item_id: "social_1",
+          },
+          {
+            brief_id: "brief_comic",
+            source_copy_ref: "drafts/copy_comic.md",
+            asset_type: "comic_4panel",
+            render_strategy: "hybrid_bg_plus_layout",
+            aspect_ratio: "1:1",
+            dimensions: { width: 1080, height: 1080 },
+            layout_grammar: {
+              family: "comic_4panel_grid",
+              alignment: "center",
+              surface_style: "dark_glass",
+              accent_variant: "primary",
+              badge_position: "top_left",
+            },
+            visual_concept: {
+              subject: "四格漫畫：整理名片到找回機會",
+              mood: "溫暖真實",
+              color_palette: ["#090a0e", "#52f0be", "#eec469"],
+              negative_constraints: ["不可出現亂碼"],
+              safe_zone_top_pct: 8,
+              safe_zone_bottom_pct: 10,
+            },
+            typography_overlay: {
+              enabled: true,
+              headline: "名片整理，也能找回下一條機會。",
+              subheadline: "四格漫畫分鏡",
+              cta_badge: "查看體驗盒",
+              show_logo: true,
+            },
+            selling_axis: "use_case",
+            derived_from_master_id: "master_hero_safe",
+            source_item_id: "comic_1",
+            comic_panels: [
+              { panel_no: 1, beat: "起", scene_visual: "展會後飯店桌面", caption: "一疊名片", dialogue_or_vo: "今晚先整理" },
+              { panel_no: 2, beat: "承", scene_visual: "手機通訊錄", caption: "名字想不起來", dialogue_or_vo: "我記得他懂風味" },
+              { panel_no: 3, beat: "轉", scene_visual: "抽屜堆滿名片", caption: "機會流失", dialogue_or_vo: "那條線被別人先用掉" },
+              { panel_no: 4, beat: "合", scene_visual: "體驗盒頁面", caption: "用一句話找回", dialogue_or_vo: "現在就試" },
+            ],
+            storyboard_bridge: {
+              storyboard_id: "sb_brief_comic",
+              music_style: "溫暖木吉他",
+              shots: [{ shot_id: "shot_1", duration_sec: 2, prompt_zh: "展會後飯店桌面與一疊名片" }],
+            },
+          },
+        ],
+      },
+      null,
+      2,
+    ),
+    "utf8",
+  );
+  fs.writeFileSync(
+    path.join(campDir, "artifacts", "05_production_manifest.json"),
+    JSON.stringify(
+      {
+        campaign_id: "camp-phase3",
+        generated_at: "2026-12-21T00:00:00.000Z",
+        items: [
+          {
+            brief_id: "brief_poster",
+            asset_type: "poster",
+            master_id: "master_hero_safe",
+            derived_from_master_id: "master_hero_safe",
+            item_id: "social_1",
+            source_item_id: "social_1",
+            initial_strategy: "hybrid_bg_plus_layout",
+            final_strategy: "hybrid_bg_plus_layout",
+            generator_adapter: "image-mock+layout-playwright",
+            background_path: "artifacts/visual/brief_poster_background.png",
+            final_path: "artifacts/visual/brief_poster_final.png",
+            width: 1080,
+            height: 1350,
+            aspect_ratio: "4:5",
+            fallback_triggered: false,
+            vlm_verdict: "PASS",
+            vlm_tags: ["chinese_text_ok", "contrast_ok"],
+            vlm_summary: "文字清晰，主體完整。",
+            vlm_score: 92,
+            vlm_issues: [{ severity: "info", message: "安全區配置良好。" }],
+            vlm_flags: { text_artifact_detected: false, contrast_ok: true, subject_occluded: false },
+            attempts: 1,
+            media_units: 1,
+            estimated_usd: 0,
+          },
+          {
+            brief_id: "brief_comic",
+            asset_type: "comic_4panel",
+            master_id: "master_hero_safe",
+            derived_from_master_id: "master_hero_safe",
+            item_id: "comic_1",
+            source_item_id: "comic_1",
+            initial_strategy: "hybrid_bg_plus_layout",
+            final_strategy: "hybrid_bg_plus_layout",
+            generator_adapter: "image-mock+layout-playwright",
+            background_path: "artifacts/visual/brief_comic_background.png",
+            final_path: "artifacts/visual/brief_comic_final.png",
+            width: 1080,
+            height: 1080,
+            aspect_ratio: "1:1",
+            fallback_triggered: false,
+            vlm_verdict: "PASS",
+            vlm_tags: ["chinese_text_ok", "comic_panels_ok"],
+            vlm_summary: "四格分鏡清楚，對話氣泡可讀。",
+            vlm_score: 90,
+            vlm_issues: [],
+            vlm_flags: { text_artifact_detected: false, contrast_ok: true, subject_occluded: false },
+            attempts: 1,
+            media_units: 1,
+            estimated_usd: 0,
+          },
+        ],
+      },
+      null,
+      2,
+    ),
+    "utf8",
+  );
   const stages: Record<string, unknown> = {
     S0_CATALOG: { status: "approved", role: "site-crawler", attempts: 1, revision_count: 0, input_hashes: {}, output_hashes: {}, output_paths: [], gate_history: [], revision_notes: [] },
     S1A_PM_MACRO: { status: "approved", role: "pm-macro", attempts: 1, revision_count: 0, input_hashes: {}, output_hashes: {}, output_paths: [], gate_history: [], revision_notes: [] },
     S1B_PM_PRODUCT: { status: "approved", role: "pm-product", attempts: 1, revision_count: 0, input_hashes: {}, output_hashes: {}, output_paths: [], gate_history: [], revision_notes: [] },
     S2_STRATEGY: { status: "approved", role: "strategist", attempts: 1, revision_count: 0, input_hashes: {}, output_hashes: {}, output_paths: [], gate_history: [], revision_notes: [] },
     S3_COPY: { status: "waiting_gate", role: "copywriter", artifact: "04_copy_bundle.json", attempts: 1, revision_count: 0, input_hashes: {}, output_hashes: { "drafts/copy_main.md": "x" }, output_paths: ["drafts/copy_main.md"], gate_history: [], revision_notes: [] },
-    S4_CREATIVE: { status: "pending", role: "art-director", attempts: 0, revision_count: 0, input_hashes: {}, output_hashes: {}, output_paths: [], gate_history: [], revision_notes: [] },
-    S5_PRODUCTION: { status: "pending", role: "visual-production", attempts: 0, revision_count: 0, input_hashes: {}, output_hashes: {}, output_paths: [], gate_history: [], revision_notes: [] },
+    S4_CREATIVE: { status: "approved", role: "art-director", artifact: "05_art_brief.json", attempts: 1, revision_count: 0, input_hashes: {}, output_hashes: { "artifacts/05_art_brief.json": "x", "drafts/05_art_brief.md": "x" }, output_paths: ["artifacts/05_art_brief.json", "drafts/05_art_brief.md"], gate_history: [], revision_notes: [] },
+    S5_PRODUCTION: { status: "waiting_gate", role: "visual-production", artifact: "05_production_manifest.json", attempts: 1, revision_count: 0, input_hashes: {}, output_hashes: { "artifacts/05_production_manifest.json": "x" }, output_paths: ["artifacts/05_production_manifest.json", "artifacts/visual/brief_poster_background.png", "artifacts/visual/brief_poster_final.png", "artifacts/visual/brief_comic_background.png", "artifacts/visual/brief_comic_final.png"], gate_history: [], revision_notes: [] },
     S6_VAULT: { status: "pending", role: "asset-indexer", attempts: 0, revision_count: 0, input_hashes: {}, output_hashes: {}, output_paths: [], gate_history: [], revision_notes: [] },
   };
   fs.writeFileSync(
@@ -213,6 +393,37 @@ async function main(): Promise<void> {
     }
     await page.screenshot({ path: path.join(shotsDir, "04-verify-s3-m7a.png") });
 
+    // Verify S4 comic_4panel storyboard preview
+    await page.locator('[data-verify-node="S4_CREATIVE"]').click();
+    await page.waitForSelector("text=四格分鏡預覽（2×2）", { timeout: 10000 });
+    const s4Text = await page.locator("main").innerText();
+    if (
+      !s4Text.includes("來源母本：master_hero_safe") ||
+      !s4Text.includes("四格漫畫") ||
+      !s4Text.includes("已附影音分鏡銜接摘要")
+    ) {
+      throw new Error("Verify S4 未顯示四格分鏡、來源母本或影音銜接摘要");
+    }
+
+    // Verify S5 real image preview + VLM light
+    await page.locator('[data-verify-node="S5_PRODUCTION"]').click();
+    await page.waitForSelector("text=成品預覽與 VLM 品檢", { timeout: 10000 });
+    await page.waitForSelector('img[alt*="成品預覽"]', { timeout: 10000 });
+    const s5Text = await page.locator("main").innerText();
+    if (
+      !s5Text.includes("VLM 通過") ||
+      !s5Text.includes("四格漫畫") ||
+      !s5Text.includes("來源母本：master_hero_safe") ||
+      !s5Text.includes("文字清晰，主體完整。")
+    ) {
+      throw new Error("Verify S5 未顯示 VLM 燈號、載體標籤或品檢意見");
+    }
+    const previewLoaded = await page.locator('img[alt*="成品預覽"]').evaluateAll((imgs) =>
+      imgs.every((img) => (img as HTMLImageElement).complete && (img as HTMLImageElement).naturalWidth > 0),
+    );
+    if (!previewLoaded) throw new Error("Verify S5 成品實圖預覽未成功載入");
+    await page.screenshot({ path: path.join(shotsDir, "06-verify-s5-visual.png") });
+
     // Verify S7 funnel diagnose
     await page.waitForSelector('[data-verify-node="S7"]');
     if ((await page.locator('[data-verify-node="S0_CATALOG"]').count()) < 1) {
@@ -275,7 +486,7 @@ async function main(): Promise<void> {
     if (errors.length > 0) {
       throw new Error(`E2E 出現 console/page error：\n${errors.join("\n")}`);
     }
-    console.log("PHASE3_E2E_PASS", JSON.stringify({ shotsDir, screenshots: ["01-home.png", "02-target-boundary.png", "03-verify-s7.png", "04-verify-s3-m7a.png", "05-assets-tree.png"], backupFiles: backupFiles.length }));
+    console.log("PHASE3_E2E_PASS", JSON.stringify({ shotsDir, screenshots: ["01-home.png", "02-target-boundary.png", "03-verify-s7.png", "04-verify-s3-m7a.png", "05-assets-tree.png", "06-verify-s5-visual.png"], backupFiles: backupFiles.length }));
   } finally {
     await browser.close();
     await handle.close();

@@ -10,6 +10,7 @@
 - `social_graphic`：社群貼文圖卡。
 - `blog_illustration`：文章配圖，無字素材為主。
 - `product_mockup`：產品或服務示意。
+- `comic_4panel`：四格漫畫（2×2 起承轉合），直接消費 S3 `copy_items[]` 中 `carrier_type: "comic_4panel"` 的 `panels[]`。
 
 ## 渲染策略（必填 render_strategy）
 - `direct_image`：無字插圖／直出圖，繞過 Playwright。
@@ -18,7 +19,7 @@
 - 選擇原則：需要精準繁體中文標題與 CTA 時優先 `hybrid_bg_plus_layout`；純插圖用 `direct_image`；只有明確要求 AI 美感海報時才用 `ai_native_poster`。
 
 ## Hybrid Layout Grammar
-- 4 結構家族：`full_bleed_scrim`、`editorial_split`、`floating_card`、`typographic_hero`。
+- 5 結構家族：`full_bleed_scrim`、`editorial_split`、`floating_card`、`typographic_hero`、`comic_4panel_grid`（2×2 四格漫畫專用）。
 - 4 變數：
   - `alignment`: `left` / `center` / `right`
   - `surface_style`: `dark_glass` / `light_clean` / `solid_brand` / `minimal_border`
@@ -27,7 +28,13 @@
 - 安全區：`visual_concept.safe_zone_top_pct` 與 `safe_zone_bottom_pct` 需為繁中疊字保留空間。
 - 負向約束：必須寫明不可出現的元素（例如亂碼、錯誤品牌名、未核准標語）。
 
+## 消費 S3 故事母本與派生資產（M7B）
+- **海報 Brief**：優先直接消費 S3 `copy_items[]` 的 `carrier_type: "poster_copy"`；把主標／副標／CTA 映射到 `typography_overlay`，並填 `derived_from_master_id`（母本 `master_id`）與 `source_item_id`（對應 `copy_items[].item_id`）。
+- **四格漫畫 Brief**：直接消費 S3 `carrier_type: "comic_4panel"` 的 `panels[]`（4 格），設定 `asset_type: "comic_4panel"`、`render_strategy: "hybrid_bg_plus_layout"`、`layout_grammar.family: "comic_4panel_grid"`；把 4 格完整轉入 `comic_panels[]`（`panel_no`、`beat`、`scene_visual`、`caption`、`dialogue_or_vo`），保留 `derived_from_master_id` 與 `source_item_id`。
+- **影音銜接摘要**：四格漫畫 Brief 必須附 `storyboard_bridge`（與 `video_storyboard.schema.json` 相容的 `storyboard_id`、`music_style`、`shots[]` 摘要），供後續影音鏈零重複轉錄接軌。
+- 四格漫畫規格以 1:1 `1080×1080` 或 4:5 `1080×1350` 為主；`comic_4panel_grid` 固定 2×2 網格，格號／起承轉合標籤、字幕與對話氣泡必須落在安全留白內，不可遮擋主體。
+
 ## 輸出品質標準
-1. 每個要生成的素材一個 `brief_items[]`，包含 `brief_id`、`source_copy_ref`、`asset_type`、`render_strategy`、`aspect_ratio`、`dimensions`、`visual_concept`。
-2. Hybrid 必須提供完整 `layout_grammar.family` 與 4 變數；`typography_overlay.headline / subheadline / cta_badge / show_logo` 清楚可讀。
+1. 每個要生成的素材一個 `brief_items[]`，包含 `brief_id`、`source_copy_ref`、`asset_type`、`render_strategy`、`aspect_ratio`、`dimensions`、`visual_concept`；由 S3 派生者另填 `derived_from_master_id` 與 `source_item_id`。
+2. Hybrid 必須提供完整 `layout_grammar.family` 與 4 變數；`typography_overlay.headline / subheadline / cta_badge / show_logo` 清楚可讀。`comic_4panel_grid` 另需 4 格 `comic_panels[]`。
 3. 草稿寫入 `drafts/05_art_brief.md`，`submit_contract` 符合 `art_brief.schema.json`；`report_path` 指向非空草稿。

@@ -61,6 +61,10 @@ export interface VisualProductionOptions {
 export interface ProductionManifestItem {
   brief_id: string;
   asset_type: string;
+  master_id?: string;
+  item_id?: string;
+  derived_from_master_id?: string;
+  source_item_id?: string;
   initial_strategy: string;
   final_strategy: string;
   generator_adapter: string;
@@ -73,6 +77,14 @@ export interface ProductionManifestItem {
   fallback_reason?: string;
   vlm_verdict: string;
   vlm_tags: string[];
+  vlm_summary?: string;
+  vlm_score?: number;
+  vlm_issues?: VisualQaContract["issues"];
+  vlm_flags?: {
+    text_artifact_detected: boolean;
+    contrast_ok: boolean;
+    subject_occluded: boolean;
+  };
   attempts: number;
   media_units: number;
   estimated_usd: number;
@@ -109,8 +121,11 @@ function resolveImagePrompt(briefItem: Record<string, any>, mode: "direct" | "hy
     : "";
   const baseParts = [`主體：${subject}`, `氛圍：${mood}`];
   if (palette) baseParts.push(`色票：${palette}`);
+  const isComic =
+    briefItem.asset_type === "comic_4panel" ||
+    briefItem.layout_grammar?.family === "comic_4panel_grid";
   if (mode === "hybrid_bg") {
-    return `作為海報底圖，${baseParts.join("；")}。無任何文字，保留上方與下方留白安全區，嚴禁任何字母、漢字、標誌、浮水印或 UI。負向約束：${negatives || "無"}。`;
+    return `${isComic ? "作為四格漫畫底圖" : "作為海報底圖"}，${baseParts.join("；")}。無任何文字，保留上方與下方留白安全區，嚴禁任何字母、漢字、標誌、浮水印或 UI。負向約束：${negatives || "無"}。`;
   }
   if (mode === "direct") {
     return `無字插圖素材，${baseParts.join("；")}。無任何文字或標誌。負向約束：${negatives || "無"}。`;
@@ -345,9 +360,21 @@ function buildItemManifest(params: {
   mediaUnits: number;
   estimatedUsd: number;
 }): ProductionManifestItem {
+  const derivedFromMasterId =
+    typeof params.briefItem.derived_from_master_id === "string" && params.briefItem.derived_from_master_id.trim()
+      ? params.briefItem.derived_from_master_id.trim()
+      : undefined;
+  const sourceItemId =
+    typeof params.briefItem.source_item_id === "string" && params.briefItem.source_item_id.trim()
+      ? params.briefItem.source_item_id.trim()
+      : undefined;
   return {
     brief_id: params.briefId,
     asset_type: String(params.briefItem.asset_type ?? ""),
+    ...(derivedFromMasterId
+      ? { master_id: derivedFromMasterId, derived_from_master_id: derivedFromMasterId }
+      : {}),
+    ...(sourceItemId ? { item_id: sourceItemId, source_item_id: sourceItemId } : {}),
     initial_strategy: params.initialStrategy,
     final_strategy: params.finalStrategy,
     generator_adapter: params.generatorAdapter,
@@ -360,6 +387,14 @@ function buildItemManifest(params: {
     ...(params.fallbackReason ? { fallback_reason: params.fallbackReason } : {}),
     vlm_verdict: params.qa.verdict,
     vlm_tags: params.qa.vlm_tags,
+    vlm_summary: params.qa.summary,
+    vlm_score: params.qa.score,
+    vlm_issues: params.qa.issues,
+    vlm_flags: {
+      text_artifact_detected: params.qa.text_artifact_detected,
+      contrast_ok: params.qa.contrast_ok,
+      subject_occluded: params.qa.subject_occluded,
+    },
     attempts: params.attempts,
     media_units: params.mediaUnits,
     estimated_usd: params.estimatedUsd,
@@ -420,7 +455,12 @@ export async function runVisualProduction(
         throw new Error(`brief ${briefId} 的 dimensions 不合法`);
       }
       const aspectRatio = String(briefItem.aspect_ratio ?? `${width}:${height}`);
-      const initialStrategy = String(briefItem.render_strategy ?? "direct_image");
+      const isComic =
+        briefItem.asset_type === "comic_4panel" ||
+        briefItem.layout_grammar?.family === "comic_4panel_grid";
+      const initialStrategy = isComic
+        ? "hybrid_bg_plus_layout"
+        : String(briefItem.render_strategy ?? "direct_image");
       const attemptsBefore = runtime.trace.readAll().length; // 不直接用於計算，保留除錯
 
       let itemMediaUnits = 0;
@@ -431,9 +471,10 @@ export async function runVisualProduction(
       };
 
       const bypassPlaywright =
-        briefItem.asset_type === "blog_illustration" ||
-        initialStrategy === "direct_image" ||
-        briefItem.typography_overlay?.enabled === false;
+        !isComic &&
+        (briefItem.asset_type === "blog_illustration" ||
+          initialStrategy === "direct_image" ||
+          briefItem.typography_overlay?.enabled === false);
 
       if (bypassPlaywright) {
         const imageFile = `${safe}_final.png`;

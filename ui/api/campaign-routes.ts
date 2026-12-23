@@ -885,6 +885,10 @@ export function registerCampaignRoutes(app: Hono, deps: ApiDeps): void {
           "visual_concept",
           "typography_overlay",
           "selling_axis",
+          "derived_from_master_id",
+          "source_item_id",
+          "comic_panels",
+          "storyboard_bridge",
         ]) {
           if (Object.prototype.hasOwnProperty.call(body, key)) patch[key] = body[key];
         }
