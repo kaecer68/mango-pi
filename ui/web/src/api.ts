@@ -443,6 +443,7 @@ export const api = {
     brand: string,
     payload: {
       owner_scale_goal?: string;
+      risk_appetite?: string;
       mode?: string;
       base_url?: string;
       products?: Array<Record<string, unknown>>;
@@ -460,6 +461,7 @@ export const api = {
     brand: string,
     payload: {
       banned_words?: string[];
+      soft_style_terms?: string[];
       blocked_channels?: string[];
       tone?: string;
       public_contacts?: string[];

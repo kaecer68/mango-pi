@@ -1,5 +1,7 @@
 // 前後端共用 DTO（M4A Part 1）— 不依賴 Node 專屬模組，可供未來 React SPA 直接 import。
 
+export type RiskAppetite = "safe" | "bold" | "wild";
+
 export type StageStatus =
   | "pending"
   | "running"
@@ -27,6 +29,7 @@ export interface BrandSummary {
   display_name?: string;
   domain?: string;
   compliance_level?: string;
+  risk_appetite?: RiskAppetite;
   product_count?: number;
   campaigns?: CampaignSummary[];
 }
@@ -38,11 +41,13 @@ export interface BrandCreateRequest {
   base_url?: string;
   domain?: string;
   compliance_level?: string;
+  risk_appetite?: RiskAppetite;
   owner_scale_goal?: string;
   mode?: string;
 }
 
 export interface BrandDetail extends BrandSummary {
+  risk_appetite?: RiskAppetite;
   base_url?: string;
   planned_urls?: string[];
   public_contacts?: string[];

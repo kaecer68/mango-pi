@@ -31,3 +31,12 @@
 - **Blocker / REVISE**：文案只解釋功能、沒有場景觸感（沒有具體時機／現場卡點／情緒痛點）、沒有交代不解決會失去什麼，或整篇缺乏「為什麼現在要在意」的損失張力。
 - **真實損失代價 vs 虛假威脅恐嚇**：明確切開「真實損失代價（Real Stakes / Cost of Inaction，鼓勵）」與「虛假威脅恐嚇（Fear-Mongering，禁止）」；不要把有證據的真實代價誤判為恐嚇而擋回，也要阻擋假災難、假倒數、假名額或無來源損失數字。
 - 依四維賣法切換（`product_feature` / `ideology` / `use_case` / `pain_anxiety`）檢查敘事切換是否真的符合 `post_briefs` 的 `selling_axis`、`stakes_if_ignored`、`emotional_shift`，而不是只換第一句。
+
+
+## 一題三辣度（Safe / Bold / Wild）審查
+
+審查 `variant_group: "hero_post"` 的三辣度版本（`spice_tier: safe / bold / wild`）時：
+
+- 確認三版確有明顯語氣與張力梯度（Safe 零爭議、Bold 強場景＋真實損失代價、Wild 大膽挑釁舊習慣＋戲劇反差比喻），不可把同一篇複製三份只改兩個字交差。
+- `wild` 版不得因「張力強、驚嘆號或合法商業吹噓（Puffery）」被誤判為恐嚇而退回；只抓 L1 法定硬死線（假事實、假數據、假經歷、違法宣稱）與真實證據缺口。
+- 仍需遵守 L1 法定硬死線與 `persuasion_scorecard` 四軸 1–5 分門檻；任一軸 < 4 一律 `REVISE`。

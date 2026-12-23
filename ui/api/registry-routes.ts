@@ -497,6 +497,10 @@ export function registerRegistryRoutes(app: Hono, deps: ApiDeps): void {
             domain: typeof brand.domain === "string" ? brand.domain : undefined,
             compliance_level:
               typeof brand.compliance_level === "string" ? brand.compliance_level : undefined,
+            risk_appetite:
+              brand.risk_appetite === "safe" || brand.risk_appetite === "bold" || brand.risk_appetite === "wild"
+                ? brand.risk_appetite
+                : undefined,
             product_count: products.length,
             campaigns: campaigns.filter((campaign) => campaign.brand_id === brandId),
           });
@@ -551,6 +555,10 @@ export function registerRegistryRoutes(app: Hono, deps: ApiDeps): void {
       domain: typeof brand.domain === "string" ? brand.domain : undefined,
       compliance_level:
         typeof brand.compliance_level === "string" ? brand.compliance_level : undefined,
+      risk_appetite:
+        brand.risk_appetite === "safe" || brand.risk_appetite === "bold" || brand.risk_appetite === "wild"
+          ? brand.risk_appetite
+          : undefined,
       base_url: typeof brand.base_url === "string" ? brand.base_url : undefined,
       planned_urls: Array.isArray(brand.planned_urls)
         ? brand.planned_urls.filter((v): v is string => typeof v === "string")

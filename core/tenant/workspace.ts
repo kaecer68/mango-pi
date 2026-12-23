@@ -2,6 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { parse as parseYaml } from "yaml";
 import { defaultMangoPiDir } from "../runtime/agent-factory";
+import type { RiskAppetite } from "../../shared/types";
+
+export type { RiskAppetite };
 
 export interface BudgetConfig {
   max_turns?: number;
@@ -40,6 +43,7 @@ export interface BrandConfig {
   domain?: string;
   base_url?: string;
   compliance_level?: string;
+  risk_appetite?: RiskAppetite;
   planned_urls?: string[];
   public_contacts?: string[];
   entity_rules?: EntityRules;
@@ -67,8 +71,10 @@ export interface GateRules {
       pattern?: string;
       patterns?: string[];
       severity?: "BLOCK" | "WARN" | "INFO";
+      hard_law?: boolean;
     }
   >;
+  soft_style_terms?: string[];
   blocked_channels?: string[];
   channel_limits?: Record<string, { min?: number; max?: number }>;
   hashtag_limit?: number;

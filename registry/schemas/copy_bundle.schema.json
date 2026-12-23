@@ -72,6 +72,18 @@
           "cta_count": {
             "type": "integer",
             "minimum": 0
+          },
+          "spice_tier": {
+            "type": "string",
+            "enum": [
+              "safe",
+              "bold",
+              "wild"
+            ]
+          },
+          "variant_group": {
+            "type": "string",
+            "minLength": 1
           }
         }
       }

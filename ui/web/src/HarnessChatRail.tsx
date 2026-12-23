@@ -132,6 +132,12 @@ export function HarnessChatRail() {
   }, [selectedTenantId, selectedBrandId, selectedRoleRef]);
 
   const currentHarness = harness ?? fallbackHarness;
+  const riskAppetiteLabel =
+    brandDetail?.risk_appetite === "safe"
+      ? "穩健 Safe"
+      : brandDetail?.risk_appetite === "wild"
+        ? "破格 Wild"
+        : "進攻 Bold";
   const messages = chats[mode];
 
   useEffect(() => {
@@ -259,6 +265,10 @@ export function HarnessChatRail() {
           <div className="harness-row">
             <span className="harness-k">模型槽</span>
             <span className="harness-v">{currentHarness.model_alias}</span>
+          </div>
+          <div className="harness-row">
+            <span className="harness-k">風險胃納</span>
+            <span className="harness-v">{riskAppetiteLabel}</span>
           </div>
           <div className="harness-row">
             <span className="harness-k">鎖定真相</span>

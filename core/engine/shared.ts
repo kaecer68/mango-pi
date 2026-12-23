@@ -160,8 +160,17 @@ export function buildBrandNonNegotiables(brand: BrandConfig, rules: GateRules): 
   if (brand.public_contacts?.length) {
     lines.push(`可公開聯絡白名單：${brand.public_contacts.join("、")}`);
   }
+  lines.push("L1 法定硬死線（永不放寬）：禁止捏造客觀統計、假見證、假案例、違法醫療或金融宣稱、無來源數字與零容忍停用詞。");
   lines.push("不得捏造統計、案例、客戶見證、使用者數、營收或成效；無來源的數字不得寫入對外產出。");
-  lines.push("台灣繁體中文；不用誇飾、驚嘆號或恐嚇行銷。");
+  const appetite = brand.risk_appetite ?? "bold";
+  if (appetite === "safe") {
+    lines.push("L2 風險胃納（safe 穩健保守）：語氣克制審慎，避免驚嘆號、誇飾修辭與高張力焦慮語氣；以可信事實與低風險承諾為主。");
+  } else if (appetite === "wild") {
+    lines.push("L2 風險胃納（wild 破格高張力）：最大化停頓感與情緒爆發力；允許強焦慮張力、反直覺挑戰舊習慣、戲劇化比喻與驚嘆號；只嚴守 L1 法定硬死線，不得自我閹割成平淡說明書。");
+  } else {
+    lines.push("L2 風險胃納（bold 進攻破圈，預設）：允許強烈場景代入、真實損失代價（Cost of Inaction）、銳利對比與合理主觀修辭（合法商業吹噓 Puffery）；絕不把真實商業代價誤當成恐嚇。");
+  }
+  lines.push("語言：台灣繁體中文。");
   return lines.join("\n");
 }
 

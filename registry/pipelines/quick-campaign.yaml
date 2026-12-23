@@ -104,6 +104,7 @@ stages:
       3. 每則社群貼文（social_post）只能有 1 個目的＋最多 1 條連結（max_links <= 1），禁止隱私／法務連結塞入社群貼文，不可同時塞教學頁＋註冊頁＋隱私頁或雙重 CTA。
       4. 依 marketing-psychology 與四維賣法寫作切換器（Axis-Specific Persuasion Formula）決定每篇敘事：product_feature / ideology / use_case / pain_anxiety；把產品講清楚只是 60 分底線，依 post_briefs 的 selling_axis、stakes_if_ignored、emotional_shift 寫出場景觸感與真實代價。
       5. 明確切開「真實損失代價（Real Stakes / Cost of Inaction，鼓勵）」與「虛假威脅恐嚇（Fear-Mongering，禁止）」；文案將由 copy-auditor 以 persuasion_scorecard 四軸檢核，任一軸 < 4 會強制 REVISE。
+      7. 一題三辣度（Safe / Bold / Wild）平行提案：當品牌 risk_appetite 為 bold 或 wild 時，最核心第 1 則主打社群貼文（variant_group: hero_post）要產出 safe（drafts/copy_hero_safe.md）、bold（drafts/copy_hero_bold.md）、wild（drafts/copy_hero_wild.md）三個獨立版本並標記 spice_tier；wild 版允許 Puffery 與高張力，只守 L1 法定硬死線。
   - id: S4_CREATIVE
     name: 視覺構想與 Art Brief
     role: art-director

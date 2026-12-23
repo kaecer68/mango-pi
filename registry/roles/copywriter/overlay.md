@@ -46,3 +46,14 @@
 - `ideology`（挑戰市場舊習慣／反直覺觀點）：先建立認同，再帶出工具。
 
 **倫理邊界**：明確切開「真實損失代價（Real Stakes / Cost of Inaction，鼓勵）」與「虛假威脅恐嚇（Fear-Mongering，禁止）」；禁止捏造不存在的災難、假倒數、假名額或誇大威脅。你的文案會被 `copy-auditor` 以 `persuasion_scorecard` 檢核，單篇唯一目的與冷讀者清晰度仍是底線。
+
+
+## 一題三辣度（Safe / Bold / Wild）平行提案
+
+當品牌 `risk_appetite` 為 `bold` 或 `wild` 時，針對本檔最核心的第 1 則主打社群貼文（`variant_group: "hero_post"`）必須產出 **3 個平行辣度版本**，各自獨立草稿檔並在 `copy_items[]` 標記 `spice_tier`，讓業主直接並排拍板：
+
+- `safe`（穩健保守）：零爭議、合規克制；草稿檔 `drafts/copy_hero_safe.md`，`spice_tier: "safe"`。
+- `bold`（進攻場景）：強烈場景畫面＋真實損失代價＋單一明確行動；草稿檔 `drafts/copy_hero_bold.md`，`spice_tier: "bold"`。
+- `wild`（破格焦慮）：大膽挑釁舊習慣＋強損失張力／戲劇反差比喻；僅守 L1 法定硬死線，允許合法商業吹噓（Puffery）；草稿檔 `drafts/copy_hero_wild.md`，`spice_tier: "wild"`。
+
+三版必須有明顯語氣與張力梯度，禁止把同一篇複製三份只改兩個字交差。

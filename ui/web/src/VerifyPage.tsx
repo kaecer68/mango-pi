@@ -865,6 +865,15 @@ export function VerifyPage() {
                         meta && typeof meta.carrier_type === "string"
                           ? `${meta.carrier_type} ｜ ${String(meta.channel ?? "")}`
                           : draft.path.replace(/^drafts\//, "");
+                      const spiceTier = typeof meta?.spice_tier === "string" ? meta.spice_tier : "";
+                      const spiceLabel =
+                        spiceTier === "safe"
+                          ? "穩健 Safe"
+                          : spiceTier === "bold"
+                            ? "進攻 Bold"
+                            : spiceTier === "wild"
+                              ? "破格 Wild"
+                              : "";
                       return (
                         <button
                           type="button"
@@ -874,6 +883,23 @@ export function VerifyPage() {
                           title={draft.path}
                         >
                           {label}
+                          {spiceLabel && (
+                            <span
+                              className="pill"
+                              style={{
+                                marginLeft: 4,
+                                fontSize: 10,
+                                padding: "1px 6px",
+                                ...(spiceTier === "bold"
+                                  ? { background: "rgba(251,146,60,0.2)", color: "#fdba74" }
+                                  : spiceTier === "wild"
+                                    ? { background: "rgba(217,70,239,0.22)", color: "#f0abfc" }
+                                    : { background: "rgba(148,163,184,0.22)", color: "#cbd5e1" }),
+                              }}
+                            >
+                              {spiceLabel}
+                            </span>
+                          )}
                         </button>
                       );
                     })}

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import type { ProductCatalogItem } from "../../../shared/types";
+import type { ProductCatalogItem, RiskAppetite } from "../../../shared/types";
 import { ApiError, api } from "./api";
 import { useWorkspace } from "./WorkspaceContext";
 import { useRouter } from "./router";
@@ -20,6 +20,12 @@ function friendlyLaunchError(caught: unknown): string {
   }
   return caught instanceof Error ? caught.message : String(caught);
 }
+
+const RISK_OPTIONS: Array<{ id: RiskAppetite; label: string; note: string }> = [
+  { id: "safe", label: "穩健 Safe", note: "語氣克制審慎，避免驚嘆號與高張力焦慮。" },
+  { id: "bold", label: "進攻 Bold", note: "允許強場景代入、真實損失代價與銳利對比（預設）。" },
+  { id: "wild", label: "破格 Wild", note: "最大化停頓感與情緒爆發力，只守 L1 法定硬死線。" },
+];
 
 const SCALE_OPTIONS = [
   { id: "300k", label: "年目標 30 萬（利基深耕・高轉換）", note: "小眾精準即可達標，重視口碑與回購。" },
@@ -49,6 +55,7 @@ export function TargetPage() {
     setSelectedStageId,
   } = useWorkspace();
   const [scale, setScale] = useState("300k");
+  const [riskAppetite, setRiskAppetite] = useState<RiskAppetite>("bold");
   const [mode, setMode] = useState("url");
   const [baseUrl, setBaseUrl] = useState("");
   const [products, setProducts] = useState<ProductCatalogItem[]>([]);
@@ -60,6 +67,7 @@ export function TargetPage() {
   const [projectQuery, setProjectQuery] = useState("");
   const [redlineOpen, setRedlineOpen] = useState(false);
   const [redlineWords, setRedlineWords] = useState("");
+  const [redlineSoftTerms, setRedlineSoftTerms] = useState("");
   const [redlineChannels, setRedlineChannels] = useState("");
   const [redlineColors, setRedlineColors] = useState("");
   const [redlineTone, setRedlineTone] = useState("");
@@ -87,6 +95,9 @@ export function TargetPage() {
   const bannedWords = Array.isArray(gateRules.banned_words)
     ? (gateRules.banned_words as unknown[]).filter((x): x is string => typeof x === "string")
     : [];
+  const softStyleTerms = Array.isArray(gateRules.soft_style_terms)
+    ? (gateRules.soft_style_terms as unknown[]).filter((x): x is string => typeof x === "string")
+    : [];
   const blockedChannels = Array.isArray(gateRules.blocked_channels)
     ? (gateRules.blocked_channels as unknown[]).filter((x): x is string => typeof x === "string")
     : [];
@@ -101,6 +112,11 @@ export function TargetPage() {
   useEffect(() => {
     if (!brandDetail) return;
     setScale(String(brandDetail.owner_scale_goal ?? "300k"));
+    setRiskAppetite(
+      brandDetail.risk_appetite === "safe" || brandDetail.risk_appetite === "wild"
+        ? brandDetail.risk_appetite
+        : "bold",
+    );
     setMode(String(brandDetail.mode ?? "url"));
     setBaseUrl(String(brandDetail.base_url ?? ""));
     const rawProducts = brandDetail.products ?? brandDetail.products_catalog ?? [];
@@ -225,7 +241,7 @@ export function TargetPage() {
     );
   }
 
-  const saveSubject = async (overrideProducts?: ProductCatalogItem[]) => {
+  const saveSubject = async (overrideProducts?: ProductCatalogItem[], overrideRisk?: RiskAppetite) => {
     if (!selectedTenantId || !selectedBrandId || savingSubject) return;
     setSavingSubject(true);
     setSubjectError(null);
@@ -234,6 +250,7 @@ export function TargetPage() {
       const nextProducts = (overrideProducts ?? products).map((p) => ({ ...p }));
       const res = await api.updateBrandSubject(selectedTenantId, selectedBrandId, {
         owner_scale_goal: scale,
+        risk_appetite: overrideRisk ?? riskAppetite,
         mode,
         base_url: baseUrl.trim(),
         products: nextProducts,
@@ -252,6 +269,12 @@ export function TargetPage() {
     } finally {
       setSavingSubject(false);
     }
+  };
+
+  const changeRisk = async (next: RiskAppetite) => {
+    if (next === riskAppetite) return;
+    setRiskAppetite(next);
+    await saveSubject(undefined, next);
   };
 
   const runProbe = async () => {
@@ -290,6 +313,7 @@ export function TargetPage() {
 
   const openRedline = () => {
     setRedlineWords(bannedWords.join("，"));
+    setRedlineSoftTerms(softStyleTerms.join("，"));
     setRedlineChannels(blockedChannels.join("，"));
     setRedlineColors(tokenColors.join("，"));
     setRedlineTone(typeof gateRules.tone === "string" ? gateRules.tone : "");
@@ -312,6 +336,7 @@ export function TargetPage() {
     try {
       await api.updateBrandRedlines(selectedTenantId, selectedBrandId, {
         banned_words: splitList(redlineWords),
+        soft_style_terms: splitList(redlineSoftTerms),
         blocked_channels: splitList(redlineChannels),
         colors: splitList(redlineColors),
         ...(redlineTone.trim() ? { tone: redlineTone.trim() } : {}),
@@ -511,6 +536,26 @@ export function TargetPage() {
           </div>
         </div>
 
+        <div className="field">
+          <label>品牌風險胃納（L2 語氣指引與 L3 軟提醒火力）</label>
+          <div className="row">
+            {RISK_OPTIONS.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                className={`btn btn-sm ${riskAppetite === option.id ? "btn-grad" : ""}`}
+                aria-pressed={riskAppetite === option.id}
+                onClick={() => void changeRisk(option.id)}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+          <span className="tiny">
+            {RISK_OPTIONS.find((option) => option.id === riskAppetite)?.note}
+          </span>
+        </div>
+
         {probeResult && (
           <div className="card card-sm stack" style={{ gap: 6 }}>
             <div className="between">
@@ -665,9 +710,15 @@ export function TargetPage() {
               <h2>編輯品牌固定規範</h2>
               <p className="sub">儲存後即時連動 Verify 與 Harness 後置安檢。</p>
             </div>
-            <div className="field">
-              <label>禁用詞（逗號或換行分隔）</label>
-              <textarea rows={3} value={redlineWords} onChange={(e) => setRedlineWords(e.target.value)} />
+            <div className="grid-2">
+              <div className="field">
+                <label>L1 法定／品牌硬死線（命中擋稿 BLOCK）</label>
+                <textarea rows={3} value={redlineWords} onChange={(e) => setRedlineWords(e.target.value)} />
+              </div>
+              <div className="field">
+                <label>L3 語氣軟提醒（僅黃燈提醒，不擋稿）</label>
+                <textarea rows={3} value={redlineSoftTerms} onChange={(e) => setRedlineSoftTerms(e.target.value)} />
+              </div>
             </div>
             <div className="field">
               <label>禁發渠道</label>

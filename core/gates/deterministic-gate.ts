@@ -294,10 +294,33 @@ export async function runDeterministicGate(options: DeterministicGateOptions): P
       }
     }
 
+    // 4.5) L3 語氣軟提醒（永不 BLOCK）
+    for (const term of rules.soft_style_terms ?? []) {
+      for (const hit of findAllLiteral(content, term)) {
+        add({
+          id: "soft_style_term",
+          category: "soft_style",
+          severity: "WARN",
+          path: pathLabel,
+          channel,
+          message: `L3 語氣軟提醒「${term}」命中（僅 WARN，不擋稿）`,
+          evidence: snippet(content, hit.index, hit.length, windowSize),
+        });
+      }
+    }
+
     // 5) 語氣掃描
+    const riskAppetite = brand.risk_appetite;
     for (const [toneName, toneRule] of Object.entries(rules.tone ?? {})) {
       const patterns = toneRule.patterns ?? (toneRule.pattern ? [toneRule.pattern] : []);
-      const severity = toneRule.severity ?? "BLOCK";
+      let severity: GateSeverity = toneRule.severity ?? "BLOCK";
+      if (
+        (riskAppetite === "bold" || riskAppetite === "wild") &&
+        toneRule.hard_law !== true &&
+        severity === "BLOCK"
+      ) {
+        severity = "WARN";
+      }
       for (const pattern of patterns) {
         for (const hit of findAllRegex(content, pattern)) {
           add({

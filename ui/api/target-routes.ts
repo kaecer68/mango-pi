@@ -70,6 +70,12 @@ function ensureUrlLike(value: string): string {
   return trimmed;
 }
 
+function parseRiskAppetite(value: unknown): "safe" | "bold" | "wild" | undefined {
+  if (value === undefined) return undefined;
+  if (value === "safe" || value === "bold" || value === "wild") return value;
+  throw apiError(400, "risk_appetite 只能是 safe、bold 或 wild", "INVALID_BODY");
+}
+
 export function registerTargetRoutes(app: Hono, deps: ApiDeps): void {
   app.post("/api/tenants/:tenant/brands", async (c) => {
     const tenant = requireParam(c, "tenant", "tenant");
@@ -102,6 +108,7 @@ export function registerTargetRoutes(app: Hono, deps: ApiDeps): void {
     if (mode && mode !== "url" && mode !== "product") {
       throw apiError(400, "mode 只能是 url 或 product", "INVALID_BODY");
     }
+    const riskAppetite = parseRiskAppetite(body.risk_appetite);
     const brandDir = path.join(tenantDir, "brands", brandId);
     if (fs.existsSync(brandDir) || fs.existsSync(path.join(brandDir, "brand.yaml"))) {
       throw apiError(409, `品牌已存在：${brandId}`, "CONFLICT");
@@ -126,6 +133,7 @@ export function registerTargetRoutes(app: Hono, deps: ApiDeps): void {
         doc.set("compliance_level", complianceLevel);
         doc.set("owner_scale_goal", ownerScale ?? "300k");
         doc.set("mode", mode ?? "url");
+        if (riskAppetite !== undefined) doc.set("risk_appetite", riskAppetite);
         doc.set("status", "draft-needs-verification");
       });
       writeTextAtomic(brandPath, nextBrandRaw);
@@ -167,6 +175,7 @@ export function registerTargetRoutes(app: Hono, deps: ApiDeps): void {
         owner_scale_goal:
           typeof brand.owner_scale_goal === "string" ? brand.owner_scale_goal : ownerScale ?? "300k",
         mode: typeof brand.mode === "string" ? brand.mode : mode ?? "url",
+        ...(typeof brand.risk_appetite === "string" ? { risk_appetite: brand.risk_appetite } : {}),
         products_catalog: products,
         products,
         product_count: products.length,
@@ -187,7 +196,16 @@ export function registerTargetRoutes(app: Hono, deps: ApiDeps): void {
         sha256: sha256Text(nextBrandRaw),
       };
       return c.json(
-        { ok: true, tenant_id: tenant, brand_id: brandId, created: true, brand: detail },
+        {
+          ok: true,
+          tenant_id: tenant,
+          brand_id: brandId,
+          created: true,
+          ...(typeof detail.risk_appetite === "string"
+            ? { risk_appetite: detail.risk_appetite }
+            : {}),
+          brand: detail,
+        },
         201,
       );
     } catch (error) {
@@ -277,11 +295,13 @@ export function registerTargetRoutes(app: Hono, deps: ApiDeps): void {
     }
     const baseUrl =
       body.base_url === undefined ? undefined : ensureUrlLike(requireString(body.base_url, "base_url"));
+    const riskAppetite = parseRiskAppetite(body.risk_appetite);
 
     const nextBrandRaw = updateYamlPreservingComments(rawBrand, (doc) => {
       if (ownerScaleGoal !== undefined) doc.set("owner_scale_goal", ownerScaleGoal);
       if (mode !== undefined) doc.set("mode", mode);
       if (baseUrl !== undefined) doc.set("base_url", baseUrl);
+      if (riskAppetite !== undefined) doc.set("risk_appetite", riskAppetite);
     });
 
     let products: ProductCatalogItem[] | undefined;
@@ -335,6 +355,11 @@ export function registerTargetRoutes(app: Hono, deps: ApiDeps): void {
       brand_sha256: brandSha,
       ...(catalogSha ? { catalog_sha256: catalogSha } : {}),
       brand: isPlainObject(brand) ? brand : {},
+      ...(riskAppetite !== undefined
+        ? { risk_appetite: riskAppetite }
+        : isPlainObject(brand) && typeof brand.risk_appetite === "string"
+          ? { risk_appetite: brand.risk_appetite }
+          : {}),
       products: products ?? [],
     });
   });
@@ -363,6 +388,7 @@ export function registerTargetRoutes(app: Hono, deps: ApiDeps): void {
     }
 
     const bannedWords = optionalStringArray(body.banned_words, "banned_words");
+    const softStyleTerms = optionalStringArray(body.soft_style_terms, "soft_style_terms");
     const blockedChannels = optionalStringArray(body.blocked_channels, "blocked_channels");
     const contacts = optionalStringArray(body.public_contacts, "public_contacts");
     const colors = optionalStringArray(body.colors, "colors");
@@ -378,6 +404,7 @@ export function registerTargetRoutes(app: Hono, deps: ApiDeps): void {
     const gateBase = rawGate || "# 租戶品牌紅線（gate-rules）\n";
     const nextGateRaw = updateYamlPreservingComments(gateBase, (doc) => {
       if (bannedWords !== undefined) doc.set("banned_words", bannedWords);
+      if (softStyleTerms !== undefined) doc.set("soft_style_terms", softStyleTerms);
       if (blockedChannels !== undefined) doc.set("blocked_channels", blockedChannels);
       if (tone !== undefined) doc.set("tone", tone);
       if (fontNote !== undefined) doc.set("font_note", fontNote);
