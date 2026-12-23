@@ -10,7 +10,7 @@ import {
   toCredentialStatus,
 } from "../core/runtime/credentials-store";
 import { resolveImageAdapter } from "../adapters/image/resolver";
-import { createRoleAgent } from "../core/runtime/agent-factory";
+import { createRoleAgent, resolveModelAlias } from "../core/runtime/agent-factory";
 import { makeTempTenantsCopy, mockModel, repoRoot } from "./helpers/test-utils";
 
 const cleanups: Array<() => void> = [];
@@ -519,5 +519,136 @@ describe("M10A 模組 2：Runtime 接線", () => {
       if (previous === undefined) delete process.env.MKT_CREDENTIALS_PATH;
       else process.env.MKT_CREDENTIALS_PATH = previous;
     }
+  });
+});
+
+
+describe("UAT-009-FIX M10A：測試連線與 deepseek-flash 視覺能力", () => {
+  it("POST /test 對 /models 供應商成功，回傳 ok/status/latency/message 且不含金鑰", async () => {
+    const secret = "sk-test-connection-1234567890";
+    const calls: Array<{ url: string; auth?: string }> = [];
+    const mockFetcher = (async (input: any, init?: any) => {
+      calls.push({ url: String(input), auth: init?.headers?.Authorization });
+      return { status: 200, ok: true, json: async () => ({ data: [] }) };
+    }) as unknown as typeof fetch;
+    const { app, credentialsPath } = setupProviderTest(mockFetcher);
+    saveProviderCredential("deepseek", secret, credentialsPath);
+    const res = await jsonRequest(app, "/api/setup/providers/deepseek/test", {
+      method: "POST",
+      body: "{}",
+    });
+    expect(res.status).toBe(200);
+    expect(res.text).not.toContain(secret);
+    expect(res.body.ok).toBe(true);
+    expect(res.body.provider_id).toBe("deepseek");
+    expect(res.body.status_code).toBe(200);
+    expect(res.body.message).toContain("連線成功");
+    expect(typeof res.body.latency_ms).toBe("number");
+    expect(calls[0]?.url).toBe("https://api.deepseek.com/models");
+    expect(calls[0]?.auth).toBe(`Bearer ${secret}`);
+  });
+
+  it("POST /test 401 回失敗與繁中可操作訊息，不洩漏金鑰", async () => {
+    const secret = "sk-test-connection-bad-9999";
+    const mockFetcher = (async () => ({
+      status: 401,
+      ok: false,
+      json: async () => ({}),
+    })) as unknown as typeof fetch;
+    const { app, credentialsPath } = setupProviderTest(mockFetcher);
+    saveProviderCredential("deepseek", secret, credentialsPath);
+    const res = await jsonRequest(app, "/api/setup/providers/deepseek/test", {
+      method: "POST",
+      body: "{}",
+    });
+    expect(res.status).toBe(200);
+    expect(res.text).not.toContain(secret);
+    expect(res.body.ok).toBe(false);
+    expect(res.body.status_code).toBe(401);
+    expect(res.body.message).toContain("金鑰無效或已過期");
+    expect(res.body.message).toContain("Setup → 模型與供應商");
+  });
+
+  it("POST /test 對 kimi-coding 發送 max_tokens:1 探針並帶 KimiCLI User-Agent", async () => {
+    const calls: Array<{ url: string; headers: Record<string, string>; body: any }> = [];
+    const mockFetcher = (async (input: any, init?: any) => {
+      calls.push({
+        url: String(input),
+        headers: init?.headers ?? {},
+        body: init?.body ? JSON.parse(String(init.body)) : null,
+      });
+      return { status: 200, ok: true, json: async () => ({}) };
+    }) as unknown as typeof fetch;
+    const { app, credentialsPath } = setupProviderTest(mockFetcher);
+    saveProviderCredential("kimi-coding", "sk-kimi-test-key", credentialsPath);
+    const res = await jsonRequest(app, "/api/setup/providers/kimi-coding/test", {
+      method: "POST",
+      body: "{}",
+    });
+    expect(res.status).toBe(200);
+    expect(res.body.ok).toBe(true);
+    expect(calls[0]?.url).toBe("https://api.kimi.com/coding/v1/messages");
+    expect(calls[0]?.headers["User-Agent"]).toBe("KimiCLI/1.5");
+    expect(calls[0]?.headers["x-api-key"]).toBe("sk-kimi-test-key");
+    expect(calls[0]?.body.max_tokens).toBe(1);
+    expect(calls[0]?.body.model).toBe("kimi-for-coding");
+  });
+
+  it("deepseek-flash 與 deepseek-v4-flash 標示 vision，且設為 vision-qa 時 vision_ready=true", async () => {
+    const { app } = setupProviderTest();
+    const initial = await jsonRequest(app, "/api/setup/providers");
+    expect(initial.status).toBe(200);
+    const deepseek = initial.body.providers.find((p: any) => p.id === "deepseek");
+    for (const id of ["deepseek-flash", "deepseek-v4-flash"]) {
+      const model = deepseek.models.find((m: any) => m.id === id);
+      expect(model, `缺少模型 ${id}`).toBeTruthy();
+      expect(model.capabilities).toContain("vision");
+      expect(model.capabilities).toContain("reasoning");
+    }
+    const update = await jsonRequest(app, "/api/setup/model-slots", {
+      method: "PUT",
+      body: JSON.stringify({
+        expected_sha256: initial.body.config_sha256,
+        llm_slots: {
+          "vision-qa": { provider: "deepseek", model: "deepseek-flash", thinking: "off" },
+        },
+      }),
+    });
+    expect(update.status).toBe(200);
+    const slot = update.body.snapshot.llm_slots.find((s: any) => s.slot === "vision-qa");
+    expect(slot.provider).toBe("deepseek");
+    expect(slot.model).toBe("deepseek-flash");
+    expect(slot.vision_ready).toBe(true);
+  });
+});
+
+
+describe("UAT-009-FIX agent-factory：模型 header 與多模態能力", () => {
+  it("保留 pi-ai 內建 headers（kimi-coding）、補 deepseek-flash 視覺 input、補 opencode-go session header", () => {
+    const kimi = resolveModelAlias("vlm-qa", {
+      model_aliases: {
+        "vlm-qa": { provider: "kimi-coding", model: "kimi-for-coding", thinking: "off" },
+      },
+      providers: {
+        "kimi-coding": { baseUrl: "https://kimi-proxy.example/coding" },
+      },
+    });
+    expect(kimi.baseUrl).toBe("https://kimi-proxy.example/coding");
+    expect(kimi.headers?.["User-Agent"]).toBe("KimiCLI/1.5");
+
+    const flash = resolveModelAlias("reasoning-high", {
+      model_aliases: {
+        "reasoning-high": { provider: "deepseek", model: "deepseek-flash", thinking: "off" },
+      },
+    });
+    expect(flash.input).toContain("image");
+    expect(flash.input).toContain("text");
+
+    const oc = resolveModelAlias("balanced", {
+      model_aliases: {
+        balanced: { provider: "opencode-go", model: "deepseek-v4.1-flash", thinking: "off" },
+      },
+    });
+    expect(oc.headers?.["x-opencode-session"]).toBe("mango-pi-session");
   });
 });

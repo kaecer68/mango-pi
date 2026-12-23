@@ -1112,6 +1112,8 @@ export class CampaignEngine {
         inputHashes,
         trace,
         db,
+        onEvent,
+        abortSignal,
       );
       if (abortSignal?.aborted && (stageState.status as StageStatus) !== "interrupted") {
         this.markStageInterrupted(stageState, sandbox, state);
@@ -1597,6 +1599,8 @@ export class CampaignEngine {
     inputHashes: Record<string, string>,
     trace: TraceLogger,
     db: CatalogDb | null,
+    onEvent?: (ev: RoleExecutionEvent) => void,
+    abortSignal?: AbortSignal,
   ): Promise<void> {
     const stageState = state.stages[stageDef.id]!;
     stageState.attempts += 1;
@@ -1634,6 +1638,8 @@ export class CampaignEngine {
         homeSkillsDir: this.homeSkillsDir,
         db,
         recordToCatalog: this.recordToCatalog,
+        onEvent,
+        abortSignal,
       });
       const manifest = visualResult.manifest as unknown as Record<string, unknown>;
       const artifactRel = `artifacts/${stageDef.artifact}`;

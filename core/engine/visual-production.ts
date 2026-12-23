@@ -8,6 +8,7 @@ import { CatalogDb as CatalogDbClass } from "../db/catalog-db";
 import { SandboxFs } from "../runtime/sandbox-fs";
 import { composeSkills } from "../runtime/skill-composer";
 import { sanitizeErrorMessage } from "../runtime/error-sanitize";
+import type { RoleExecutionEvent } from "../runtime/agent-factory";
 import type { PricingTable, CircuitBreakerConfig } from "../runtime/circuit-breaker";
 import { runCheckerGate } from "../gates/checker-gate";
 import { loadRoleOverlay, loadRoleProfile, loadSchemaFile } from "./shared";
@@ -57,6 +58,8 @@ export interface VisualProductionOptions {
   homeSkillsDir?: string;
   db?: CatalogDb | null;
   recordToCatalog?: boolean;
+  onEvent?: (ev: RoleExecutionEvent) => void;
+  abortSignal?: AbortSignal;
 }
 
 export interface ProductionManifestItem {
@@ -173,6 +176,54 @@ interface VisualProductionRuntime {
 const FATAL_VLM_ERROR_RE =
   /\b(401|402|403|404)\b|incorrect api key|more credits|no longer available|unauthorized|forbidden/i;
 
+function throwIfAborted(options: VisualProductionOptions): void {
+  if (options.abortSignal?.aborted) {
+    throw new Error("視覺生產已中止");
+  }
+}
+
+function emitToolStart(
+  options: VisualProductionOptions,
+  roleId: string,
+  toolName: string,
+  toolSummary: string,
+): void {
+  options.onEvent?.({ type: "tool_start", roleId, toolName, toolSummary });
+}
+
+function emitToolEnd(
+  options: VisualProductionOptions,
+  roleId: string,
+  toolName: string,
+  toolOk: boolean,
+  toolSummary: string,
+): void {
+  options.onEvent?.({ type: "tool_end", roleId, toolName, toolOk, toolSummary });
+}
+
+function formatFatalVlmErrorMessage(detail: string): string {
+  const statusMatch = detail.match(/\b(401|402|403|404)\b/);
+  const status = statusMatch?.[1];
+  if (status === "401" || status === "403") {
+    return sanitizeErrorMessage(
+      `VLM 視覺品檢失敗：金鑰無效或已過期（HTTP ${status}），請前往「Setup → 模型與供應商」更新金鑰並按「測試連線」後重試`,
+    );
+  }
+  if (status === "402") {
+    return sanitizeErrorMessage(
+      "VLM 視覺品檢失敗：額度不足或請求超限（HTTP 402），請前往「Setup → 模型與供應商」檢查供應商額度後重試",
+    );
+  }
+  if (status === "404") {
+    return sanitizeErrorMessage(
+      "VLM 視覺品檢失敗：找不到可用模型（HTTP 404），請前往「Setup → 模型與供應商」確認模型設定後重試",
+    );
+  }
+  return sanitizeErrorMessage(
+    `VLM 視覺品檢失敗：${detail}。請前往「Setup → 模型與供應商」按「測試連線」確認設定後重試`,
+  );
+}
+
 async function runVlmQa(
   runtime: VisualProductionRuntime,
   options: VisualProductionOptions,
@@ -187,25 +238,47 @@ async function runVlmQa(
   const imageHash = sha256Buffer(buffer);
 
   const attemptOnce = async (attemptNo: number) => {
-    const checkerResult = await runCheckerGate({
-      sandbox: runtime.sandbox,
-      roleId: "reviewers/vlm-visual-qa",
-      stageId: `VISUAL_QA:${briefId}:${label}`,
-      roleOverlay: runtime.vlmRoleOverlay,
-      skillMethodology: runtime.vlmSkillMethodology,
-      brandNonNegotiables: options.brandNonNegotiables,
-      model: options.model,
-      schema: runtime.vlmSchema,
-      schemaName: "visual_qa_verdict.schema.json",
-      upstreamContracts: { art_brief_item: briefItem },
-      currentContract: { brief_id: briefId, image_path: relativePath },
-      drafts: [],
-      gate1aSummary: "視覺品檢：以下為實際渲染圖片附件。",
-      attachments: [{ mimeType: "image/png", dataBase64 }],
-      streamFn: options.streamFn,
-      pricing: options.pricing,
-      breakerConfig: options.breakerConfig,
-    });
+    throwIfAborted(options);
+    const summary = `${briefId} · ${label}`;
+    emitToolStart(options, "reviewers/vlm-visual-qa", "vlm_qa", summary);
+    let checkerResult: Awaited<ReturnType<typeof runCheckerGate>>;
+    try {
+      checkerResult = await runCheckerGate({
+        sandbox: runtime.sandbox,
+        roleId: "reviewers/vlm-visual-qa",
+        stageId: `VISUAL_QA:${briefId}:${label}`,
+        roleOverlay: runtime.vlmRoleOverlay,
+        skillMethodology: runtime.vlmSkillMethodology,
+        brandNonNegotiables: options.brandNonNegotiables,
+        model: options.model,
+        schema: runtime.vlmSchema,
+        schemaName: "visual_qa_verdict.schema.json",
+        upstreamContracts: { art_brief_item: briefItem },
+        currentContract: { brief_id: briefId, image_path: relativePath },
+        drafts: [],
+        gate1aSummary: "視覺品檢：以下為實際渲染圖片附件。",
+        attachments: [{ mimeType: "image/png", dataBase64 }],
+        streamFn: options.streamFn,
+        pricing: options.pricing,
+        breakerConfig: options.breakerConfig,
+      });
+    } catch (error) {
+      emitToolEnd(
+        options,
+        "reviewers/vlm-visual-qa",
+        "vlm_qa",
+        false,
+        `${summary} · ${sanitizeErrorMessage(error instanceof Error ? error.message : String(error))}`,
+      );
+      throw error;
+    }
+    emitToolEnd(
+      options,
+      "reviewers/vlm-visual-qa",
+      "vlm_qa",
+      checkerResult.status === "completed",
+      `${summary} · ${checkerResult.status}`,
+    );
     runtime.trace.log({
       run_id: `${options.campaignId}:visual-qa:${briefId}:${label}:${Date.now()}:a${attemptNo}`,
       role_id: "reviewers/vlm-visual-qa",
@@ -249,7 +322,7 @@ async function runVlmQa(
     const rawDetail = `${checkerResult.status}${checkerResult.run.error ? `（${checkerResult.run.error}）` : ""}`;
     lastMessage = sanitizeErrorMessage(rawDetail);
     if (FATAL_VLM_ERROR_RE.test(lastMessage)) {
-      throw new Error(`VLM 視覺品檢未完成：${lastMessage}`);
+      throw new Error(formatFatalVlmErrorMessage(lastMessage));
     }
     if (attemptNo < 2) {
       await new Promise((resolve) => setTimeout(resolve, 500));
@@ -301,10 +374,29 @@ async function runImageAdapter(
       : undefined,
     metadata: { brief_id: briefId, mode, view: viewLabel },
   };
-  const render = await runtime.imageAdapter.execute(req);
+  throwIfAborted(options);
+  const summary = `${briefId} · ${mode} · ${viewLabel}`;
+  emitToolStart(options, "image-adapter", "image_generate", summary);
+  let render: RenderResult;
+  try {
+    render = await runtime.imageAdapter.execute(req);
+  } catch (error) {
+    emitToolEnd(
+      options,
+      "image-adapter",
+      "image_generate",
+      false,
+      `${summary} · ${sanitizeErrorMessage(error instanceof Error ? error.message : String(error))}`,
+    );
+    throw error;
+  }
   const firstFile = render.outputFiles[0];
   const absPath = firstFile?.path ?? path.join(runtime.outputDir, outputFileName);
-  if (!fs.existsSync(absPath)) throw new Error(`Image adapter 未產生輸出檔：${absPath}`);
+  if (!fs.existsSync(absPath)) {
+    const message = `Image adapter 未產生輸出檔：${absPath}`;
+    emitToolEnd(options, "image-adapter", "image_generate", false, `${summary} · ${message}`);
+    throw new Error(message);
+  }
   const relativePath = toPosixRelative(options.campaignDir, absPath);
   const hash = sha256Buffer(fs.readFileSync(absPath));
   runtime.trace.log({
@@ -337,6 +429,7 @@ async function runImageAdapter(
   });
   runtime.totalMediaUnits += render.mediaUnits;
   runtime.totalCostUsd += render.estimatedCostUsd;
+  emitToolEnd(options, "image-adapter", "image_generate", true, summary);
   return { render, absPath, relativePath };
 }
 
@@ -362,9 +455,28 @@ async function runLayout(
     height,
     aspectRatio: String(briefItem.aspect_ratio ?? ""),
   };
-  const result = await runtime.layoutRenderer.render(layoutInput);
+  throwIfAborted(options);
+  const summary = `${briefId} · ${String(briefItem.layout_grammar?.family ?? "layout")}`;
+  emitToolStart(options, "layout-playwright", "layout_render", summary);
+  let result: LayoutRenderResult;
+  try {
+    result = await runtime.layoutRenderer.render(layoutInput);
+  } catch (error) {
+    emitToolEnd(
+      options,
+      "layout-playwright",
+      "layout_render",
+      false,
+      `${summary} · ${sanitizeErrorMessage(error instanceof Error ? error.message : String(error))}`,
+    );
+    throw error;
+  }
   const absPath = result.outputPath ?? outputPath;
-  if (!fs.existsSync(absPath)) throw new Error(`Layout renderer 未產生輸出檔：${absPath}`);
+  if (!fs.existsSync(absPath)) {
+    const message = `Layout renderer 未產生輸出檔：${absPath}`;
+    emitToolEnd(options, "layout-playwright", "layout_render", false, `${summary} · ${message}`);
+    throw new Error(message);
+  }
   const relativePath = toPosixRelative(options.campaignDir, absPath);
   const outputHash = sha256Buffer(fs.readFileSync(absPath));
   const inputHashes: Record<string, string> = {};
@@ -407,6 +519,7 @@ async function runLayout(
     media_units: 0,
     estimated_usd: 0,
   });
+  emitToolEnd(options, "layout-playwright", "layout_render", true, summary);
   return { result, absPath, relativePath };
 }
 

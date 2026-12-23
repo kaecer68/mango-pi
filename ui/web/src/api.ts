@@ -59,6 +59,7 @@ import type {
   ProviderUpdatePayload,
   ProviderUpdateResponse,
   ProviderRefreshResponse,
+  ProviderTestResponse,
   ModelSlotsUpdatePayload,
   ModelSlotsUpdateResponse,
 } from "../../../shared/types";
@@ -460,6 +461,13 @@ export const api = {
   async refreshSetupProvider(providerId: string): Promise<ProviderRefreshResponse> {
     return request<ProviderRefreshResponse>(
       `/api/setup/providers/${seg(providerId)}/refresh`,
+      { method: "POST", body: JSON.stringify({}) },
+    );
+  },
+
+  async testSetupProvider(providerId: string): Promise<ProviderTestResponse> {
+    return request<ProviderTestResponse>(
+      `/api/setup/providers/${seg(providerId)}/test`,
       { method: "POST", body: JSON.stringify({}) },
     );
   },

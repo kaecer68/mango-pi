@@ -282,27 +282,53 @@ export function resolveModelAlias(alias: string, config: MktConfig = loadMktConf
     ...(effectiveBaseUrl ? { baseUrl: effectiveBaseUrl } : {}),
     ...(effectiveApi ? { api: effectiveApi } : {}),
   };
+  const builtinModel = (() => {
+    try {
+      // 注意：pi-ai 的 getModel 在找不到模型時會回傳 undefined（而非 throw）。
+      return getModel(
+        effectiveEntry.provider as any,
+        effectiveEntry.model as any,
+      ) as unknown as Model<any> | undefined;
+    } catch {
+      return undefined;
+    }
+  })();
   const baseModel = effectiveBaseUrl || effectiveApi
-    ? fallbackModel(effectiveEntry.provider, effectiveEntry.model, effectiveEntry)
-    : (() => {
-        try {
-          // 注意：pi-ai 的 getModel 在找不到模型時會回傳 undefined（而非 throw）。
-          const found = getModel(effectiveEntry.provider as any, effectiveEntry.model as any) as unknown as Model<any> | undefined;
-          if (found) return found;
-        } catch {
-          // fallback below
-        }
-        return fallbackModel(effectiveEntry.provider, effectiveEntry.model, effectiveEntry);
-      })();
-  if (typeof entry.max_tokens === "number" && Number.isFinite(entry.max_tokens) && entry.max_tokens > 0) {
-    return { ...baseModel, maxTokens: Math.floor(entry.max_tokens) };
-  }
+    ? (() => {
+        const fallback = fallbackModel(effectiveEntry.provider, effectiveEntry.model, effectiveEntry);
+        if (!builtinModel?.headers) return fallback;
+        return {
+          ...fallback,
+          headers: { ...builtinModel.headers },
+        };
+      })()
+    : builtinModel ?? fallbackModel(effectiveEntry.provider, effectiveEntry.model, effectiveEntry);
   const isVlmAlias =
     alias === "vlm-qa" || alias === "vision-qa" || resolved.alias === "vlm-qa" || resolved.alias === "vision-qa";
-  if (isVlmAlias && typeof baseModel.maxTokens === "number" && baseModel.maxTokens > 4096) {
-    return { ...baseModel, maxTokens: 4096 };
+  const isDeepseekFlash =
+    effectiveEntry.provider === "deepseek" &&
+    /^(deepseek-flash|deepseek-v4-flash)$/i.test(effectiveEntry.model);
+  let nextModel: Model<any> = { ...baseModel };
+  if (isVlmAlias || isDeepseekFlash) {
+    const input = Array.isArray(nextModel.input) ? [...nextModel.input] : [];
+    if (!input.includes("text")) input.unshift("text");
+    if (!input.includes("image")) input.push("image");
+    nextModel = { ...nextModel, input };
   }
-  return baseModel;
+  if (effectiveEntry.provider === "opencode-go") {
+    const headers = { ...(nextModel.headers ?? {}) };
+    if (!("x-opencode-session" in headers)) {
+      headers["x-opencode-session"] = "mango-pi-session";
+    }
+    nextModel = { ...nextModel, headers };
+  }
+  if (typeof entry.max_tokens === "number" && Number.isFinite(entry.max_tokens) && entry.max_tokens > 0) {
+    return { ...nextModel, maxTokens: Math.floor(entry.max_tokens) };
+  }
+  if (isVlmAlias && typeof nextModel.maxTokens === "number" && nextModel.maxTokens > 4096) {
+    return { ...nextModel, maxTokens: 4096 };
+  }
+  return nextModel;
 }
 
 export function resolveAliasThinking(alias: string, config: MktConfig = loadMktConfig()): AgentThinkingLevel {

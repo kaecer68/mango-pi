@@ -201,3 +201,58 @@ describe("Playwright 參數化 Layout Grammar 渲染", () => {
     30000,
   );
 });
+
+
+const JPEG_RED_BASE64 =
+  "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAUDBAQEAwUEBAQFBQUGBwwIBwcHBw8LCwkMEQ8SEhEPERETFhwXExQaFRERGCEYGh0dHx8fExciJCIeJBweHx7/2wBDAQUFBQcGBw4ICA4eFBEUHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh7/wAARCAAgACADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDzKiiiviT+oAooooAKKKKACiiigD//2Q==";
+const JPEG_BLUE_BASE64 =
+  "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAUDBAQEAwUEBAQFBQUGBwwIBwcHBw8LCwkMEQ8SEhEPERETFhwXExQaFRERGCEYGh0dHx8fExciJCIeJBweHx7/2wBDAQUFBQcGBw4ICA4eFBEUHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh7/wAARCAAgACADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDwqiiiv6VPlwooooAKKKKACiiigD//2Q==";
+
+describe("UAT-009-FIX layout：JPEG 存成 .png 的 magic bytes 與單引號 data URI 回歸", () => {
+  it("兩個不同顏色 JPEG-as-.png 渲染 full_bleed_scrim，HTML 用單引號 url('data:image/jpeg;base64,...') 且輸出 SHA-256 不同", async () => {
+    const dir = tempDir();
+    const red = path.join(dir, "bg-red.png");
+    const blue = path.join(dir, "bg-blue.png");
+    fs.writeFileSync(red, Buffer.from(JPEG_RED_BASE64, "base64"));
+    fs.writeFileSync(blue, Buffer.from(JPEG_BLUE_BASE64, "base64"));
+    const item: any = {
+      brief_id: "AB-JPEG",
+      asset_type: "poster",
+      dimensions: { width: 540, height: 675 },
+      layout_grammar: { family: "full_bleed_scrim", alignment: "left" },
+      visual_concept: { subject: "測試", mood: "冷靜", color_palette: ["#0E1B2C"], negative_constraints: [] },
+      typography_overlay: { enabled: true, headline: "底圖測試", subheadline: "JPEG magic bytes", cta_badge: "立即看" },
+    };
+    const htmlRed = buildLayoutHtml({
+      item,
+      designTokens,
+      backgroundPath: red,
+      outputPath: path.join(dir, "unused.png"),
+      width: 540,
+      height: 675,
+    });
+    expect(htmlRed.html).toContain("url('data:image/jpeg;base64,");
+    expect(htmlRed.html).not.toContain('url("data:');
+    const htmlBlue = buildLayoutHtml({
+      item,
+      designTokens,
+      backgroundPath: blue,
+      outputPath: path.join(dir, "unused.png"),
+      width: 540,
+      height: 675,
+    });
+    expect(htmlBlue.html).toContain("url('data:image/jpeg;base64,");
+    expect(htmlBlue.html).not.toContain('url("data:');
+
+    const renderer = new PlaywrightLayoutRenderer();
+    const redOut = path.join(dir, "final-red.png");
+    const blueOut = path.join(dir, "final-blue.png");
+    await renderer.render({ item, designTokens, backgroundPath: red, outputPath: redOut, width: 540, height: 675, aspectRatio: "4:5" });
+    await renderer.render({ item, designTokens, backgroundPath: blue, outputPath: blueOut, width: 540, height: 675, aspectRatio: "4:5" });
+    const crypto = await import("node:crypto");
+    const hashRed = crypto.createHash("sha256").update(fs.readFileSync(redOut)).digest("hex");
+    const hashBlue = crypto.createHash("sha256").update(fs.readFileSync(blueOut)).digest("hex");
+    expect(hashRed).not.toBe(hashBlue);
+    expect(parseImageDimensions(fs.readFileSync(redOut))).toEqual({ width: 540, height: 675 });
+  }, 40000);
+});

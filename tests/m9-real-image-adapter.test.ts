@@ -508,3 +508,55 @@ describe("M9 模組 3：四格逐格獨立插畫與 layout", () => {
     expect(parseImageDimensions(fs.readFileSync(outputPath))).toEqual({ width: 1080, height: 1080 });
   }, 40000);
 });
+
+
+const UAT9_JPEG_RED_BASE64 =
+  "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAUDBAQEAwUEBAQFBQUGBwwIBwcHBw8LCwkMEQ8SEhEPERETFhwXExQaFRERGCEYGh0dHx8fExciJCIeJBweHx7/2wBDAQUFBQcGBw4ICA4eFBEUHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh7/wAARCAAgACADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDzKiiiviT+oAooooAKKKKACiiigD//2Q==";
+const UAT9_JPEG_BLUE_BASE64 =
+  "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAUDBAQEAwUEBAQFBQUGBwwIBwcHBw8LCwkMEQ8SEhEPERETFhwXExQaFRERGCEYGh0dHx8fExciJCIeJBweHx7/2wBDAQUFBQcGBw4ICA4eFBEUHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh7/wAARCAAgACADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDwqiiiv6VPlwooooAKKKKACiiigD//2Q==";
+
+describe("UAT-009-FIX comic：JPEG-as-.png 四格單格插畫像素級回歸", () => {
+  it("四格 panel 為 JPEG 存成 .png 時，HTML 使用單引號 url('data:image/jpeg;base64,...') 且兩次 comic 輸出 SHA-256 不同", async () => {
+    const dir = tempDir("m9-uat9-jpeg-");
+    const makePanels = (prefix: string, base64: string) =>
+      [1, 2, 3, 4].map((idx) => {
+        const file = path.join(dir, `${prefix}-panel-${idx}.png`);
+        fs.writeFileSync(file, Buffer.from(base64, "base64"));
+        return file;
+      });
+    const redPanels = makePanels("red", UAT9_JPEG_RED_BASE64);
+    const bluePanels = makePanels("blue", UAT9_JPEG_BLUE_BASE64);
+    const item = { ...(comicBrief().brief_items[0] as any) };
+    const htmlRed = buildLayoutHtml({
+      item,
+      designTokens,
+      panelImagePaths: redPanels,
+      outputPath: path.join(dir, "unused.png"),
+      width: 540,
+      height: 540,
+    });
+    expect(htmlRed.html).toContain("url('data:image/jpeg;base64,");
+    expect(htmlRed.html).not.toContain('url("data:');
+    const htmlBlue = buildLayoutHtml({
+      item,
+      designTokens,
+      panelImagePaths: bluePanels,
+      outputPath: path.join(dir, "unused.png"),
+      width: 540,
+      height: 540,
+    });
+    expect(htmlBlue.html).toContain("url('data:image/jpeg;base64,");
+    expect(htmlBlue.html).not.toContain('url("data:');
+
+    const renderer = new PlaywrightLayoutRenderer();
+    const redOut = path.join(dir, "comic-red.png");
+    const blueOut = path.join(dir, "comic-blue.png");
+    await renderer.render({ item, designTokens, panelImagePaths: redPanels, outputPath: redOut, width: 540, height: 540, aspectRatio: "1:1" });
+    await renderer.render({ item, designTokens, panelImagePaths: bluePanels, outputPath: blueOut, width: 540, height: 540, aspectRatio: "1:1" });
+    const crypto = await import("node:crypto");
+    const hashRed = crypto.createHash("sha256").update(fs.readFileSync(redOut)).digest("hex");
+    const hashBlue = crypto.createHash("sha256").update(fs.readFileSync(blueOut)).digest("hex");
+    expect(hashRed).not.toBe(hashBlue);
+    expect(parseImageDimensions(fs.readFileSync(redOut))).toEqual({ width: 540, height: 540 });
+  }, 40000);
+});

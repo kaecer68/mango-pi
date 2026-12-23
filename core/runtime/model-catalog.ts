@@ -15,6 +15,7 @@ import type {
   ProviderModelView,
   ProviderRefreshResponse,
   ProviderSnapshotItem,
+  ProviderTestResponse,
   ProviderUpdatePayload,
 } from "../../shared/types";
 import {
@@ -239,11 +240,14 @@ export function inferCapabilities(
   const hasExplicitVision = rawModel?.vision !== undefined || input.length > 0;
   const hasExplicitReasoning = rawModel?.reasoning !== undefined;
   const modelId = typeof rawModel?.id === "string" ? rawModel.id : "";
+  const deepseekFlashVision =
+    /deepseek-flash|deepseek-v4-flash/i.test(modelId) && rawModel?.vision !== false;
   const inferredVision =
-    !hasExplicitVision &&
-    /vision|vlm|\bvl\b|4o|4\.1|gemini|claude-3|claude-sonnet|claude-opus|kimi-for-coding|kimi-k2\.[56]/i.test(
-      modelId,
-    );
+    deepseekFlashVision ||
+    (!hasExplicitVision &&
+      /vision|vlm|\bvl\b|4o|4\.1|gemini|claude-3|claude-sonnet|claude-opus|kimi-for-coding|kimi-k2\.[56]/i.test(
+        modelId,
+      ));
   const inferredReasoning =
     !hasExplicitReasoning &&
     /reason|r1|\bo[134]\b|thinking|v4|m2\.7|m3|k2/i.test(modelId);
@@ -300,9 +304,18 @@ function builtinModelsFor(definition: ProviderDefinition): ProviderModelSeed[] {
     // ignore unknown pi-ai provider
   }
   for (const seed of definition.defaultModels ?? []) {
-    if (!merged.has(seed.id)) {
+    const existing = merged.get(seed.id);
+    if (!existing) {
       merged.set(seed.id, seed);
+      continue;
     }
+    merged.set(seed.id, {
+      ...existing,
+      ...(seed.name ? { name: seed.name } : {}),
+      ...(seed.vision === true ? { vision: true } : {}),
+      ...(seed.reasoning === true ? { reasoning: true } : {}),
+      ...(seed.image_gen === true ? { image_gen: true } : {}),
+    });
   }
   return [...merged.values()];
 }
@@ -951,4 +964,185 @@ export async function refreshProviderModels(
     models: provider?.models ?? [],
     snapshot,
   };
+}
+
+function testProbeModelId(definition: ProviderDefinition, parsed: Record<string, any>): string {
+  if (definition.id === "kimi-coding") return "kimi-for-coding";
+  const aliases = isPlainObject(parsed.model_aliases) ? parsed.model_aliases : {};
+  for (const entry of Object.values(aliases)) {
+    if (!isPlainObject(entry)) continue;
+    if (entry.provider === definition.id && typeof entry.model === "string" && entry.model.trim()) {
+      return entry.model.trim();
+    }
+  }
+  if (definition.id === "image-minimax") {
+    if (typeof parsed.image_model === "string" && parsed.image_model.trim()) {
+      return parsed.image_model.trim();
+    }
+    return definition.defaultModels?.[0]?.id ?? "image-01";
+  }
+  return builtinModelsFor(definition)[0]?.id ?? definition.defaultModels?.[0]?.id ?? "default";
+}
+
+function probeErrorMessage(status: number): string {
+  if (status === 401 || status === 403) {
+    return `金鑰無效或已過期（HTTP ${status}），請前往「Setup → 模型與供應商」更新金鑰後重試。`;
+  }
+  if (status === 402) {
+    return "額度不足或請求超限（HTTP 402），請檢查供應商額度後重試。";
+  }
+  if (status === 404 || status === 405) {
+    return `找不到可用的模型或端點（HTTP ${status}），請確認供應商設定後重試。`;
+  }
+  if (status === 429) {
+    return "請求過於頻繁（HTTP 429），請稍後再試。";
+  }
+  return `連線失敗（HTTP ${status}），請稍後再試。`;
+}
+
+export async function testProviderConnection(
+  providerId: string,
+  options: ProviderRefreshOptions = {},
+): Promise<ProviderTestResponse> {
+  const startedAt = Date.now();
+  const definition = getProviderDefinition(providerId);
+  if (!definition) throw new Error(`未知供應商：${providerId}`);
+  const elapsed = (): number => Math.max(0, Date.now() - startedAt);
+  const respond = (
+    ok: boolean,
+    message: string,
+    statusCode?: number,
+  ): ProviderTestResponse => ({
+    ok,
+    provider_id: providerId,
+    ...(statusCode !== undefined ? { status_code: statusCode } : {}),
+    latency_ms: elapsed(),
+    message: sanitizeErrorMessage(message),
+  });
+
+  if (providerId === "image-mock") {
+    return respond(true, "測試佔位底圖（Mock）已就緒（不需 API 金鑰）。");
+  }
+
+  const read = readConfigRaw(options);
+  const parsed = parseConfigObject(read.raw);
+  const userConfig = readProviderUserConfig(parsed, providerId);
+  const baseUrl =
+    typeof userConfig.baseUrl === "string" && userConfig.baseUrl.trim()
+      ? userConfig.baseUrl.trim()
+      : definition.baseUrl ?? "";
+
+  if (providerId === "image-comfyui") {
+    const comfyUrl =
+      baseUrl ||
+      options.env?.COMFYUI_BASE_URL?.trim() ||
+      process.env.COMFYUI_BASE_URL?.trim() ||
+      "";
+    if (!comfyUrl) {
+      return respond(false, "尚未設定 ComfyUI Base URL，請於展開卡片填入端點後再測試。");
+    }
+    try {
+      const parsedUrl = new URL(comfyUrl);
+      if (!/^https?:$/.test(parsedUrl.protocol)) {
+        return respond(false, "ComfyUI Base URL 必須是 http 或 https 端點。");
+      }
+    } catch {
+      return respond(false, "ComfyUI Base URL 格式無效，請填入完整 http(s) 端點。");
+    }
+    return respond(true, "ComfyUI Base URL 設定有效（本機端點免 API 金鑰）。");
+  }
+
+  const resolved = resolveProviderApiKey(providerId, {
+    credentialsPath: options.credentialsPath,
+    ...(options.env ? { env: options.env } : {}),
+    ...(typeof userConfig.region === "string" ? { region: userConfig.region } : {}),
+  });
+  const apiKey = resolved.apiKey;
+  if (definition.requiresApiKey && !apiKey) {
+    return respond(
+      false,
+      `尚未設定 API 金鑰，請於展開卡片填入或設定環境變數（${definition.envVars.join("、") || "無"}）後重試。`,
+    );
+  }
+
+  const fetcher = options.providerModelFetcher ?? fetch;
+
+  if (definition.supportsRefresh) {
+    const live = refreshUrlAndHeaders(definition, baseUrl, apiKey);
+    if (!live) {
+      return respond(false, "此供應商尚未支援線上連線測試。");
+    }
+    try {
+      const response = await fetcher(live.url, { method: "GET", headers: live.headers });
+      const status = response.status;
+      if (status >= 200 && status < 300) {
+        return respond(true, `連線成功（HTTP ${status}），模型列表端點正常。`, status);
+      }
+      return respond(false, probeErrorMessage(status), status);
+    } catch (error) {
+      return respond(
+        false,
+        `連線失敗：${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  if (
+    providerId === "kimi-coding" ||
+    providerId === "minimax-cn" ||
+    providerId === "minimax" ||
+    providerId === "image-minimax"
+  ) {
+    const model = testProbeModelId(definition, parsed);
+    let url: string;
+    let headers: Record<string, string>;
+    let body: Record<string, unknown>;
+    if (providerId === "image-minimax") {
+      const region = String(userConfig.region ?? definition.region ?? "cn");
+      const endpoint =
+        baseUrl ||
+        (region === "global"
+          ? "https://api.minimax.io/v1/image_generation"
+          : "https://api.minimaxi.com/v1/image_generation");
+      url = endpoint;
+      headers = {
+        "content-type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      };
+      body = { model, prompt: "ping", max_tokens: 1 };
+    } else {
+      const trimmed = baseUrl.replace(/\/+$/, "");
+      url = trimmed.endsWith("/v1") ? `${trimmed}/messages` : `${trimmed}/v1/messages`;
+      headers = {
+        "content-type": "application/json",
+        "x-api-key": apiKey ?? "",
+        "anthropic-version": "2023-06-01",
+        ...(providerId === "kimi-coding" ? { "User-Agent": "KimiCLI/1.5" } : {}),
+      };
+      body = {
+        model,
+        max_tokens: 1,
+        messages: [{ role: "user", content: "ping" }],
+      };
+    }
+    try {
+      const response = await fetcher(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+      });
+      const status = response.status;
+      if (status >= 200 && status < 300) {
+        return respond(true, `連線成功（HTTP ${status}），金鑰可用且端點回應正常。`, status);
+      }
+      return respond(false, probeErrorMessage(status), status);
+    } catch (error) {
+      return respond(
+        false,
+        `連線失敗：${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  return respond(false, "此供應商尚未支援連線測試。");
 }

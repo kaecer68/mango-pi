@@ -4,6 +4,7 @@ import type {
   ProviderCenterSnapshot,
   ProviderModelCapability,
   ProviderSnapshotItem,
+  ProviderTestResponse,
 } from "../../../shared/types";
 import { ApiError, api } from "./api";
 import { useWorkspace } from "./WorkspaceContext";
@@ -102,6 +103,18 @@ function providerCredentialHint(provider: ProviderSnapshotItem): string {
   return "尚未設定金鑰";
 }
 
+function providerCredentialSourceHint(provider: ProviderSnapshotItem): string {
+  if (provider.credential.source === "credentials") return "來源：本機唯寫憑證";
+  if (provider.credential.source === "env") {
+    return provider.credential.env_var
+      ? `來源：環境變數 ${provider.credential.env_var}`
+      : "來源：環境變數";
+  }
+  if (provider.credential.source === "mmx_config") return "來源：本機預設（~/.mmx/config.json）";
+  if (!provider.requires_api_key) return "此供應商不需 API Key";
+  return "尚未設定金鑰";
+}
+
 function capabilityLabel(capability: ProviderModelCapability): string {
   return CAPABILITY_LABELS[capability] ?? capability;
 }
@@ -131,6 +144,9 @@ export function SetupPage() {
   const [providerError, setProviderError] = useState<string | null>(null);
   const [providerNotice, setProviderNotice] = useState<string | null>(null);
   const [providerConflict, setProviderConflict] = useState<string | null>(null);
+  const [providerTestResults, setProviderTestResults] = useState<Record<string, ProviderTestResponse>>({});
+  const [providerTestingId, setProviderTestingId] = useState<string | null>(null);
+  const [modelLimits, setModelLimits] = useState<Record<string, number>>({});
   const [slotDraft, setSlotDraft] = useState<Record<string, SlotDraft>>({});
   const [imageSlotDraft, setImageSlotDraft] = useState<{ adapter: string; model: string }>({
     adapter: "",
@@ -209,6 +225,11 @@ export function SetupPage() {
     setProviderError(null);
     setProviderNotice(null);
     setProviderConflict(null);
+    setProviderTestResults((prev) => {
+      const next = { ...prev };
+      delete next[provider.id];
+      return next;
+    });
     try {
       const res = await api.updateSetupProvider(provider.id, {
         expected_sha256: providerSnapshot.config_sha256,
@@ -298,6 +319,30 @@ export function SetupPage() {
       await handleProviderFailure(caught);
     } finally {
       setProviderBusyId(null);
+    }
+  };
+
+  const testProvider = async (provider: ProviderSnapshotItem): Promise<void> => {
+    if (providerTestingId) return;
+    setProviderTestingId(provider.id);
+    setProviderError(null);
+    setProviderNotice(null);
+    setProviderConflict(null);
+    try {
+      const result = await api.testSetupProvider(provider.id);
+      setProviderTestResults((prev) => ({ ...prev, [provider.id]: result }));
+    } catch (caught) {
+      setProviderTestResults((prev) => ({
+        ...prev,
+        [provider.id]: {
+          ok: false,
+          provider_id: provider.id,
+          latency_ms: 0,
+          message: caught instanceof Error ? caught.message : String(caught),
+        },
+      }));
+    } finally {
+      setProviderTestingId(null);
     }
   };
 
@@ -631,7 +676,7 @@ export function SetupPage() {
                     const draft = providerDrafts[provider.id] ?? makeProviderDraft(provider);
                     const status = providerStatusMeta(provider);
                     const expanded = expandedProvider === provider.id;
-                    const models = provider.models.filter((model) => {
+                    const filteredModels = provider.models.filter((model) => {
                       const query = draft.search.trim().toLowerCase();
                       return (
                         !query ||
@@ -639,6 +684,9 @@ export function SetupPage() {
                         model.name.toLowerCase().includes(query)
                       );
                     });
+                    const modelLimit = modelLimits[provider.id] ?? 30;
+                    const models = filteredModels.slice(0, modelLimit);
+                    const remainingModels = Math.max(0, filteredModels.length - models.length);
                     return (
                       <div className="card card-sm stack" key={provider.id} style={{ gap: 8 }}>
                         <button
@@ -663,7 +711,7 @@ export function SetupPage() {
                               {provider.credential.masked_hint && <span className="pill">{provider.credential.masked_hint}</span>}
                             </div>
                             <div className="tiny">
-                              {providerCredentialHint(provider)} ｜ 已啟用 {provider.enabled_count} / {provider.total_count} 個模型
+                              {provider.credential.masked_hint ? providerCredentialSourceHint(provider) : providerCredentialHint(provider)} ｜ 已啟用 {provider.enabled_count} / {provider.total_count} 個模型
                               {provider.last_refreshed_at ? ` ｜ 上次刷新 ${formatDate(provider.last_refreshed_at)}` : ""}
                             </div>
                           </div>
@@ -707,7 +755,7 @@ export function SetupPage() {
                               <div className="field">
                                 <label>金鑰來源提示</label>
                                 <div className="pill" style={{ height: 36, justifyContent: "flex-start" }}>
-                                  {providerCredentialHint(provider)}
+                                  {provider.credential.masked_hint ? providerCredentialSourceHint(provider) : providerCredentialHint(provider)}
                                 </div>
                               </div>
                             </div>
@@ -728,8 +776,25 @@ export function SetupPage() {
                               >
                                 清除已存金鑰
                               </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => void testProvider(provider)}
+                                disabled={providerTestingId === provider.id || providerBusyId === provider.id}
+                              >
+                                {providerTestingId === provider.id ? "測試中…" : "測試連線"}
+                              </button>
                               <span className="tiny">環境變數候選：{provider.env_vars.join("、") || "無"}</span>
                             </div>
+
+                            {providerTestResults[provider.id] && (
+                              <div className={`banner ${providerTestResults[provider.id].ok ? "banner-green" : "banner-red"}`}>
+                                <span>
+                                  {providerTestResults[provider.id].message}
+                                  {providerTestResults[provider.id].latency_ms > 0 ? `（${providerTestResults[provider.id].latency_ms} ms）` : ""}
+                                </span>
+                              </div>
+                            )}
 
                             <div className="row">
                               <input
@@ -799,6 +864,20 @@ export function SetupPage() {
                                 </div>
                               ))}
                               {models.length === 0 && <div className="sub">沒有符合搜尋條件的模型。</div>}
+                              {remainingModels > 0 && (
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  onClick={() =>
+                                    setModelLimits((prev) => ({
+                                      ...prev,
+                                      [provider.id]: (prev[provider.id] ?? 30) + 30,
+                                    }))
+                                  }
+                                >
+                                  顯示更多（剩餘 {remainingModels} 個）
+                                </button>
+                              )}
                             </div>
 
                             <div className="card card-sm stack" style={{ gap: 6 }}>
@@ -862,7 +941,7 @@ export function SetupPage() {
                     const draft = providerDrafts[provider.id] ?? makeProviderDraft(provider);
                     const status = providerStatusMeta(provider);
                     const expanded = expandedProvider === provider.id;
-                    const models = provider.models.filter((model) => {
+                    const filteredModels = provider.models.filter((model) => {
                       const query = draft.search.trim().toLowerCase();
                       return (
                         !query ||
@@ -870,6 +949,9 @@ export function SetupPage() {
                         model.name.toLowerCase().includes(query)
                       );
                     });
+                    const modelLimit = modelLimits[provider.id] ?? 30;
+                    const models = filteredModels.slice(0, modelLimit);
+                    const remainingModels = Math.max(0, filteredModels.length - models.length);
                     return (
                       <div className="card card-sm stack" key={provider.id} style={{ gap: 8 }}>
                         <button
@@ -894,7 +976,7 @@ export function SetupPage() {
                               {provider.credential.masked_hint && <span className="pill">{provider.credential.masked_hint}</span>}
                             </div>
                             <div className="tiny">
-                              {providerCredentialHint(provider)} ｜ 已啟用 {provider.enabled_count} / {provider.total_count} 個模型
+                              {provider.credential.masked_hint ? providerCredentialSourceHint(provider) : providerCredentialHint(provider)} ｜ 已啟用 {provider.enabled_count} / {provider.total_count} 個模型
                               {provider.region ? ` ｜ 區域 ${provider.region === "cn" ? "中國站" : provider.region === "global" ? "國際站" : provider.region}` : ""}
                             </div>
                           </div>
@@ -937,7 +1019,7 @@ export function SetupPage() {
                               <div className="field">
                                 <label>金鑰來源提示</label>
                                 <div className="pill" style={{ height: 36, justifyContent: "flex-start" }}>
-                                  {providerCredentialHint(provider)}
+                                  {provider.credential.masked_hint ? providerCredentialSourceHint(provider) : providerCredentialHint(provider)}
                                 </div>
                               </div>
                             </div>
@@ -961,6 +1043,14 @@ export function SetupPage() {
                               <button
                                 type="button"
                                 className="btn btn-sm"
+                                onClick={() => void testProvider(provider)}
+                                disabled={providerTestingId === provider.id || providerBusyId === provider.id}
+                              >
+                                {providerTestingId === provider.id ? "測試中…" : "測試連線"}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
                                 onClick={() => void refreshProvider(provider)}
                                 disabled={providerBusyId === provider.id}
                               >
@@ -975,6 +1065,14 @@ export function SetupPage() {
                                 恢復預設
                               </button>
                             </div>
+                            {providerTestResults[provider.id] && (
+                              <div className={`banner ${providerTestResults[provider.id].ok ? "banner-green" : "banner-red"}`}>
+                                <span>
+                                  {providerTestResults[provider.id].message}
+                                  {providerTestResults[provider.id].latency_ms > 0 ? `（${providerTestResults[provider.id].latency_ms} ms）` : ""}
+                                </span>
+                              </div>
+                            )}
                             <div className="stack-sm">
                               {models.map((model) => (
                                 <div className="check-row" key={model.id}>
@@ -999,6 +1097,20 @@ export function SetupPage() {
                                 </div>
                               ))}
                               {models.length === 0 && <div className="sub">沒有符合搜尋條件的模型。</div>}
+                              {remainingModels > 0 && (
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  onClick={() =>
+                                    setModelLimits((prev) => ({
+                                      ...prev,
+                                      [provider.id]: (prev[provider.id] ?? 30) + 30,
+                                    }))
+                                  }
+                                >
+                                  顯示更多（剩餘 {remainingModels} 個）
+                                </button>
+                              )}
                             </div>
                           </div>
                         )}

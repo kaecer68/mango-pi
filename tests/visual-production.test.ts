@@ -733,3 +733,107 @@ describe("M2 E2E：S3 approved → S4 → S5 → S6 與 stale", () => {
     40000,
   );
 });
+
+
+describe("UAT-009-FIX visual-production：SSE 事件與繁中致命 VLM 錯誤", () => {
+  it("hybrid poster 會發送 image_generate / layout_render / vlm_qa 的 tool_start 與 tool_end", async () => {
+    const { root, campaignDir } = setupCampaignDir();
+    const events: Array<{ type: string; roleId: string; toolName?: string; toolOk?: boolean; toolSummary?: string }> = [];
+    const vlm = createVisualVlmMock(() => ({}));
+    const brief = {
+      report_path: "drafts/05_art_brief.md",
+      brief_items: [
+        baseBriefItem({
+          brief_id: "AB-EVT",
+          asset_type: "poster",
+          render_strategy: "hybrid_bg_plus_layout",
+          dimensions: { width: 360, height: 450 },
+        }),
+      ],
+    };
+    await runVisualProduction({
+      tenantId: "demo-tenant",
+      brandId: "nordic-roast",
+      campaignId: "camp-evt",
+      campaignDir,
+      tenantDir: root,
+      brief,
+      designTokens,
+      imageAdapter: new SpyImageAdapter(),
+      layoutRenderer: new PlaywrightLayoutRenderer(),
+      model: mockModel(),
+      streamFn: vlm.streamFn,
+      brandNonNegotiables: "品牌規則",
+      registryDir,
+      recordToCatalog: false,
+      onEvent: (ev) => events.push(ev as any),
+    });
+    const names = events.map((e) => e.toolName);
+    expect(names).toContain("image_generate");
+    expect(names).toContain("layout_render");
+    expect(names).toContain("vlm_qa");
+    for (const toolName of ["image_generate", "layout_render", "vlm_qa"]) {
+      expect(events.some((e) => e.toolName === toolName && e.type === "tool_start")).toBe(true);
+      expect(events.some((e) => e.toolName === toolName && e.type === "tool_end")).toBe(true);
+      expect(
+        events.some((e) => e.toolName === toolName && (e.toolSummary ?? "").includes("AB-EVT")),
+      ).toBe(true);
+    }
+  }, 40000);
+
+  it("VLM 401 致命錯誤轉為可操作繁中訊息並脫敏", async () => {
+    const { root, campaignDir } = setupCampaignDir();
+    const events: Array<{ type: string; toolName?: string; toolOk?: boolean }> = [];
+    const makeErrorStream = (errorMessage: string) => {
+      const s = createAssistantMessageEventStream();
+      const msg: any = {
+        role: "assistant",
+        content: [],
+        api: "faux",
+        provider: "faux",
+        model: "mock-vlm",
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        stopReason: "error",
+        errorMessage,
+        timestamp: Date.now(),
+      };
+      s.push({ type: "error", reason: "error", error: msg });
+      s.end(msg);
+      return s;
+    };
+    let caughtMessage = "";
+    try {
+      await runVisualProduction({
+        tenantId: "demo-tenant",
+        brandId: "nordic-roast",
+        campaignId: "camp-vlm-401-cn",
+        campaignDir,
+        tenantDir: root,
+        brief: {
+          report_path: "drafts/05_art_brief.md",
+          brief_items: [
+            baseBriefItem({
+              brief_id: "AB-401",
+              asset_type: "blog_illustration",
+              render_strategy: "direct_image",
+              dimensions: { width: 128, height: 128 },
+            }),
+          ],
+        },
+        model: mockModel(),
+        streamFn: (() => makeErrorStream("401 Incorrect API key provided: sk-secret123456")) as any,
+        brandNonNegotiables: "品牌規則",
+        registryDir,
+        recordToCatalog: false,
+        onEvent: (ev) => events.push(ev as any),
+      });
+    } catch (error) {
+      caughtMessage = error instanceof Error ? error.message : String(error);
+    }
+    expect(caughtMessage).toContain("金鑰無效或已過期（HTTP 401）");
+    expect(caughtMessage).toContain("Setup → 模型與供應商");
+    expect(caughtMessage).toContain("測試連線");
+    expect(caughtMessage).not.toContain("sk-secret123456");
+    expect(events.some((e) => e.toolName === "vlm_qa" && e.type === "tool_end" && e.toolOk === false)).toBe(true);
+  }, 30000);
+});

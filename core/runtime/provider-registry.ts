@@ -37,6 +37,10 @@ export const BUILTIN_PROVIDERS: ProviderDefinition[] = [
     refreshStrategy: "openai_models",
     supportsRefresh: true,
     requiresApiKey: true,
+    defaultModels: [
+      { id: "deepseek-flash", name: "DeepSeek V4.1 Flash", reasoning: true, vision: true },
+      { id: "deepseek-v4-flash", name: "DeepSeek V4 Flash", reasoning: true, vision: true },
+    ],
   },
   {
     id: "minimax-cn",

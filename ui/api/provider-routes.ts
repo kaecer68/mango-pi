@@ -10,6 +10,7 @@ import {
   buildProviderCenterSnapshot,
   refreshProviderModels,
   resetProviderConfig,
+  testProviderConnection,
   updateModelSlots,
   updateProviderConfig,
   type ProviderCenterOptions,
@@ -77,6 +78,16 @@ export function registerProviderRoutes(app: Hono, deps: ApiDeps): void {
       ...(deps.providerModelFetcher ? { providerModelFetcher: deps.providerModelFetcher } : {}),
     });
     return c.json({ ok: true, ...result });
+  });
+
+  app.post("/api/setup/providers/:id/test", async (c) => {
+    const providerId = requireParam(c, "id", "providerId");
+    requireKnownProvider(providerId);
+    const result = await testProviderConnection(providerId, {
+      ...centerOptions(deps),
+      ...(deps.providerModelFetcher ? { providerModelFetcher: deps.providerModelFetcher } : {}),
+    });
+    return c.json(result);
   });
 
   app.post("/api/setup/providers/:id/reset", async (c) => {

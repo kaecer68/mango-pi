@@ -1293,6 +1293,14 @@ export interface ProviderRefreshResponse {
   snapshot: ProviderCenterSnapshot;
 }
 
+export interface ProviderTestResponse {
+  ok: boolean;
+  provider_id: string;
+  status_code?: number;
+  latency_ms: number;
+  message: string;
+}
+
 export interface ModelSlotUpdateItem {
   provider: string;
   model: string;

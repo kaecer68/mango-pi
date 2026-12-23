@@ -555,6 +555,8 @@ async function main(): Promise<void> {
     if (!fs.readFileSync(configPath, "utf8").includes("# e2e 註解保留驗證")) {
       throw new Error("M10A 寫回設定時未保留 YAML 註解");
     }
+    await page.getByRole("button", { name: "測試連線", exact: true }).first().click();
+    await page.waitForSelector("text=連線成功", { timeout: 5000 });
     await page.getByRole("button", { name: "刷新模型列表", exact: true }).click();
     await page.waitForSelector("text=deepseek-e2e-extra", { timeout: 5000 });
     await page.waitForSelector("text=已刷新 deepseek 模型列表", { timeout: 5000 });

@@ -254,16 +254,56 @@ function getPalette(tokens: Record<string, unknown> | undefined): Palette {
   };
 }
 
+function detectImageMime(buffer: Buffer): string | undefined {
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return "image/jpeg";
+  }
+  if (
+    buffer.length >= 8 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a
+  ) {
+    return "image/png";
+  }
+  if (
+    buffer.length >= 12 &&
+    buffer.toString("ascii", 0, 4) === "RIFF" &&
+    buffer.toString("ascii", 8, 12) === "WEBP"
+  ) {
+    return "image/webp";
+  }
+  if (
+    buffer.length >= 4 &&
+    buffer[0] === 0x47 &&
+    buffer[1] === 0x49 &&
+    buffer[2] === 0x46 &&
+    buffer[3] === 0x38
+  ) {
+    return "image/gif";
+  }
+  return undefined;
+}
+
 function dataUriForFile(filePath?: string): string | undefined {
   if (!filePath || !fs.existsSync(filePath)) return undefined;
+  const buffer = fs.readFileSync(filePath);
   const ext = path.extname(filePath).toLowerCase();
   const mime =
-    ext === ".jpg" || ext === ".jpeg"
+    detectImageMime(buffer) ??
+    (ext === ".jpg" || ext === ".jpeg"
       ? "image/jpeg"
       : ext === ".webp"
         ? "image/webp"
-        : "image/png";
-  const base64 = fs.readFileSync(filePath).toString("base64");
+        : ext === ".gif"
+          ? "image/gif"
+          : "image/png");
+  const base64 = buffer.toString("base64");
   return `data:${mime};base64,${base64}`;
 }
 
@@ -324,7 +364,7 @@ export function buildLayoutHtml(input: LayoutRenderInput): BuiltLayoutHtml {
   const surfaceStyleCss = surfaceCss(surfaceStyle, palette);
   const bgUri = dataUriForFile(input.backgroundPath);
   const bgCss = bgUri
-    ? `background-image: url("${bgUri}"); background-size: cover; background-position: center;`
+    ? `background-image: url('${bgUri}'); background-size: cover; background-position: center;`
     : `background: linear-gradient(135deg, ${palette.bg} 0%, ${palette.surface2} 55%, ${palette.accent} 140%);`;
   const alignCss =
     alignment === "center" ? "text-align: center; align-items: center;" : alignment === "right" ? "text-align: right; align-items: flex-end;" : "text-align: left; align-items: flex-start;";
@@ -449,10 +489,10 @@ export function buildLayoutHtml(input: LayoutRenderInput): BuiltLayoutHtml {
     const panelBg = (idx: number): string => {
       const panelUri = panelUris[idx];
       if (panelUri) {
-        return `background-image:url("${panelUri}"); background-size:cover; background-position:center;`;
+        return `background-image:url('${panelUri}'); background-size:cover; background-position:center;`;
       }
       if (bgUri) {
-        return `background-image:url("${bgUri}"); background-size:200% 200%; background-position:${panelPositions[idx]};`;
+        return `background-image:url('${bgUri}'); background-size:200% 200%; background-position:${panelPositions[idx]};`;
       }
       const mix = idx % 2 === 0 ? palette.accent : palette.gold;
       return `background:linear-gradient(135deg, ${palette.surface2} 0%, ${palette.bg} 58%, ${mix} 145%);`;
@@ -554,6 +594,9 @@ export class PlaywrightLayoutRenderer implements LayoutRenderer {
       });
       const page = await context.newPage();
       await page.setContent(built.html, { waitUntil: "load" });
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+      });
       await page.screenshot({
         path: input.outputPath,
         type: "png",
