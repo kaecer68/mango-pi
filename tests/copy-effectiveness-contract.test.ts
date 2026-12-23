@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import Ajv from "ajv";
 import addFormats from "ajv-formats";
+import { parse as parseYaml } from "yaml";
 import { describe, expect, it } from "vitest";
 import { repoRoot } from "./helpers/test-utils";
 
@@ -179,5 +180,26 @@ describe("M5 四個 Overlay 與兩條 Pipeline 對齊", () => {
     expect(text).toContain("Blocker");
     expect(text).toContain("warn");
     expect(text).toContain("info");
+  });
+
+  it("UAT-006：S3_COPY max_turns 為 20，且文案與審查官皆要求先鉤子後品類與禁止虛構第一人稱經歷", () => {
+    for (const file of ["full-launch.yaml", "quick-campaign.yaml"]) {
+      const pipeline = parseYaml(readText("registry", "pipelines", file)) as {
+        stages?: Array<{ id?: string; max_turns?: number }>;
+      };
+      const s3 = (pipeline.stages ?? []).find((s) => s.id === "S3_COPY");
+      expect(s3?.max_turns, `${file} S3_COPY max_turns`).toBe(20);
+    }
+
+    const copywriter = readText("registry", "roles", "copywriter", "overlay.md");
+    const auditor = readText("registry", "roles", "reviewers", "copy-auditor", "overlay.md");
+    for (const [label, text] of [
+      ["copywriter", copywriter],
+      ["copy-auditor", auditor],
+    ] as const) {
+      expect(text, `${label} 應要求先鉤子後品類`).toContain("先鉤子後品類");
+      expect(text, `${label} 應要求第 1 行先拋痛點鉤子`).toContain("痛點鉤子");
+      expect(text, `${label} 應禁止虛構第一人稱經歷`).toContain("虛構第一人稱");
+    }
   });
 });

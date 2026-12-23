@@ -92,6 +92,7 @@ stages:
     deterministic_gate: true
     human_gate: true
     model_alias: creative-copy
+    max_turns: 20
     instructions: |
       請完成 S3（文案設計）：策略確認單核准後，依載體（carrier_type）與渠道場景產出分流文案草稿與索引；正向傳播彈藥優先，後置機械紅線安檢。
       1. 嚴格遵守 Cold-Reader 3 秒盲測：前 3 行～中段需用白話交代品類（可沿用 S2 post_briefs 的 cold_category_line）與陌生人痛點，不得預設讀者知道品牌背景。
