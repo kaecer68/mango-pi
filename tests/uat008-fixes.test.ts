@@ -7,6 +7,7 @@ import { buildLayoutHtml } from "../adapters/layout/layout-playwright";
 import { resolveCopyItemChannel } from "../core/engine/state-machine";
 import { runVisualProduction } from "../core/engine/visual-production";
 import { runDeterministicGate } from "../core/gates/deterministic-gate";
+import { resolveModelAlias } from "../core/runtime/agent-factory";
 import { sanitizeErrorMessage } from "../core/runtime/error-sanitize";
 import { repoRoot } from "./helpers/test-utils";
 
@@ -172,5 +173,32 @@ describe("UAT-008 修復 4：預設 fallback MockImageAdapter 免費記帳 $0", 
     });
     expect(result.manifest.items[0]?.generator_adapter).toBe("image-mock");
     expect(result.manifest.items[0]?.estimated_usd).toBe(0);
+  });
+});
+
+describe("UAT-008C 修復：resolveModelAlias 支援 max_tokens 與 VLM 預設 4096 封頂", () => {
+  it("vlm-qa 未設定 max_tokens 時封頂 <= 4096；顯式設定 max_tokens: 2048 時準確覆寫", () => {
+    const capped = resolveModelAlias("vlm-qa", {
+      model_aliases: {
+        "vlm-qa": {
+          provider: "openrouter",
+          model: "google/gemini-2.5-flash-lite",
+          thinking: "off",
+        },
+      },
+    });
+    expect(capped.maxTokens).toBeLessThanOrEqual(4096);
+
+    const explicit = resolveModelAlias("vlm-qa", {
+      model_aliases: {
+        "vlm-qa": {
+          provider: "openrouter",
+          model: "google/gemini-2.5-flash-lite",
+          thinking: "off",
+          max_tokens: 2048,
+        },
+      },
+    });
+    expect(explicit.maxTokens).toBe(2048);
   });
 });

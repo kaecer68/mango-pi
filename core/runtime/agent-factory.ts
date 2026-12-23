@@ -83,6 +83,7 @@ export interface ModelAliasConfig {
   thinking?: string;
   baseUrl?: string;
   api?: Api;
+  max_tokens?: number;
 }
 
 export interface MktConfig {
@@ -244,18 +245,27 @@ export function resolveModelAlias(alias: string, config: MktConfig = loadMktConf
     console.warn(`[model-config] 模型別名 "${alias}" 不存在，已相容回退至 "${resolved.alias}"`);
   }
   const entry = resolved.entry;
-  if (entry.baseUrl || entry.api) {
-    return fallbackModel(entry.provider, entry.model, entry);
+  const baseModel = entry.baseUrl || entry.api
+    ? fallbackModel(entry.provider, entry.model, entry)
+    : (() => {
+        try {
+          // 注意：pi-ai 的 getModel 在找不到模型時會回傳 undefined（而非 throw）。
+          const found = getModel(entry.provider as any, entry.model as any) as unknown as Model<any> | undefined;
+          if (found) return found;
+        } catch {
+          // fallback below
+        }
+        return fallbackModel(entry.provider, entry.model, entry);
+      })();
+  if (typeof entry.max_tokens === "number" && Number.isFinite(entry.max_tokens) && entry.max_tokens > 0) {
+    return { ...baseModel, maxTokens: Math.floor(entry.max_tokens) };
   }
-  let found: Model<any> | undefined;
-  try {
-    // 注意：pi-ai 的 getModel 在找不到模型時會回傳 undefined（而非 throw）。
-    found = getModel(entry.provider as any, entry.model as any) as unknown as Model<any> | undefined;
-  } catch {
-    found = undefined;
+  const isVlmAlias =
+    alias === "vlm-qa" || alias === "vision-qa" || resolved.alias === "vlm-qa" || resolved.alias === "vision-qa";
+  if (isVlmAlias && typeof baseModel.maxTokens === "number" && baseModel.maxTokens > 4096) {
+    return { ...baseModel, maxTokens: 4096 };
   }
-  if (found) return found;
-  return fallbackModel(entry.provider, entry.model, entry);
+  return baseModel;
 }
 
 export function resolveAliasThinking(alias: string, config: MktConfig = loadMktConfig()): AgentThinkingLevel {
