@@ -182,6 +182,67 @@ describe("RunManager", () => {
     expect(fs.existsSync(path.join(campaignDir, "run_lock.json"))).toBe(true);
   });
 
+  it("run 失敗時 sanitize error、events/meta 不含絕對路徑，並回收 running 階段", async () => {
+    const root = makeTempRoot();
+    roots.push(root);
+    const campaignDir = makeCampaignDir(root);
+    const statePath = path.join(campaignDir, "campaign_state.json");
+    const seeded = JSON.parse(fs.readFileSync(statePath, "utf8")) as {
+      stages: Record<string, Record<string, unknown>>;
+    };
+    seeded.stages.S1A_PM_MACRO = { ...seeded.stages.S1A_PM_MACRO, status: "pending" };
+    seeded.stages.S0_CATALOG = {
+      ...seeded.stages.S1A_PM_MACRO,
+      status: "running",
+      role: "site-crawler",
+      schema: "product_catalog.schema.json",
+      artifact: "01_product_catalog.json",
+      provides: "product_catalog@v1",
+    };
+    fs.writeFileSync(statePath, JSON.stringify(seeded, null, 2), "utf8");
+
+    const manager = new RunManager({
+      tenantsRoot: root,
+      registryDir: path.join(process.cwd(), "registry"),
+    });
+    const info = await manager.startRun({
+      tenantId: "demo-tenant",
+      brandId: "nordic-roast",
+      campaignId: "camp-1",
+      action: "failure-demo",
+      fn: async () => {
+        throw new Error("找不到 skill：demo（/Users/demo/secret/path/file.md）");
+      },
+    });
+    const done = await manager.waitForRun(info.run_id, 3000);
+    expect(done?.status).toBe("failed");
+    const meta = JSON.parse(
+      fs.readFileSync(path.join(campaignDir, "runs", info.run_id, "meta.json"), "utf8"),
+    ) as { status: string; error?: string };
+    expect(meta.status).toBe("failed");
+    expect(meta.error).toBeTruthy();
+    expect(meta.error).not.toContain("/Users/demo/secret/path");
+    expect(meta.error).toContain("file.md");
+
+    const events = manager.readEvents(info.run_id);
+    const runEnd = events.find((event) => event.type === "run_end") as
+      | { error?: string; status?: string }
+      | undefined;
+    expect(runEnd?.status).toBe("failed");
+    expect(runEnd?.error).toBeTruthy();
+    expect(runEnd?.error).not.toContain("/Users/demo/secret/path");
+
+    const after = JSON.parse(fs.readFileSync(statePath, "utf8")) as {
+      stages: Record<string, { status: string; last_error?: string; gate_history?: Array<{ action?: string; source?: string }> }>;
+    };
+    expect(after.stages.S0_CATALOG?.status).toBe("interrupted");
+    expect(after.stages.S0_CATALOG?.last_error).toBeTruthy();
+    expect(after.stages.S0_CATALOG?.last_error).not.toContain("/Users/demo/secret/path");
+    expect(after.stages.S0_CATALOG?.last_error).toContain("file.md");
+    expect(after.stages.S0_CATALOG?.gate_history?.at(-1)?.action).toBe("failed");
+    expect(after.stages.S0_CATALOG?.gate_history?.at(-1)?.source).toBe("run-manager");
+  });
+
   it("abort 會觸發 AbortSignal、最終狀態為 aborted、events 保存且鎖被清除", async () => {
     const root = makeTempRoot();
     roots.push(root);

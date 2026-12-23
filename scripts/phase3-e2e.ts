@@ -157,6 +157,9 @@ async function main(): Promise<void> {
     // Verify S7 funnel diagnose
     await page.getByRole("link", { name: "Verify", exact: true }).click();
     await page.waitForSelector('[data-verify-node="S7"]');
+    if ((await page.locator('[data-verify-node="S0_CATALOG"]').count()) < 1) {
+      throw new Error("Verify 進度軌缺少 S0_CATALOG 節點");
+    }
     await page.locator('[data-verify-node="S7"]').click();
     await page.waitForSelector("text=漏斗斷點歸因");
     await page.getByRole("button", { name: "情境 A", exact: true }).click();

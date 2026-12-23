@@ -28,6 +28,7 @@ import {
 } from "../runtime/agent-factory";
 import { composeSkills } from "../runtime/skill-composer";
 import { loadPricingTable, type PricingTable } from "../runtime/circuit-breaker";
+import { sanitizeErrorMessage } from "../runtime/error-sanitize";
 import {
   runDeterministicGate,
   summarizeGateResult,
@@ -989,6 +990,7 @@ export class CampaignEngine {
       return;
     }
 
+    try {
     if (stageDef.executor) {
       await this.executeExecutorStage(
         tenant,
@@ -1379,6 +1381,35 @@ export class CampaignEngine {
       if (!needsHumanGate) stageState.approved_at = nowIso();
       this.saveCampaignState(sandbox, state);
       return;
+    }
+    } catch (caught) {
+      if (!abortSignal?.aborted && (stageState.status as StageStatus) !== "interrupted") {
+        const sanitized = sanitizeErrorMessage(caught instanceof Error ? caught.message : String(caught));
+        stageState.status = "interrupted";
+        stageState.last_error = sanitized;
+        stageState.gate_history.push({
+          at: nowIso(),
+          action: "failed",
+          source: "engine",
+          note: sanitized,
+        });
+        this.saveCampaignState(sandbox, state);
+        try {
+          if (db) {
+            this.syncCampaign(db, state);
+          } else {
+            const catalog = this.openCatalog(state.tenant_id);
+            try {
+              this.syncCampaign(catalog.db, state);
+            } finally {
+              catalog.close();
+            }
+          }
+        } catch {
+          // 同步失敗不得蓋掉原始錯誤
+        }
+      }
+      throw caught;
     }
   }
 
@@ -1798,9 +1829,6 @@ export class CampaignEngine {
     sandbox.resolve(normalized);
     const currentContent = sandbox.exists(normalized) ? sandbox.readText(normalized) : "";
     assertExpectedSha256(currentContent, expectedSha256, normalized);
-    const written = sandbox.writeText(normalized, content);
-    if (!st.output_paths.includes(normalized)) st.output_paths.push(normalized);
-    st.output_hashes[normalized] = written.sha256;
 
     let channel: string | undefined;
     if (sandbox.exists("artifacts/04_copy_bundle.json")) {
@@ -1824,12 +1852,48 @@ export class CampaignEngine {
 
     const brand = this.workspace.loadBrand(tenantId, brandId);
     const rules = this.workspace.loadGateRules(tenantId, brandId);
+    // 先跑 Gate 1A，通過前絕不寫入磁碟、也不更動 output_paths/output_hashes。
     const gate1a = await runDeterministicGate({
       rules,
       brand,
       documents: [{ path: normalized, content, channel }],
       fetcher: this.fetcher,
     });
+    if (gate1a.verdict === "BLOCK") {
+      st.last_gate1a = {
+        verdict: gate1a.verdict,
+        blockingCount: gate1a.blockingCount,
+        warnCount: gate1a.warnCount,
+      };
+      st.gate_history.push({
+        at: nowIso(),
+        action: "copy_draft_blocked",
+        source: "human",
+        actor: "human",
+        verdict: "BLOCK",
+        note: summarizeGateResult(gate1a),
+        detail: { path: normalized, channel: channel ?? null, blocked: true },
+      });
+      this.saveCampaignState(sandbox, state);
+      try {
+        const catalog = this.openCatalog(tenantId);
+        try {
+          this.syncCampaign(catalog.db, state);
+        } finally {
+          catalog.close();
+        }
+      } catch {
+        // catalog 同步失敗不得掩蓋 Gate 1A 阻擋錯誤
+      }
+      throw new ValidationError(
+        `文案草稿 ${normalized} 觸發 Gate 1A 紅線阻擋：${summarizeGateResult(gate1a)}`,
+        gate1a,
+      );
+    }
+
+    const written = sandbox.writeText(normalized, content);
+    if (!st.output_paths.includes(normalized)) st.output_paths.push(normalized);
+    st.output_hashes[normalized] = written.sha256;
     st.last_gate1a = {
       verdict: gate1a.verdict,
       blockingCount: gate1a.blockingCount,
@@ -1841,7 +1905,6 @@ export class CampaignEngine {
       source: "human",
       actor: "human",
       verdict: gate1a.verdict,
-      note: gate1a.verdict === "BLOCK" ? summarizeGateResult(gate1a) : undefined,
       detail: { path: normalized, sha256: written.sha256, channel: channel ?? null },
     });
 

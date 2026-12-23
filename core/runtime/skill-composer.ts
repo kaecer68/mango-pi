@@ -138,9 +138,8 @@ export function composeSkills(options: ComposeSkillsOptions): ComposedSkills {
       }
     }
     if (!found) {
-      throw new SkillCompositionError(
-        `找不到 skill：${name}（已查詢 ${candidates.map((c) => c.dir).join(" → ")}）`,
-      );
+      const sourceOrder = candidates.map((c) => `${c.source}/skills`).join(" → ");
+      throw new SkillCompositionError(`找不到 skill：${name}（已查詢 ${sourceOrder}）`);
     }
     const content = fs.readFileSync(found.skillMd, "utf8");
     const skillSha = sha256(content);

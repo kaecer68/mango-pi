@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ConflictError } from "./yaml-guard";
+import { sanitizeErrorMessage } from "./error-sanitize";
 import { CampaignEngine, type CampaignState } from "../engine/state-machine";
 import type { RoleExecutionEvent } from "./agent-factory";
 import type {
@@ -104,6 +105,39 @@ function writeJsonAtomic(file: string, data: unknown): void {
   const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
   fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, "utf8");
   fs.renameSync(tmp, file);
+}
+
+function reclaimRunningStages(campaignDir: string, error: string, finishedAt: string): void {
+  const statePath = path.join(campaignDir, "campaign_state.json");
+  if (!fs.existsSync(statePath)) return;
+  try {
+    const state = JSON.parse(fs.readFileSync(statePath, "utf8")) as {
+      stages?: Record<string, Record<string, unknown>>;
+      updated_at?: string;
+    };
+    if (!state.stages || typeof state.stages !== "object") return;
+    let changed = false;
+    for (const stage of Object.values(state.stages)) {
+      if (!stage || typeof stage !== "object" || stage.status !== "running") continue;
+      stage.status = "interrupted";
+      stage.last_error = error;
+      const history = Array.isArray(stage.gate_history) ? [...(stage.gate_history as unknown[])] : [];
+      history.push({
+        at: finishedAt,
+        action: "failed",
+        source: "run-manager",
+        note: error,
+      });
+      stage.gate_history = history;
+      changed = true;
+    }
+    if (changed) {
+      state.updated_at = finishedAt;
+      writeJsonAtomic(statePath, state);
+    }
+  } catch {
+    // campaign_state 損壞或不可寫時，不得影響 run 收尾
+  }
 }
 
 function isPidAlive(pid: number): boolean {
@@ -390,10 +424,13 @@ export class RunManager {
           status = "aborted";
         } else {
           status = "failed";
-          error = caught instanceof Error ? caught.message : String(caught);
+          error = sanitizeErrorMessage(caught instanceof Error ? caught.message : String(caught));
         }
       }
       const finishedAt = nowIso();
+      if (status === "failed") {
+        reclaimRunningStages(campaignDir, error ?? "執行失敗", finishedAt);
+      }
       active.meta.status = status;
       active.meta.ended_at = finishedAt;
       active.meta.error = error;

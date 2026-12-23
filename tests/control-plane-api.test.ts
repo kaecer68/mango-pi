@@ -336,9 +336,15 @@ describe("Control Plane REST / SSE API", () => {
         expectedSha256: currentSha,
       }),
     });
-    expect(blockRes.status).toBe(200);
+    expect(blockRes.status).toBe(422);
     const blockBody = await blockRes.json();
-    expect(blockBody.gate1a.verdict).toBe("BLOCK");
+    expect(blockBody.ok).toBe(false);
+    expect(blockBody.code).toBe("VALIDATION_ERROR");
+    expect(blockBody.detail.verdict).toBe("BLOCK");
+    expect(blockBody.error).toContain("Gate 1A");
+    expect(fs.readFileSync(path.join(h.campaignDir, h.draftRel), "utf8")).toBe(
+      "新的安全文案內容，提供清楚步驟與可核對資訊。",
+    );
   });
 
   it("S4 brief API：樂觀鎖 409 與 Gate 1A 422", async () => {

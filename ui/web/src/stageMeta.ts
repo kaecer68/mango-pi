@@ -251,7 +251,7 @@ export function stageStatusOf(campaign: CampaignSummary, stageId: string): Stage
 }
 
 export const STAGE_PLAIN_LABELS: Record<string, string> = {
-  S0_CATALOG: "網站盤點與產品分類",
+  S0_CATALOG: "網站與商品盤點",
   S1A_PM_MACRO: "市場方向與戰場邊界",
   S1B_PM_PRODUCT: "產品價值與賣法定義",
   S2_STRATEGY: "導流、說服架構與分發藍圖",
@@ -260,7 +260,7 @@ export const STAGE_PLAIN_LABELS: Record<string, string> = {
   S5_PRODUCTION: "渲染與視覺品檢",
   S6_VAULT: "授權總檢與草稿推送",
   S7: "漏斗監測與輿情回灌",
-  S0: "網站盤點與產品分類",
+  S0: "網站與商品盤點",
   S1: "市場方向與戰場邊界",
   S2: "導流、說服架構與分發藍圖",
   S3: "依載體定稿文案與腳本",

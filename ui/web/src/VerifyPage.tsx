@@ -14,6 +14,7 @@ import { funnelMetricLabel, humanizeFunnelText, stagePlainLabel } from "./stageM
 import { ICheck, IPlay, IRefresh, IStop } from "./icons3";
 
 const TRACK = [
+  { code: "S0", short: "盤點", stageId: "S0_CATALOG", label: "網站與商品結構盤點" },
   { code: "S1", short: "方向", stageId: "S1A_PM_MACRO", label: "市場方向與戰場邊界" },
   { code: "S2", short: "企劃", stageId: "S2_STRATEGY", label: "導流、說服架構與分發藍圖" },
   { code: "S3", short: "文案", stageId: "S3_COPY", label: "依載體定稿文案與腳本" },
@@ -57,12 +58,19 @@ interface FunnelState {
 }
 
 function trackForStage(stageId: string) {
-  if (stageId === "S7") return TRACK[6]!;
-  if (stageId.startsWith("S1")) return TRACK[0]!;
+  if (stageId === "S7") return TRACK.find((item) => item.code === "S7") ?? TRACK[TRACK.length - 1]!;
+  if (stageId === "S0_CATALOG") return TRACK[0]!;
+  if (stageId.startsWith("S1")) return TRACK.find((item) => item.code === "S1")!;
   return (
     TRACK.find((item) => item.stageId === stageId) ??
     TRACK.find((item) => item.code === stageId.slice(0, 2)) ??
-    TRACK[2]!
+    TRACK.find((item) => item.code === "S3")!
+  );
+}
+
+function sortRunsDesc(list: RunInfo[]): RunInfo[] {
+  return [...list].sort((a, b) =>
+    String(b.started_at ?? "").localeCompare(String(a.started_at ?? "")),
   );
 }
 
@@ -180,12 +188,10 @@ export function VerifyPage() {
     autoOpenedRef.current = key;
     if (selectedStageId && selectedStageId !== "S3_COPY") return;
     const gaps = Object.entries(selectedCampaign.stages ?? {})
-      .filter(([, st]) => ["waiting_gate", "revised", "stale"].includes(st.status))
+      .filter(([, st]) => ["waiting_gate", "revised", "stale", "interrupted"].includes(st.status))
       .map(([id]) => id);
     if (gaps.length > 0) {
-      const first = gaps[0]!;
-      if (first.startsWith("S0")) setSelectedStageId("S1A_PM_MACRO");
-      else setSelectedStageId(first);
+      setSelectedStageId(gaps[0]!);
     }
   }, [selectedCampaign, selectedTenantId, selectedBrandId, selectedCampaignId, selectedStageId, setSelectedStageId]);
 
@@ -198,7 +204,7 @@ export function VerifyPage() {
     api
       .listRuns({ tenant: selectedTenantId, brand: selectedBrandId, campaign: selectedCampaign.campaign_id, limit: 12 })
       .then((list) => {
-        if (!cancelled) setRuns(list);
+        if (!cancelled) setRuns(sortRunsDesc(list));
       })
       .catch(() => {
         if (!cancelled) setRuns([]);
@@ -209,6 +215,28 @@ export function VerifyPage() {
   }, [selectedTenantId, selectedBrandId, selectedCampaignId, selectedCampaign, dataVersion]);
 
   const activeRun = runs.find((r) => r.status === "running") ?? null;
+  const latestRun = runs[0] ?? null;
+  const latestFailedRun =
+    !activeRun && latestRun?.status === "failed"
+      ? (() => {
+          const runStage = typeof latestRun.stage_id === "string" ? latestRun.stage_id : "";
+          if (runStage && selectedCampaign?.stages?.[runStage]) {
+            const status = String(selectedCampaign.stages[runStage]?.status ?? "");
+            if (["approved", "waiting_gate", "completed"].includes(status)) return null;
+          } else if (activeStageId) {
+            const status = String(selectedCampaign?.stages?.[activeStageId]?.status ?? "");
+            if (["approved", "waiting_gate", "completed"].includes(status)) return null;
+          }
+          return latestRun;
+        })()
+      : null;
+  const failedStageId =
+    (latestFailedRun?.stage_id && latestFailedRun.stage_id !== "null"
+      ? latestFailedRun.stage_id
+      : Object.keys(selectedCampaign?.stages ?? {}).find((id) => {
+          const status = selectedCampaign?.stages?.[id]?.status;
+          return status === "interrupted" || status === "running";
+        })) ?? activeStageId;
 
   // Fetch selected stage detail
   useEffect(() => {
@@ -281,7 +309,7 @@ export function VerifyPage() {
       await refreshEverything();
       if (res.run_id) {
         const freshRuns = await api.listRuns({ tenant: ten, brand, campaign: campId, limit: 12 });
-        setRuns(freshRuns);
+        setRuns(sortRunsDesc(freshRuns));
       }
       if (nextTrack && autoResume) {
         setSelectedStageId(nextTrack.stageId);
@@ -299,11 +327,33 @@ export function VerifyPage() {
     setActionError(null);
     setActionNotice(null);
     try {
-      await api.resumeCampaign(ten, brand, campId);
+      const started = await api.resumeCampaign(ten, brand, campId);
+      const runId = typeof (started as { run_id?: unknown })?.run_id === "string" ? (started as { run_id: string }).run_id : "";
       setActionNotice("已啟動續跑");
       const freshRuns = await api.listRuns({ tenant: ten, brand, campaign: campId, limit: 12 });
-      setRuns(freshRuns);
+      setRuns(sortRunsDesc(freshRuns));
       await refreshEverything();
+      if (runId) {
+        for (let attempt = 0; attempt < 24; attempt += 1) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 250));
+          const run = await api.getRun(runId).catch(() => null);
+          if (!run) continue;
+          if (run.status === "running") continue;
+          const latest = await api.listRuns({ tenant: ten, brand, campaign: campId, limit: 12 }).catch(() => []);
+          setRuns(sortRunsDesc(latest));
+          await refreshEverything();
+          if (run.status === "failed") {
+            setActionNotice(null);
+            setActionError(
+              `執行失敗：${run.error || "執行未完成，請檢查設定後重試。"}`,
+            );
+          } else if (run.status === "aborted" || run.status === "interrupted") {
+            setActionNotice(null);
+            setActionError("執行已中止。");
+          }
+          break;
+        }
+      }
     } catch (caught) {
       setActionError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -553,6 +603,25 @@ export function VerifyPage() {
             void refreshEverything();
           }}
         />
+      )}
+
+      {latestFailedRun && (
+        <div className="banner banner-red" data-testid="run-failed-banner" role="alert" style={{ alignItems: "flex-start" }}>
+          <div style={{ flex: 1, minWidth: 220 }}>
+            <strong>執行失敗：{stagePlainLabel(failedStageId)}</strong>
+            <div style={{ fontSize: 13, marginTop: 4 }}>
+              {latestFailedRun.error || stageDetail?.last_error || "執行未完成，請檢查設定後重試。"}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn btn-red btn-sm"
+            onClick={() => void resume()}
+            disabled={busyAction === "resume"}
+          >
+            {busyAction === "resume" ? "重試中…" : "重試執行"}
+          </button>
+        </div>
       )}
 
       {actionError && <div className="banner banner-red"><span>{actionError}</span></div>}
