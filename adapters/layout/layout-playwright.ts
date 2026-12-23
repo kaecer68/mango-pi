@@ -90,6 +90,32 @@ export interface PlaywrightLayoutOptions {
   launchArgs?: string[];
 }
 
+/** 將四格漫畫節拍正規化為純繁體中文（去除 setup/friction/stakes/resolution 等英文技術詞）。 */
+export function formatComicBeat(raw: string | undefined, idx: number): string {
+  const beatFallback = ["起", "承", "轉", "合"];
+  const fallback = beatFallback[idx] ?? `第${idx + 1}格`;
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return fallback;
+  const englishMap: Record<string, string> = {
+    setup: "起",
+    friction: "承",
+    stakes: "轉",
+    twist: "轉",
+    turn: "轉",
+    resolution: "合",
+    payoff: "合",
+    cta: "合",
+  };
+  const lower = trimmed.toLowerCase();
+  if (englishMap[lower]) return englishMap[lower]!;
+  // 含有中文字時，移除夾雜的英文技術詞與多餘空白
+  if (/[\u4e00-\u9fff]/.test(trimmed)) {
+    const zhOnly = trimmed.replace(/[A-Za-z][A-Za-z0-9_-]*/g, "").replace(/\s+/g, " ").trim();
+    return zhOnly || fallback;
+  }
+  return trimmed;
+}
+
 /** 將純文字跳脫 HTML，並把換行或中文分行斜線「／」轉為 <br />，避免斜線直接印在海報上。 */
 export function formatMultilineHtml(raw: unknown): string {
   return escapeHtml(raw)
@@ -396,11 +422,10 @@ export function buildLayoutHtml(input: LayoutRenderInput): BuiltLayoutHtml {
     if (rawPanels.length !== 4) {
       throw new Error("comic_4panel_grid 需要恰好 4 格 comic_panels");
     }
-    const beatFallback = ["起", "承", "轉", "合"];
     const panelPositions = ["0% 0%", "100% 0%", "0% 100%", "100% 100%"];
     const panels = rawPanels.map((panel, idx) => ({
       no: idx + 1,
-      beat: escapeHtml(panel?.beat || beatFallback[idx]),
+      beat: escapeHtml(formatComicBeat(panel?.beat, idx)),
       scene: escapeHtml(panel?.scene_visual ?? ""),
       caption: escapeHtml(panel?.caption ?? ""),
       dialogue: escapeHtml(panel?.dialogue_or_vo ?? ""),
@@ -426,8 +451,8 @@ export function buildLayoutHtml(input: LayoutRenderInput): BuiltLayoutHtml {
       .comic-shade { position:absolute; inset:0; background:linear-gradient(180deg, rgba(0,0,0,0.06) 0%, rgba(0,0,0,0.10) 42%, rgba(0,0,0,0.78) 100%); }
       .comic-top { position:absolute; top:${Math.round(outer * 0.38)}px; left:${Math.round(outer * 0.38)}px; right:${Math.round(outer * 0.38)}px; z-index:3; display:flex; align-items:center; justify-content:space-between; gap:8px; }
       .comic-no { display:inline-flex; align-items:center; justify-content:center; min-width:${Math.max(36, Math.round(width * 0.042))}px; padding:6px 10px; border-radius:999px; background:${accent}; color:${palette.accentFg}; font-size:${Math.max(15, Math.round(width * 0.018))}px; font-weight:800; letter-spacing:0.04em; }
-      .comic-beat { padding:6px 12px; border-radius:999px; background:rgba(0,0,0,0.58); color:${palette.fg}; border:1px solid rgba(255,255,255,0.28); font-size:${Math.max(14, Math.round(width * 0.017))}px; font-weight:700; }
-      .comic-caption { position:absolute; z-index:2; left:${Math.round(outer * 0.38)}px; right:${Math.round(outer * 0.38)}px; top:${Math.round(outer * 1.55)}px; padding:9px 13px; border-radius:10px; background:rgba(0,0,0,0.58); color:${palette.fg}; font-size:${Math.max(14, Math.round(Math.min(width, height) * 0.017))}px; line-height:1.35; font-weight:600; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+      .comic-beat { padding:6px 12px; border-radius:999px; background:rgba(15,23,42,0.78); color:#f8fafc; border:1px solid rgba(255,255,255,0.28); font-size:${Math.max(14, Math.round(width * 0.017))}px; font-weight:700; }
+      .comic-caption { position:absolute; z-index:2; left:${Math.round(outer * 0.38)}px; right:${Math.round(outer * 0.38)}px; top:${Math.round(outer * 1.55)}px; padding:9px 13px; border-radius:10px; background:rgba(15,23,42,0.78); color:#f8fafc; font-size:${Math.max(14, Math.round(Math.min(width, height) * 0.017))}px; line-height:1.35; font-weight:600; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
       .comic-bubble { position:absolute; z-index:3; left:${Math.round(outer * 0.38)}px; right:${Math.round(outer * 0.38)}px; bottom:${Math.round(outer * 0.45)}px; padding:12px 15px; border-radius:18px 18px 18px 4px; background:rgba(255,255,255,0.94); color:#141c18; font-size:${Math.max(14, Math.round(Math.min(width, height) * 0.0185))}px; line-height:1.4; font-weight:700; box-shadow:0 8px 20px rgba(0,0,0,0.22); display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
       .comic-foot { flex:0 0 auto; display:flex; align-items:center; justify-content:space-between; gap:14px; color:${palette.muted}; }
       .comic-sub { font-size:${Math.max(13, Math.round(width * 0.016))}px; line-height:1.35; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }

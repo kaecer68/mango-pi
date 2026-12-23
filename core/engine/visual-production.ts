@@ -7,6 +7,7 @@ import type { CatalogDb } from "../db/catalog-db";
 import { CatalogDb as CatalogDbClass } from "../db/catalog-db";
 import { SandboxFs } from "../runtime/sandbox-fs";
 import { composeSkills } from "../runtime/skill-composer";
+import { sanitizeErrorMessage } from "../runtime/error-sanitize";
 import type { PricingTable, CircuitBreakerConfig } from "../runtime/circuit-breaker";
 import { runCheckerGate } from "../gates/checker-gate";
 import { loadRoleOverlay, loadRoleProfile, loadSchemaFile } from "./shared";
@@ -151,6 +152,9 @@ interface VisualProductionRuntime {
   vlmSchema: Record<string, unknown>;
 }
 
+const FATAL_VLM_ERROR_RE =
+  /\b(401|402|403|404)\b|incorrect api key|more credits|no longer available|unauthorized|forbidden/i;
+
 async function runVlmQa(
   runtime: VisualProductionRuntime,
   options: VisualProductionOptions,
@@ -163,63 +167,94 @@ async function runVlmQa(
   const dataBase64 = buffer.toString("base64");
   const relativePath = toPosixRelative(options.campaignDir, imagePath);
   const imageHash = sha256Buffer(buffer);
-  const checkerResult = await runCheckerGate({
-    sandbox: runtime.sandbox,
-    roleId: "reviewers/vlm-visual-qa",
-    stageId: `VISUAL_QA:${briefId}:${label}`,
-    roleOverlay: runtime.vlmRoleOverlay,
-    skillMethodology: runtime.vlmSkillMethodology,
-    brandNonNegotiables: options.brandNonNegotiables,
-    model: options.model,
-    schema: runtime.vlmSchema,
-    schemaName: "visual_qa_verdict.schema.json",
-    upstreamContracts: { art_brief_item: briefItem },
-    currentContract: { brief_id: briefId, image_path: relativePath },
-    drafts: [],
-    gate1aSummary: "視覺品檢：以下為實際渲染圖片附件。",
-    attachments: [{ mimeType: "image/png", dataBase64 }],
-    streamFn: options.streamFn,
-    pricing: options.pricing,
-    breakerConfig: options.breakerConfig,
-  });
-  runtime.trace.log({
-    run_id: `${options.campaignId}:visual-qa:${briefId}:${label}:${Date.now()}`,
-    role_id: "reviewers/vlm-visual-qa",
-    model: `${options.model.provider}/${options.model.id}`,
-    skill_hashes: runtime.vlmSkillHashes,
-    input_hashes: { [relativePath]: imageHash },
-    turns: checkerResult.run.turns,
-    input_tokens: checkerResult.run.circuit.inputTokens,
-    output_tokens: checkerResult.run.circuit.outputTokens,
-    estimated_usd: checkerResult.run.circuit.estimatedUsd,
-    status:
-      checkerResult.status === "completed"
-        ? `checker_${checkerResult.verdict ?? "UNKNOWN"}`
-        : checkerResult.status,
-    output_hashes: {},
-    warnings: [],
-    brief_id: briefId,
-    view: label,
-    attachments: 1,
-  });
-  runtime.db?.recordUsage({
-    campaign_id: options.campaignId,
-    role_id: "reviewers/vlm-visual-qa",
-    provider: options.model.provider,
-    model: options.model.id,
-    input_tokens: checkerResult.run.circuit.inputTokens,
-    cached_tokens: checkerResult.run.circuit.cachedTokens,
-    output_tokens: checkerResult.run.circuit.outputTokens,
-    media_units: 0,
-    estimated_usd: checkerResult.run.circuit.estimatedUsd,
-  });
-  if (checkerResult.status !== "completed" || !checkerResult.contract) {
-    throw new Error(
-      `VLM 視覺品檢未完成：${checkerResult.status}${checkerResult.run.error ? `（${checkerResult.run.error}）` : ""}`,
-    );
+
+  const attemptOnce = async (attemptNo: number) => {
+    const checkerResult = await runCheckerGate({
+      sandbox: runtime.sandbox,
+      roleId: "reviewers/vlm-visual-qa",
+      stageId: `VISUAL_QA:${briefId}:${label}`,
+      roleOverlay: runtime.vlmRoleOverlay,
+      skillMethodology: runtime.vlmSkillMethodology,
+      brandNonNegotiables: options.brandNonNegotiables,
+      model: options.model,
+      schema: runtime.vlmSchema,
+      schemaName: "visual_qa_verdict.schema.json",
+      upstreamContracts: { art_brief_item: briefItem },
+      currentContract: { brief_id: briefId, image_path: relativePath },
+      drafts: [],
+      gate1aSummary: "視覺品檢：以下為實際渲染圖片附件。",
+      attachments: [{ mimeType: "image/png", dataBase64 }],
+      streamFn: options.streamFn,
+      pricing: options.pricing,
+      breakerConfig: options.breakerConfig,
+    });
+    runtime.trace.log({
+      run_id: `${options.campaignId}:visual-qa:${briefId}:${label}:${Date.now()}:a${attemptNo}`,
+      role_id: "reviewers/vlm-visual-qa",
+      model: `${options.model.provider}/${options.model.id}`,
+      skill_hashes: runtime.vlmSkillHashes,
+      input_hashes: { [relativePath]: imageHash },
+      turns: checkerResult.run.turns,
+      input_tokens: checkerResult.run.circuit.inputTokens,
+      output_tokens: checkerResult.run.circuit.outputTokens,
+      estimated_usd: checkerResult.run.circuit.estimatedUsd,
+      status:
+        checkerResult.status === "completed"
+          ? `checker_${checkerResult.verdict ?? "UNKNOWN"}`
+          : checkerResult.status,
+      output_hashes: {},
+      warnings: [],
+      brief_id: briefId,
+      view: label,
+      attachments: 1,
+    });
+    runtime.db?.recordUsage({
+      campaign_id: options.campaignId,
+      role_id: "reviewers/vlm-visual-qa",
+      provider: options.model.provider,
+      model: options.model.id,
+      input_tokens: checkerResult.run.circuit.inputTokens,
+      cached_tokens: checkerResult.run.circuit.cachedTokens,
+      output_tokens: checkerResult.run.circuit.outputTokens,
+      media_units: 0,
+      estimated_usd: checkerResult.run.circuit.estimatedUsd,
+    });
+    return checkerResult;
+  };
+
+  let lastMessage = "";
+  for (let attemptNo = 1; attemptNo <= 2; attemptNo += 1) {
+    const checkerResult = await attemptOnce(attemptNo);
+    if (checkerResult.status === "completed" && checkerResult.contract) {
+      return { qa: checkerResult.contract as unknown as VisualQaContract, relativePath };
+    }
+    const rawDetail = `${checkerResult.status}${checkerResult.run.error ? `（${checkerResult.run.error}）` : ""}`;
+    lastMessage = sanitizeErrorMessage(rawDetail);
+    if (FATAL_VLM_ERROR_RE.test(lastMessage)) {
+      throw new Error(`VLM 視覺品檢未完成：${lastMessage}`);
+    }
+    if (attemptNo < 2) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
   }
-  const qa = checkerResult.contract as unknown as VisualQaContract;
-  return { qa, relativePath };
+  const fallbackQa: VisualQaContract = {
+    verdict: "FAIL",
+    score: 0,
+    summary: `VLM 品檢異常（已保留渲染成品供人工檢視或單張重試）：${lastMessage}`,
+    text_artifact_detected: false,
+    contrast_ok: true,
+    subject_occluded: false,
+    vlm_tags: ["vlm_runtime_error"],
+    issues: [
+      {
+        location: "vlm_runtime",
+        severity: "warn",
+        message: `VLM 品檢重試後仍失敗：${lastMessage}`,
+        suggestion: "可於 S5 先檢視成品圖，或單張退回 S4／重試品檢。",
+      },
+    ],
+  };
+  return { qa: fallbackQa, relativePath };
 }
 
 async function runImageAdapter(

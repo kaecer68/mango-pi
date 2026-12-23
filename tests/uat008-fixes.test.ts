@@ -202,3 +202,164 @@ describe("UAT-008C 修復：resolveModelAlias 支援 max_tokens 與 VLM 預設 4
     expect(explicit.maxTokens).toBe(2048);
   });
 });
+
+describe("UAT-008D 修復：comic_4panel_grid 高對比白字＋純繁中節拍、與 VLM 單張容錯", () => {
+  it("淺色 designTokens 下 .comic-beat 與 .comic-caption 皆白字，且去除英文節拍技術詞", () => {
+    const built = buildLayoutHtml({
+      item: {
+        brief_id: "AB-02",
+        asset_type: "comic_4panel",
+        layout_grammar: { family: "comic_4panel_grid" },
+        typography_overlay: { enabled: true, headline: "測試四格", cta_badge: "立即試用" },
+        comic_panels: [
+          { panel_no: 1, beat: "起 setup", scene_visual: "車內", caption: "五分鐘前", dialogue_or_vo: "只有名字" },
+          { panel_no: 2, beat: "承 friction", scene_visual: "手機", caption: "翻對話", dialogue_or_vo: "找不到" },
+          { panel_no: 3, beat: "轉 stakes", scene_visual: "會議室", caption: "見過像沒見過", dialogue_or_vo: "從頭自我介紹" },
+          { panel_no: 4, beat: "合 resolution", scene_visual: "拍照", caption: "拍一張講一句", dialogue_or_vo: "直接找回" },
+        ],
+        visual_concept: { subject: "四格", mood: "寫實", color_palette: ["#0E1B2C"], negative_constraints: [] },
+      },
+      width: 1080,
+      height: 1080,
+      outputPath: "/tmp/uat008d-comic.png",
+      designTokens: {
+        brand_name: "Nordic Roast",
+        colors: { background: "#ffffff", text: "#111827", primary: "#0f766e" },
+      },
+    });
+    expect(built.html).toContain(".comic-beat {");
+    expect(built.html).toContain("background:rgba(15,23,42,0.78); color:#f8fafc;");
+    expect(built.html).toContain('<span class="comic-beat">起</span>');
+    expect(built.html).toContain('<span class="comic-beat">承</span>');
+    expect(built.html).toContain('<span class="comic-beat">轉</span>');
+    expect(built.html).toContain('<span class="comic-beat">合</span>');
+    expect(built.html).not.toMatch(/setup|friction|stakes|resolution/i);
+  });
+
+  it("非 fatal VLM 空回應在重試後僅將該張標記 FAIL 並保留 manifest；401 fatal 仍顯性 throw", async () => {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), "mango-pi-uat008d-"));
+    tempDirs.push(temp);
+    const model: Model<any> = {
+      id: "mock-vlm",
+      name: "Mock VLM",
+      api: "faux",
+      provider: "faux",
+      baseUrl: "http://127.0.0.1:1",
+      reasoning: false,
+      input: ["text", "image"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 16000,
+      maxTokens: 2048,
+    };
+    let callCount = 0;
+    const makePassStream = () => {
+      const s = createAssistantMessageEventStream();
+      const msg: any = {
+        role: "assistant",
+        content: [
+          {
+            type: "toolCall" as const,
+            id: `tc_${callCount}`,
+            name: "submit_contract",
+            arguments: {
+              verdict: "PASS",
+              score: 5,
+              summary: "清楚",
+              issues: [],
+              vlm_tags: ["clear"],
+              text_artifact_detected: false,
+              contrast_ok: true,
+              subject_occluded: false,
+            },
+          },
+        ],
+        api: "faux",
+        provider: "faux",
+        model: "mock-vlm",
+        usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 20, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        stopReason: "toolUse",
+        timestamp: Date.now(),
+      };
+      s.push({ type: "done", reason: "toolUse", message: msg });
+      s.end(msg);
+      return s;
+    };
+    const makeErrorStream = (errorMessage: string) => {
+      const s = createAssistantMessageEventStream();
+      const msg: any = {
+        role: "assistant",
+        content: [],
+        api: "faux",
+        provider: "faux",
+        model: "mock-vlm",
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        stopReason: "error",
+        errorMessage,
+        timestamp: Date.now(),
+      };
+      s.push({ type: "error", reason: "error", error: msg });
+      s.end(msg);
+      return s;
+    };
+    const twoBriefs = {
+      report_path: "drafts/05_art_brief.md",
+      brief_items: [
+        {
+          brief_id: "AB-1",
+          source_copy_ref: "drafts/c1.md",
+          asset_type: "blog_illustration",
+          render_strategy: "direct_image",
+          aspect_ratio: "1:1",
+          dimensions: { width: 128, height: 128 },
+          visual_concept: { subject: "圖一", mood: "乾淨", color_palette: ["#112233"], negative_constraints: [] },
+        },
+        {
+          brief_id: "AB-2",
+          source_copy_ref: "drafts/c2.md",
+          asset_type: "blog_illustration",
+          render_strategy: "direct_image",
+          aspect_ratio: "1:1",
+          dimensions: { width: 128, height: 128 },
+          visual_concept: { subject: "圖二", mood: "乾淨", color_palette: ["#223344"], negative_constraints: [] },
+        },
+      ],
+    };
+    const res = await runVisualProduction({
+      tenantId: "demo-tenant",
+      brandId: "nordic-roast",
+      campaignId: "camp-vlm-resilient",
+      campaignDir: temp,
+      tenantDir: temp,
+      brief: twoBriefs,
+      model,
+      streamFn: (() => {
+        callCount += 1;
+        return callCount === 1 ? makePassStream() : makeErrorStream("Provider returned an empty response");
+      }) as any,
+      brandNonNegotiables: "品牌：Nordic Roast",
+      registryDir: path.join(repoRoot(), "registry"),
+      layoutRenderer: { async render() { throw new Error("noop"); } },
+    });
+    expect(res.manifest.items).toHaveLength(2);
+    expect(res.manifest.items[0]?.vlm_verdict).toBe("PASS");
+    expect(res.manifest.items[1]?.vlm_verdict).toBe("FAIL");
+    expect(res.manifest.items[1]?.vlm_tags).toContain("vlm_runtime_error");
+    expect(callCount).toBe(3); // AB-1 x1 + AB-2 x2 (retry once)
+
+    await expect(
+      runVisualProduction({
+        tenantId: "demo-tenant",
+        brandId: "nordic-roast",
+        campaignId: "camp-vlm-401",
+        campaignDir: temp,
+        tenantDir: temp,
+        brief: { report_path: "drafts/05_art_brief.md", brief_items: [twoBriefs.brief_items[0]] },
+        model,
+        streamFn: (() => makeErrorStream("401 Incorrect API key provided: sk-secret123456")) as any,
+        brandNonNegotiables: "品牌：Nordic Roast",
+        registryDir: path.join(repoRoot(), "registry"),
+        layoutRenderer: { async render() { throw new Error("noop"); } },
+      }),
+    ).rejects.toThrow(/401/);
+  });
+});
