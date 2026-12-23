@@ -31,6 +31,17 @@ export interface BrandSummary {
   campaigns?: CampaignSummary[];
 }
 
+export interface BrandCreateRequest {
+  brand_id: string;
+  name?: string;
+  display_name?: string;
+  base_url?: string;
+  domain?: string;
+  compliance_level?: string;
+  owner_scale_goal?: string;
+  mode?: string;
+}
+
 export interface BrandDetail extends BrandSummary {
   base_url?: string;
   planned_urls?: string[];
@@ -295,14 +306,27 @@ export interface LaunchRequest {
   mode: "pro" | "lite";
   url?: string;
   from?: string;
+  fromStage?: string;
   productId?: string;
   campaignId?: string;
+  name?: string;
+  note?: string;
 }
 
 export interface LaunchResponse {
   ok: true;
   campaign_id: string;
   run_id: string;
+  name?: string;
+  note?: string;
+}
+
+export interface BrandCreateResponse {
+  ok: true;
+  tenant_id: string;
+  brand_id: string;
+  created: boolean;
+  brand: BrandDetail;
 }
 
 export interface RoleSummary {

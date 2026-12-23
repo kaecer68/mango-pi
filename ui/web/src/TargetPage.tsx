@@ -7,6 +7,20 @@ import { roleLabel, roleStageId } from "./roleMeta";
 import { formatDate } from "./stageMeta";
 import { IPlus, IRefresh, ISearch, ITarget } from "./icons3";
 
+function friendlyLaunchError(caught: unknown): string {
+  if (caught instanceof ApiError) {
+    if (caught.code === "PRODUCT_POSITIONING_REQUIRED" || caught.message.includes("產品定位檔")) {
+      return "此產品尚未建立基準定位；若要跳過上游階段，請先從頭執行完整流程（從市場盤點起步），或先補齊產品定位資料。";
+    }
+    if (caught.code === "PRODUCT_NOT_FOUND" || caught.message.includes("找不到產品")) {
+      return "找不到對應的產品資料，請重新整理產品清單後再試一次。";
+    }
+    if (caught.status === 409) return "同名專案或品牌已存在，請改用其他名稱。";
+    return caught.message.replace(/(?<![\w:/])\/[^\s"'`，。；：,;)]+/g, "（本機路徑已隱藏）");
+  }
+  return caught instanceof Error ? caught.message : String(caught);
+}
+
 const SCALE_OPTIONS = [
   { id: "300k", label: "年目標 30 萬（利基深耕・高轉換）", note: "小眾精準即可達標，重視口碑與回購。" },
   { id: "10m", label: "年目標 1,000 萬（區域擴張・多渠道）", note: "需建立穩定獲客漏斗與 3 組以上切角。" },
@@ -21,9 +35,11 @@ export function TargetPage() {
     setSelectedRoleRef,
     selectedTenantId,
     selectedBrandId,
+    tenants,
     brandDetail,
     campaigns,
     selectedCampaignId,
+    setSelectedBrandId,
     setSelectedCampaignId,
     selectedCampaign,
     dataVersion,
@@ -53,11 +69,19 @@ export function TargetPage() {
   const [redlineError, setRedlineError] = useState<string | null>(null);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [newName, setNewName] = useState("");
+  const [newNote, setNewNote] = useState("");
   const [newProduct, setNewProduct] = useState("");
   const [newMode, setNewMode] = useState<"pro" | "lite">("pro");
   const [projectError, setProjectError] = useState<string | null>(null);
   const [projectNotice, setProjectNotice] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const [brandOpen, setBrandOpen] = useState(false);
+  const [newBrandId, setNewBrandId] = useState("");
+  const [newBrandName, setNewBrandName] = useState("");
+  const [newBrandUrl, setNewBrandUrl] = useState("");
+  const [brandError, setBrandError] = useState<string | null>(null);
+  const [creatingBrand, setCreatingBrand] = useState(false);
+  const [pendingBrandId, setPendingBrandId] = useState("");
 
   const gateRules = (brandDetail?.gate_rules ?? {}) as Record<string, unknown>;
   const bannedWords = Array.isArray(gateRules.banned_words)
@@ -82,6 +106,43 @@ export function TargetPage() {
     const rawProducts = brandDetail.products ?? brandDetail.products_catalog ?? [];
     setProducts(Array.isArray(rawProducts) ? rawProducts.map((p) => ({ ...p })) : []);
   }, [brandDetail?.brand_id, brandDetail?.sha256, dataVersion]);
+
+  useEffect(() => {
+    if (!pendingBrandId || !selectedTenantId) return;
+    const tenant = tenants.find((t) => t.tenant_id === selectedTenantId);
+    if (tenant?.brands.some((b) => b.brand_id === pendingBrandId)) {
+      setSelectedBrandId(pendingBrandId);
+      setSubjectNotice(`已建立並切換至品牌：${pendingBrandId}`);
+      setPendingBrandId("");
+    }
+  }, [pendingBrandId, tenants, selectedTenantId, setSelectedBrandId]);
+
+  const createBrand = async () => {
+    if (!selectedTenantId || creatingBrand) return;
+    setCreatingBrand(true);
+    setBrandError(null);
+    try {
+      const res = await api.createBrand(selectedTenantId, {
+        brand_id: newBrandId.trim(),
+        ...(newBrandName.trim() ? { name: newBrandName.trim(), display_name: newBrandName.trim() } : {}),
+        ...(newBrandUrl.trim() ? { base_url: newBrandUrl.trim() } : {}),
+      });
+      setBrandOpen(false);
+      setNewBrandId("");
+      setNewBrandName("");
+      setNewBrandUrl("");
+      setPendingBrandId(res.brand_id);
+      await refreshAll();
+    } catch (caught) {
+      if (caught instanceof ApiError && caught.status === 409) {
+        setBrandError("此品牌代號已存在，請改用其他代號。");
+      } else {
+        setBrandError(friendlyLaunchError(caught));
+      }
+    } finally {
+      setCreatingBrand(false);
+    }
+  };
 
   useEffect(() => {
     if (!projectError && !projectNotice) return;
@@ -323,28 +384,61 @@ export function TargetPage() {
         url: baseUrl.trim(),
         ...(newProduct ? { productId: newProduct } : {}),
         campaignId,
+        ...(newName.trim() ? { name: newName.trim() } : {}),
+        ...(newNote.trim() ? { note: newNote.trim() } : {}),
       });
       setNewProjectOpen(false);
       setNewName("");
+      setNewNote("");
       setSelectedCampaignId(res.campaign_id);
-      setProjectNotice(`已建立並啟動專案：${newName || newProduct || res.campaign_id}`);
+      setProjectNotice(`已建立並啟動專案：${res.name || newName.trim() || newProduct || res.campaign_id}`);
       await refreshCampaigns();
       await refreshAll();
     } catch (caught) {
-      setProjectError(caught instanceof Error ? caught.message : String(caught));
+      setProjectError(friendlyLaunchError(caught));
     } finally {
       setCreating(false);
     }
   };
 
   const currentScale = SCALE_OPTIONS.find((s) => s.id === scale) ?? SCALE_OPTIONS[0]!;
+  const tenantBrands = tenants.find((t) => t.tenant_id === selectedTenantId)?.brands ?? [];
 
   return (
     <div className="stack">
       <div className="page-bar">
         <h1>Target ・ 標的與專案階層</h1>
         <div className="row">
-          <button type="button" className="btn btn-grad btn-sm" onClick={() => { setNewProduct(products[0]?.product_id ?? ""); setNewProjectOpen(true); }}>
+          <span className="tiny">品牌</span>
+          <select
+            aria-label="切換品牌"
+            value={selectedBrandId}
+            onChange={(e) => setSelectedBrandId(e.target.value)}
+            style={{ width: "auto", maxWidth: 190 }}
+          >
+            {tenantBrands.map((b) => (
+              <option key={b.brand_id} value={b.brand_id}>
+                {b.display_name || b.name || b.brand_id}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => { setBrandError(null); setBrandOpen(true); }}
+          >
+            <IPlus width={14} height={14} /> 新增品牌
+          </button>
+          <button
+            type="button"
+            className="btn btn-grad btn-sm"
+            onClick={() => {
+              setProjectError(null);
+              setNewProduct(products[0]?.product_id ?? "");
+              setNewNote("");
+              setNewProjectOpen(true);
+            }}
+          >
             <IPlus width={14} height={14} /> 新增專案名稱
           </button>
         </div>
@@ -601,6 +695,54 @@ export function TargetPage() {
         </div>
       )}
 
+      {brandOpen && (
+        <div className="backdrop center-modal" onClick={(e) => e.target === e.currentTarget && setBrandOpen(false)}>
+          <div className="modal stack modal-stack">
+            <div>
+              <h2>新增品牌</h2>
+              <p className="sub">建立標準品牌目錄骨架，建立後可在 Top Bar 或 Target 品牌選單自由切換。</p>
+            </div>
+            <div className="field">
+              <label>品牌代號（英文 slug）</label>
+              <input
+                type="text"
+                value={newBrandId}
+                onChange={(e) => setNewBrandId(e.target.value)}
+                placeholder="例如：nordic-roast"
+                aria-label="品牌代號"
+              />
+            </div>
+            <div className="field">
+              <label>品牌顯示名稱</label>
+              <input
+                type="text"
+                value={newBrandName}
+                onChange={(e) => setNewBrandName(e.target.value)}
+                placeholder="例如：北歐烘焙"
+                aria-label="品牌顯示名稱"
+              />
+            </div>
+            <div className="field">
+              <label>官網網址（選填）</label>
+              <input
+                type="text"
+                value={newBrandUrl}
+                onChange={(e) => setNewBrandUrl(e.target.value)}
+                placeholder="https://example.com/"
+                aria-label="品牌官網網址"
+              />
+            </div>
+            {brandError && <div className="banner banner-red"><span>{brandError}</span></div>}
+            <div className="row" style={{ justifyContent: "flex-end" }}>
+              <button type="button" className="btn" onClick={() => setBrandOpen(false)}>取消</button>
+              <button type="button" className="btn btn-grad" onClick={() => void createBrand()} disabled={creatingBrand}>
+                {creatingBrand ? "建立中…" : "建立品牌"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {newProjectOpen && (
         <div className="backdrop center-modal" onClick={(e) => e.target === e.currentTarget && setNewProjectOpen(false)}>
           <div className="modal stack modal-stack">
@@ -611,6 +753,10 @@ export function TargetPage() {
             <div className="field">
               <label>專案名稱</label>
               <input type="text" value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="例如：2026 雙 11 體驗促銷" />
+            </div>
+            <div className="field">
+              <label>專案備註（選填）</label>
+              <input type="text" value={newNote} onChange={(e) => setNewNote(e.target.value)} placeholder="例如：Q2 活動版本" />
             </div>
             <div className="field">
               <label>對應主打產品</label>

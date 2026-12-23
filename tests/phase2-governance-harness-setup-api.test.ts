@@ -309,7 +309,7 @@ describe("Phase 2 Governance / Harness / Setup API", () => {
         campId: "camp-harness",
         roleId: "copywriter",
         mode: "intel",
-        message: "客戶私訊說沒磨豆機，怕買大包",
+        message: "客戶私訊反映：想試用但擔心導入太麻煩，一直不敢下決定",
       }),
     });
     expect(chatObjection.status).toBe(200);
@@ -335,7 +335,7 @@ describe("Phase 2 Governance / Harness / Setup API", () => {
       fs.readFileSync(path.join(campDir, "artifacts", "02b_positioning.json"), "utf8"),
     );
     expect(positioning.top_objections.length).toBeGreaterThan(0);
-    expect(JSON.stringify(positioning.top_objections)).toContain("沒磨豆機");
+    expect(JSON.stringify(positioning.top_objections)).toContain("擔心導入太麻煩");
     const intelBank = JSON.parse(fs.readFileSync(path.join(campDir, "intel_bank.json"), "utf8"));
     expect(intelBank.entries.some((e: any) => e.kind === "objection")).toBe(true);
 

@@ -7,8 +7,8 @@ import { roleKind, roleLabel, roleStageId } from "./roleMeta";
 import { formatDate } from "./stageMeta";
 
 const PRESETS = [
-  { id: "full", label: "完整 7 關", note: "完整走完商業轉譯 → 發行 → 漏斗歸因閉環。", stages: null as string[] | null },
-  { id: "lite", label: "快閃 4 關", note: "繼承已定案 S1/S2 基準，精簡執行後段關卡。", stages: ["S2_STRATEGY", "S3_COPY", "S4_CREATIVE", "S5_PRODUCTION", "S6_VAULT"] },
+  { id: "full", label: "完整", note: "完整走完商業轉譯 → 發行 → 漏斗歸因閉環。", stages: null as string[] | null },
+  { id: "lite", label: "快閃", note: "繼承已定案 S1/S2 基準，精簡執行後段關卡。", stages: ["S2_STRATEGY", "S3_COPY", "S4_CREATIVE", "S5_PRODUCTION", "S6_VAULT"] },
   { id: "adhoc", label: "單點文案", note: "鎖定上游彈藥快照，快速產出單批文案並推送草稿。", stages: ["S3_COPY", "S6_VAULT"] },
   { id: "visual", label: "純視覺補圖", note: "直接引用既有核准文案出圖與授權入庫。", stages: ["S4_CREATIVE", "S5_PRODUCTION", "S6_VAULT"] },
   { id: "video", label: "影音專案", note: "啟用影音執行鏈（V1 腳本＋V2 分鏡關鍵幀）。", stages: ["S2_STRATEGY", "S3_COPY", "S4_CREATIVE", "S5_PRODUCTION", "S6_VAULT"] },
@@ -78,6 +78,19 @@ export function WorkflowPage() {
     return filtered.length > 0 ? filtered : activeWorkflow.stages;
   }, [activeWorkflow, currentPreset]);
 
+  const stageCountForPreset = (preset: (typeof PRESETS)[number]): number => {
+    const workflow =
+      preset.id === "full"
+        ? workflows.find((w) => w.id === "full-launch") ?? activeWorkflow
+        : preset.id === "lite"
+          ? workflows.find((w) => w.id === "quick-campaign") ?? activeWorkflow
+          : activeWorkflow;
+    if (!workflow) return 0;
+    if (!preset.stages) return workflow.stages.length;
+    const filtered = workflow.stages.filter((s) => preset.stages!.includes(s.id));
+    return filtered.length > 0 ? filtered.length : workflow.stages.length;
+  };
+
   const roleHighlight = (roleRef: string | null | undefined): "exec" | "review" | null => {
     if (!roleRef) return null;
     if (!selectedRoleRef) return null;
@@ -137,7 +150,7 @@ export function WorkflowPage() {
                 className={`preset-btn ${preset === item.id ? "active" : ""}`}
                 onClick={() => presetAction(item.id)}
               >
-                {item.label}
+                {item.label} {stageCountForPreset(item)} 關
               </button>
             ))}
           </div>

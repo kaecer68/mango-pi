@@ -4,6 +4,7 @@ import { ApiError, api } from "./api";
 import { useWorkspace } from "./WorkspaceContext";
 import { useRouter } from "./router";
 import { roleKind, roleLabel, MODEL_SLOTS, skillLabel } from "./roleMeta";
+import { stagePlainLabel } from "./stageMeta";
 import { ICheck, ILock, IPersonExec, IPersonReview, IPlus, ITrash } from "./icons3";
 
 interface SkillDraftState {
@@ -216,7 +217,7 @@ export function TeamPage() {
               <span className={`pill ${kind === "exec" ? "pill-exec" : "pill-review"}`}>
                 {kind === "exec" ? "執行專家" : "把關審查官"}
               </span>
-              {detail?.stage && <span className="pill">主場 {detail.stage}</span>}
+              {detail?.stage && <span className="pill">主場：{stagePlainLabel(detail.stage)}</span>}
             </div>
           </div>
         </div>

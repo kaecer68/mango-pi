@@ -19,14 +19,19 @@ export function TopBar() {
     tenants,
     campaigns,
     selectedTenantId,
+    selectedBrandId,
     selectedCampaignId,
     setSelectedTenantId,
+    setSelectedBrandId,
     setSelectedCampaignId,
     leftCollapsed,
     setLeftCollapsed,
     rightCollapsed,
     setRightCollapsed,
   } = useWorkspace();
+
+  const currentTenant = tenants.find((t) => t.tenant_id === selectedTenantId) ?? null;
+  const brands = currentTenant?.brands ?? [];
 
   return (
     <header className="topbar">
@@ -56,6 +61,20 @@ export function TopBar() {
           {tenants.map((t) => (
             <option key={t.tenant_id} value={t.tenant_id}>
               {t.name || t.tenant_id}
+            </option>
+          ))}
+        </select>
+        <span className="context-sep">›</span>
+        <select
+          id="brandSel"
+          aria-label="選擇品牌"
+          value={selectedBrandId}
+          onChange={(e) => setSelectedBrandId(e.target.value)}
+        >
+          {brands.length === 0 && <option value="">尚無品牌</option>}
+          {brands.map((b) => (
+            <option key={b.brand_id} value={b.brand_id}>
+              {b.display_name || b.name || b.brand_id}
             </option>
           ))}
         </select>

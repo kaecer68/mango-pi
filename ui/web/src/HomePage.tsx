@@ -385,7 +385,7 @@ export function HomePage() {
       </div>
       {selectedBrandId && (
         <div className="tiny">
-          目前客戶：{tenant?.name || selectedTenantId} ｜ 目前專案：{selectedCampaign?.campaign_id || "尚未選取"} ｜ 選取左側角色可查看個人績效。
+          目前客戶：{tenant?.name || selectedTenantId} ｜ 目前專案：{selectedCampaign?.name || selectedCampaign?.campaign_id || "尚未選取"} ｜ 選取左側角色可查看個人績效。
         </div>
       )}
     </div>

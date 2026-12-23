@@ -100,6 +100,10 @@ async function main(): Promise<void> {
       const count = await page.locator(".topnav").getByText(label, { exact: true }).count();
       if (count < 1) throw new Error(`TopBar 缺少 ${label}`);
     }
+    const brandSelect = page.locator('#brandSel, select[aria-label="選擇品牌"]');
+    if ((await brandSelect.count()) !== 1) throw new Error("TopBar 缺少品牌切換選單");
+    const brandOptions = await brandSelect.locator("option").allTextContents();
+    if (brandOptions.length < 1) throw new Error("TopBar 品牌選單沒有任何品牌選項");
     const botCount = await page.locator(".bot-item").count();
     if (botCount !== 12) throw new Error(`左側角色數應為 12，實際 ${botCount}`);
     await page.waitForSelector("text=持續進化提案");
@@ -129,8 +133,15 @@ async function main(): Promise<void> {
     if (!harnessText.includes("模型槽") || !harnessText.includes("硬邊界")) {
       throw new Error("Harness 邊界卡缺少欄位");
     }
+    const quickLabels = await page.locator(".quick-chip").allInnerTexts();
+    const staleQuick = quickLabels.filter((label) => /沒磨豆機|大包豆子|99 元|超商聯名/.test(label));
+    if (staleQuick.length > 0) throw new Error(`Harness 快捷仍含舊示範文案：${staleQuick.join("、")}`);
     await page.getByRole("button", { name: "抗拒點私訊" }).click();
     await page.waitForSelector(".proposal-card", { timeout: 5000 });
+    const chatText = await page.locator(".chat-messages").innerText();
+    if (/沒磨豆機|大包豆子|99 元|超商聯名/.test(chatText)) {
+      throw new Error("Harness 快捷訊息仍含舊示範文案");
+    }
     await page.getByRole("button", { name: /回填至中間欄參數/ }).last().click();
     await page.waitForSelector("text=已套用至畫布", { timeout: 5000 });
     const positioning = JSON.parse(
@@ -150,7 +161,7 @@ async function main(): Promise<void> {
     await page.waitForSelector("text=漏斗斷點歸因");
     await page.getByRole("button", { name: "情境 A", exact: true }).click();
     await page.getByRole("button", { name: /診斷並回灌工單/ }).click();
-    await page.waitForSelector("text=工單已回灌至主責關卡", { timeout: 5000 });
+    await page.waitForSelector("text=工單已回灌至負責關卡", { timeout: 5000 });
     const funnelFile = path.join(tenantsRoot, "demo-tenant", "campaigns", "nordic-roast", "camp-phase3", "artifacts", "07_funnel_attribution.json");
     if (!fs.existsSync(funnelFile)) throw new Error("S7 未落盤 07_funnel_attribution.json");
     const state = JSON.parse(fs.readFileSync(path.join(tenantsRoot, "demo-tenant", "campaigns", "nordic-roast", "camp-phase3", "campaign_state.json"), "utf8")) as { stages: Record<string, Record<string, unknown>> };
@@ -180,6 +191,14 @@ async function main(): Promise<void> {
       if (bodyText.includes("找不到這個頁面")) throw new Error(`${route} 顯示 404`);
       await overflow(route);
     }
+
+    // Unknown campaign URL: friendly empty state and no repeated 404 console errors
+    await page.goto(`${handle.url}/campaigns/demo-tenant/nordic-roast/unknown-campaign-id`, {
+      waitUntil: "networkidle",
+    });
+    await page.waitForSelector("text=找不到這個專案");
+    await page.waitForSelector("text=前往 Target 建立／切換專案");
+    await overflow("Verify unknown campaign");
 
     if (errors.length > 0) {
       throw new Error(`E2E 出現 console/page error：\n${errors.join("\n")}`);

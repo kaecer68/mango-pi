@@ -182,11 +182,65 @@ function fallbackModel(
   };
 }
 
+/** 舊版／新版設定的雙向相容別名；僅在精確 alias 不存在時才啟用。 */
+export const MODEL_ALIAS_FALLBACKS: Record<string, string[]> = {
+  balanced: ["general-balanced", "creative-copy"],
+  "general-balanced": ["balanced", "creative-copy"],
+  "creative-copy": ["balanced", "general-balanced"],
+  "fast-cheap": ["fast-json"],
+  "fast-json": ["fast-cheap"],
+  "vision-qa": ["vlm-qa"],
+  "vlm-qa": ["vision-qa"],
+};
+
+export interface ResolvedAliasEntry {
+  alias: string;
+  entry: ModelAliasConfig;
+}
+
+export function resolveModelAliasEntry(
+  alias: string,
+  config: MktConfig = loadMktConfig(),
+): ResolvedAliasEntry | undefined {
+  const aliases = config.model_aliases ?? {};
+  const visited = new Set<string>();
+  const queue: string[] = [alias];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    if (!current || visited.has(current)) continue;
+    visited.add(current);
+    const entry = aliases[current];
+    if (entry) return { alias: current, entry };
+    for (const next of MODEL_ALIAS_FALLBACKS[current] ?? []) {
+      if (!visited.has(next)) queue.push(next);
+    }
+  }
+  const defaultAlias = config.defaults?.model_alias?.trim();
+  if (defaultAlias && !visited.has(defaultAlias)) {
+    const fallbackQueue: string[] = [defaultAlias];
+    while (fallbackQueue.length > 0) {
+      const current = fallbackQueue.shift()!;
+      if (!current || visited.has(current)) continue;
+      visited.add(current);
+      const entry = aliases[current];
+      if (entry) return { alias: current, entry };
+      for (const next of MODEL_ALIAS_FALLBACKS[current] ?? []) {
+        if (!visited.has(next)) fallbackQueue.push(next);
+      }
+    }
+  }
+  return undefined;
+}
+
 export function resolveModelAlias(alias: string, config: MktConfig = loadMktConfig()): Model<any> {
-  const entry = config.model_aliases?.[alias];
-  if (!entry) {
+  const resolved = resolveModelAliasEntry(alias, config);
+  if (!resolved) {
     throw new Error(`未知模型別名：${alias}（請檢查 mkt.config.yaml）`);
   }
+  if (resolved.alias !== alias) {
+    console.warn(`[model-config] 模型別名 "${alias}" 不存在，已相容回退至 "${resolved.alias}"`);
+  }
+  const entry = resolved.entry;
   if (entry.baseUrl || entry.api) {
     return fallbackModel(entry.provider, entry.model, entry);
   }
@@ -202,7 +256,7 @@ export function resolveModelAlias(alias: string, config: MktConfig = loadMktConf
 }
 
 export function resolveAliasThinking(alias: string, config: MktConfig = loadMktConfig()): AgentThinkingLevel {
-  const raw = config.model_aliases?.[alias]?.thinking;
+  const raw = resolveModelAliasEntry(alias, config)?.entry.thinking;
   if (raw === "minimal" || raw === "low" || raw === "medium" || raw === "high" || raw === "xhigh") {
     return raw;
   }

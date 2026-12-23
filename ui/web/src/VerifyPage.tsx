@@ -10,6 +10,7 @@ import { useWorkspace } from "./WorkspaceContext";
 import { useRouter } from "./router";
 import { RunProgressBar } from "./RunProgressBar";
 import { roleStageId } from "./roleMeta";
+import { funnelMetricLabel, humanizeFunnelText, stagePlainLabel } from "./stageMeta";
 import { ICheck, IPlay, IRefresh, IStop } from "./icons3";
 
 const TRACK = [
@@ -78,6 +79,7 @@ export function VerifyPage() {
     setSelectedRoleRef,
     roles,
     dataVersion,
+    campaignsLoading,
     refreshAll,
     refreshCampaigns,
   } = useWorkspace();
@@ -152,10 +154,13 @@ export function VerifyPage() {
   }, [setSelectedStageId]);
 
   useEffect(() => {
-    if (!selectedTenantId || !selectedBrandId || !selectedCampaignId) return;
+    if (!selectedTenantId || !selectedBrandId || !selectedCampaign) {
+      setCampaignDetail(null);
+      return;
+    }
     let cancelled = false;
     api
-      .getCampaign(selectedTenantId, selectedBrandId, selectedCampaignId)
+      .getCampaign(selectedTenantId, selectedBrandId, selectedCampaign.campaign_id)
       .then((res) => {
         if (!cancelled) setCampaignDetail(res);
       })
@@ -165,7 +170,7 @@ export function VerifyPage() {
     return () => {
       cancelled = true;
     };
-  }, [selectedTenantId, selectedBrandId, selectedCampaignId, dataVersion]);
+  }, [selectedTenantId, selectedBrandId, selectedCampaignId, selectedCampaign, dataVersion]);
 
   // Auto open first gap once per campaign unless user deep-linked.
   useEffect(() => {
@@ -185,13 +190,13 @@ export function VerifyPage() {
   }, [selectedCampaign, selectedTenantId, selectedBrandId, selectedCampaignId, selectedStageId, setSelectedStageId]);
 
   useEffect(() => {
-    if (!selectedTenantId || !selectedBrandId || !selectedCampaignId) {
+    if (!selectedTenantId || !selectedBrandId || !selectedCampaign) {
       setRuns([]);
       return;
     }
     let cancelled = false;
     api
-      .listRuns({ tenant: selectedTenantId, brand: selectedBrandId, campaign: selectedCampaignId, limit: 12 })
+      .listRuns({ tenant: selectedTenantId, brand: selectedBrandId, campaign: selectedCampaign.campaign_id, limit: 12 })
       .then((list) => {
         if (!cancelled) setRuns(list);
       })
@@ -201,13 +206,13 @@ export function VerifyPage() {
     return () => {
       cancelled = true;
     };
-  }, [selectedTenantId, selectedBrandId, selectedCampaignId, dataVersion]);
+  }, [selectedTenantId, selectedBrandId, selectedCampaignId, selectedCampaign, dataVersion]);
 
   const activeRun = runs.find((r) => r.status === "running") ?? null;
 
   // Fetch selected stage detail
   useEffect(() => {
-    if (!selectedTenantId || !selectedBrandId || !selectedCampaignId || isS7) {
+    if (!selectedTenantId || !selectedBrandId || !selectedCampaign || isS7) {
       setStageDetail(null);
       return;
     }
@@ -215,7 +220,7 @@ export function VerifyPage() {
     setStageLoading(true);
     setStageError(null);
     api
-      .getStage(selectedTenantId, selectedBrandId, selectedCampaignId, activeStageId)
+      .getStage(selectedTenantId, selectedBrandId, selectedCampaign.campaign_id, activeStageId)
       .then((res) => {
         if (cancelled) return;
         setStageDetail(res);
@@ -253,7 +258,7 @@ export function VerifyPage() {
     return () => {
       cancelled = true;
     };
-  }, [selectedTenantId, selectedBrandId, selectedCampaignId, activeStageId, isS7, dataVersion]);
+  }, [selectedTenantId, selectedBrandId, selectedCampaignId, selectedCampaign, activeStageId, isS7, dataVersion]);
 
   const ten = selectedTenantId;
   const brand = selectedBrandId;
@@ -458,7 +463,7 @@ export function VerifyPage() {
         dispatched: true,
         error: null,
       }));
-      setActionNotice(`已將修正工單回灌至 ${res.primary_owner_stage} 主責關卡`);
+      setActionNotice(`已將修正工單回灌至「${stagePlainLabel(res.primary_owner_stage)}」關卡`);
       await refreshEverything();
     } catch (caught) {
       setFunnel((f) => ({
@@ -469,6 +474,15 @@ export function VerifyPage() {
     }
   };
 
+  if (!selectedCampaign && campaignsLoading) {
+    return (
+      <div className="stack">
+        <div className="page-bar"><h1>Verify</h1></div>
+        <div className="card sub">正在載入專案清單…</div>
+      </div>
+    );
+  }
+
   if (!selectedCampaignId || !selectedCampaign) {
     return (
       <div className="stack">
@@ -476,11 +490,17 @@ export function VerifyPage() {
           <h1>Verify</h1>
         </div>
         <div className="card empty-card">
-          <div className="pill pill-amber">尚未選定 Campaign</div>
-          <h2>先到 Target 建立或選取一個專案，再回來執行與驗收。</h2>
-          <div className="sub">所有 7 個關卡的審核、退件與漏斗歸因都會保存在選定的專案容器內。</div>
+          <div className="pill pill-amber">
+            {selectedCampaignId ? "找不到這個專案" : "尚未選定 Campaign"}
+          </div>
+          <h2>
+            {selectedCampaignId
+              ? "找不到指定的專案，可能已刪除或尚未建立。"
+              : "先到 Target 建立或選取一個專案，再回來執行與驗收。"}
+          </h2>
+          <div className="sub">所有關卡的審核、退件與漏斗歸因都會保存在選定的專案容器內。</div>
           <button type="button" className="btn btn-grad" onClick={() => navigate("/target")}>
-            前往 Target 建立專案 →
+            前往 Target 建立／切換專案 →
           </button>
         </div>
       </div>
@@ -631,7 +651,7 @@ export function VerifyPage() {
             </button>
             {funnel.report && (
               <span className={`pill ${funnel.dispatched ? "pill-green" : "pill-amber"}`}>
-                {funnel.dispatched ? "✓ 工單已回灌至主責關卡" : "已產生診斷"}
+                {funnel.dispatched ? "✓ 工單已回灌至負責關卡" : "已產生診斷"}
               </span>
             )}
           </div>
@@ -639,16 +659,17 @@ export function VerifyPage() {
             <div className="banner banner-red" style={{ alignItems: "flex-start" }}>
               <div style={{ flex: 1, minWidth: 220 }}>
                 <strong>
-                  精準歸因：主責 {String(funnel.report.primary_owner_stage ?? "S3")} 關卡
+                  精準歸因：{stagePlainLabel(String(funnel.report.primary_owner_stage ?? ""))}
                 </strong>
                 <div style={{ fontSize: 13, marginTop: 4 }}>
-                  {String(funnel.report.summary ?? "")}
+                  {humanizeFunnelText(String(funnel.report.summary ?? ""))}
                 </div>
                 {Array.isArray(funnel.report.breakpoints) && (
                   <ul style={{ margin: "6px 0 0", paddingLeft: 18, fontSize: 12.5 }}>
                     {(funnel.report.breakpoints as Array<Record<string, unknown>>).map((bp, i) => (
                       <li key={i}>
-                        {String(bp.metric ?? "")}＝{String(bp.value ?? "")}（{String(bp.reason ?? "")}）
+                        {funnelMetricLabel(String(bp.metric ?? ""))}＝{String(bp.value ?? "")}（
+                        {humanizeFunnelText(String(bp.reason ?? ""))}）
                       </li>
                     ))}
                   </ul>
@@ -662,14 +683,16 @@ export function VerifyPage() {
               (funnel.report.corrective_tickets as Array<Record<string, unknown>>).map((ticket, idx) => (
                 <div className="check-row" key={idx}>
                   <div>
-                    <strong>{String(ticket.title ?? ticket.ticket_id ?? "修正工單")}</strong>
-                    <div className="tiny">{String(ticket.reason ?? "")}</div>
+                    <strong>{humanizeFunnelText(String(ticket.title ?? ticket.ticket_id ?? "修正工單"))}</strong>
+                    <div className="tiny">{humanizeFunnelText(String(ticket.reason ?? ""))}</div>
                   </div>
-                  <span className="pill pill-amber">{String(ticket.owner_stage ?? ticket.stage_id ?? "S3")}</span>
+                  <span className="pill pill-amber">
+                    {stagePlainLabel(String(ticket.owner_stage ?? ticket.stage_id ?? ""))}
+                  </span>
                 </div>
               ))
             ) : (
-              <div className="sub">尚未診斷；執行後會寫入對應主責關卡並標記需處理狀態。</div>
+              <div className="sub">尚未診斷；執行後會寫入對應負責關卡並標記需處理狀態。</div>
             )}
           </div>
         </div>
@@ -945,13 +968,13 @@ export function VerifyPage() {
         <div className="card card-sm stack" style={{ gap: 7 }}>
           <div className="between">
             <span className="block-tag">③ 歸因品質檢核</span>
-            <span className="tiny">依 CONSTITUTION-SSOT 確定性斷點規則</span>
+            <span className="tiny">依核心歸因準則（確定性斷點規則）</span>
           </div>
           <div className="grid-3">
             <div className="check-row" style={{ padding: "7px 10px" }}>
-              <span>唯一主責關卡 S1–S6</span>
+              <span>唯一負責關卡</span>
               <span className={`pill ${funnel.report ? "pill-green" : ""}`}>
-                {funnel.report ? String(funnel.report.primary_owner_stage ?? "") : "待診斷"}
+                {funnel.report ? stagePlainLabel(String(funnel.report.primary_owner_stage ?? "")) : "待診斷"}
               </span>
             </div>
             <div className="check-row" style={{ padding: "7px 10px" }}>
@@ -959,7 +982,7 @@ export function VerifyPage() {
               <span className={`pill ${funnel.report ? "pill-green" : ""}`}>{funnel.report ? "✓" : "待診斷"}</span>
             </div>
             <div className="check-row" style={{ padding: "7px 10px" }}>
-              <span>工單已回灌主責關卡</span>
+              <span>工單已回灌負責關卡</span>
               <span className={`pill ${funnel.dispatched ? "pill-green" : ""}`}>{funnel.dispatched ? "✓" : "待回灌"}</span>
             </div>
           </div>

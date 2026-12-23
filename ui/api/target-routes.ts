@@ -6,6 +6,7 @@ import type { ApiDeps } from "./deps";
 import {
   apiError,
   assertFileSha,
+  assertSafeSlug,
   isPlainObject,
   optionalStringArray,
   pickString,
@@ -19,6 +20,7 @@ import {
   writeTextAtomic,
 } from "./utils";
 import { probeSite } from "../../core/adapters/site-probe";
+import { initBrand } from "../../core/tenant/workspace";
 import {
   ConflictError,
   sha256Text,
@@ -69,6 +71,137 @@ function ensureUrlLike(value: string): string {
 }
 
 export function registerTargetRoutes(app: Hono, deps: ApiDeps): void {
+  app.post("/api/tenants/:tenant/brands", async (c) => {
+    const tenant = requireParam(c, "tenant", "tenant");
+    const tenantDir = requireTenantDir(deps, tenant);
+    const body = await readJsonBody(c);
+    const rawBrandId = pickString(body.brand_id, body.brandId, body.id, body.slug);
+    if (!rawBrandId) {
+      throw apiError(400, "brand_id 必須為非空字串", "INVALID_BODY");
+    }
+    const brandId = assertSafeSlug(rawBrandId, "brand_id");
+    const name = pickString(body.name, body.display_name, body.title) ?? brandId;
+    const displayName = pickString(body.display_name, body.name) ?? name;
+    let baseUrl = pickString(body.base_url, body.baseUrl, body.url);
+    if (baseUrl) {
+      try {
+        const parsed = new URL(baseUrl);
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error("protocol");
+      } catch {
+        throw apiError(400, "base_url 必須為有效的 http/https URL", "INVALID_BODY");
+      }
+    }
+    const suppliedDomain = pickString(body.domain);
+    const domain = suppliedDomain ?? (baseUrl ? new URL(baseUrl).hostname : undefined);
+    const complianceLevel = pickString(body.compliance_level) ?? "standard";
+    let ownerScale = pickString(body.owner_scale_goal);
+    if (ownerScale && ownerScale !== "300k" && ownerScale !== "10m" && ownerScale !== "100m") {
+      throw apiError(400, "owner_scale_goal 只能是 300k、10m 或 100m", "INVALID_BODY");
+    }
+    let mode = pickString(body.mode);
+    if (mode && mode !== "url" && mode !== "product") {
+      throw apiError(400, "mode 只能是 url 或 product", "INVALID_BODY");
+    }
+    const brandDir = path.join(tenantDir, "brands", brandId);
+    if (fs.existsSync(brandDir) || fs.existsSync(path.join(brandDir, "brand.yaml"))) {
+      throw apiError(409, `品牌已存在：${brandId}`, "CONFLICT");
+    }
+
+    let created = false;
+    try {
+      initBrand({ tenant, brand: brandId, tenantsRoot: deps.tenantsRoot });
+      created = true;
+      const brandPath = path.join(brandDir, "brand.yaml");
+      const brandRaw = fs.readFileSync(brandPath, "utf8");
+      const nextBrandRaw = updateYamlPreservingComments(brandRaw, (doc) => {
+        doc.set("tenant_id", tenant);
+        doc.set("brand_id", brandId);
+        doc.set("name", name);
+        doc.set("display_name", displayName);
+        if (domain) doc.set("domain", domain);
+        if (baseUrl) {
+          doc.set("base_url", baseUrl);
+          doc.set("primary_cta", baseUrl);
+        }
+        doc.set("compliance_level", complianceLevel);
+        doc.set("owner_scale_goal", ownerScale ?? "300k");
+        doc.set("mode", mode ?? "url");
+        doc.set("status", "draft-needs-verification");
+      });
+      writeTextAtomic(brandPath, nextBrandRaw);
+
+      const catalogPath = path.join(brandDir, "products", "catalog.json");
+      const catalog = parseJsonObjectFile(catalogPath);
+      writeJsonAtomic(catalogPath, {
+        ...catalog,
+        brand_id: brandId,
+        ...(baseUrl ? { site_url: baseUrl } : {}),
+        updated_at: new Date().toISOString(),
+        source: catalog.source ?? "brands created via UI",
+        products: Array.isArray(catalog.products) ? catalog.products : [],
+      });
+
+      const tokensPath = path.join(brandDir, "design-tokens.json");
+      const tokens = parseJsonObjectFile(tokensPath);
+      writeJsonAtomic(tokensPath, {
+        ...tokens,
+        brand_name: displayName,
+        ...(domain ? { brand_domain: domain } : {}),
+        updated_at: new Date().toISOString(),
+      });
+
+      const brand = parseYaml(nextBrandRaw) as Record<string, unknown>;
+      const products = Array.isArray(catalog.products)
+        ? (catalog.products as ProductCatalogItem[])
+        : [];
+      const detail = {
+        tenant_id: tenant,
+        brand_id: brandId,
+        name: String(brand.name ?? name),
+        display_name: String(brand.display_name ?? displayName),
+        domain: typeof brand.domain === "string" ? brand.domain : domain,
+        compliance_level:
+          typeof brand.compliance_level === "string" ? brand.compliance_level : complianceLevel,
+        base_url:
+          typeof brand.base_url === "string" ? brand.base_url : baseUrl,
+        owner_scale_goal:
+          typeof brand.owner_scale_goal === "string" ? brand.owner_scale_goal : ownerScale ?? "300k",
+        mode: typeof brand.mode === "string" ? brand.mode : mode ?? "url",
+        products_catalog: products,
+        products,
+        product_count: products.length,
+        gate_rules: (() => {
+          try {
+            return deps.workspace.loadGateRules(tenant, brandId) as unknown as Record<string, unknown>;
+          } catch {
+            return {};
+          }
+        })(),
+        design_tokens: (() => {
+          try {
+            return deps.workspace.loadDesignTokens(tenant, brandId);
+          } catch {
+            return {};
+          }
+        })(),
+        sha256: sha256Text(nextBrandRaw),
+      };
+      return c.json(
+        { ok: true, tenant_id: tenant, brand_id: brandId, created: true, brand: detail },
+        201,
+      );
+    } catch (error) {
+      if (created) {
+        try {
+          fs.rmSync(brandDir, { recursive: true, force: true });
+        } catch {
+          // rollback 失敗保留原始錯誤
+        }
+      }
+      throw error;
+    }
+  });
+
   app.post("/api/targets/probe", async (c) => {
     const body = await readJsonBody(c);
     const url = requireString(body.url, "url").trim();

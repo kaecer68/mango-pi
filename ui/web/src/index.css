@@ -265,8 +265,8 @@
       border-radius: 9px; padding: 7.5px 10px; font-size: 14px; outline: none; color: var(--ink);
     }
     .context-pill select {
-      width: auto; max-width: 185px; padding: 4px 2px; font-size: 13.5px; font-weight: 650;
-      background: transparent; border: none; border-radius: 0;
+      width: auto; max-width: 150px; padding: 4px 2px; font-size: 13.5px; font-weight: 650;
+      background: transparent; border: none; border-radius: 0; text-overflow: ellipsis;
     }
     .context-pill select option { background: #1b1b20; color: #f5f5f4; }
     input:focus, select:focus, textarea:focus { border-color: rgba(255,102,244,0.58); box-shadow: 0 0 0 3px rgba(255,102,244,0.14); }
@@ -496,8 +496,8 @@ a { color: inherit; }
 .workspace-body.right-collapsed .right-rail { display: none; }
 .center { min-width: 0; }
 .left-rail, .right-rail { min-width: 0; }
-.context-pill { max-width: 196px; }
-.context-pill select { width: auto; max-width: 196px; }
+.context-pill { max-width: 560px; min-width: 0; }
+.context-pill select { width: auto; max-width: 190px; min-width: 0; text-overflow: ellipsis; }
 .topnav { flex-shrink: 1; }
 @media (max-width: 1024px) {
   .workspace-body { grid-template-columns: 64px minmax(0, 1fr); }

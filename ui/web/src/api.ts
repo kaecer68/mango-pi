@@ -2,6 +2,8 @@ import type {
   ArtBriefItemDto,
   ArtBriefUpdateResponse,
   BrandDetail,
+  BrandCreateRequest,
+  BrandCreateResponse,
   CampaignDetail,
   CampaignSummary,
   DraftUpdateResponse,
@@ -167,6 +169,13 @@ export const api = {
       `/api/brands/${seg(tenant)}/${seg(brand)}`,
     );
     return data.brand;
+  },
+
+  async createBrand(tenant: string, payload: BrandCreateRequest): Promise<BrandCreateResponse> {
+    return request<BrandCreateResponse>(`/api/tenants/${seg(tenant)}/brands`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
   },
 
   async previewLaunch(payload: LaunchPreviewRequest): Promise<LaunchPreviewResponse> {

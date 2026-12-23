@@ -249,3 +249,61 @@ export function stageStatusOf(campaign: CampaignSummary, stageId: string): Stage
   const raw = campaign.stages?.[stageId]?.status;
   return (raw ?? "pending") as StageStatus;
 }
+
+export const STAGE_PLAIN_LABELS: Record<string, string> = {
+  S0_CATALOG: "網站盤點與產品分類",
+  S1A_PM_MACRO: "市場方向與戰場邊界",
+  S1B_PM_PRODUCT: "產品價值與賣法定義",
+  S2_STRATEGY: "導流、說服架構與分發藍圖",
+  S3_COPY: "依載體定稿文案與腳本",
+  S4_CREATIVE: "視覺構想與 Art Brief",
+  S5_PRODUCTION: "渲染與視覺品檢",
+  S6_VAULT: "授權總檢與草稿推送",
+  S7: "漏斗監測與輿情回灌",
+  S0: "網站盤點與產品分類",
+  S1: "市場方向與戰場邊界",
+  S2: "導流、說服架構與分發藍圖",
+  S3: "依載體定稿文案與腳本",
+  S4: "視覺構想與 Art Brief",
+  S5: "渲染與視覺品檢",
+  S6: "授權總檢與草稿推送",
+};
+
+export function stagePlainLabel(stageId?: string | null): string {
+  if (!stageId) return "依角色職責";
+  return STAGE_PLAIN_LABELS[stageId] ?? "專屬關卡";
+}
+
+export function humanizeStageText(text: string): string {
+  let out = String(text ?? "");
+  const keys = Object.keys(STAGE_PLAIN_LABELS).sort((a, b) => b.length - a.length);
+  for (const key of keys) {
+    if (!out.includes(key)) continue;
+    const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    out = out.replace(new RegExp(`\\b${escaped}\\b`, "g"), STAGE_PLAIN_LABELS[key]!);
+  }
+  return out;
+}
+
+export const FUNNEL_METRIC_LABELS: Record<string, string> = {
+  impressions: "曝光量",
+  ctr: "點擊率",
+  bounce_3s: "3 秒跳出率",
+  scroll_depth: "捲動深度",
+  add_to_cart: "加購率",
+  checkout: "結帳率",
+};
+
+export function funnelMetricLabel(key: string): string {
+  return FUNNEL_METRIC_LABELS[key] ?? humanizeFunnelText(key);
+}
+
+export function humanizeFunnelText(text: string): string {
+  let out = humanizeStageText(text);
+  const keys = Object.keys(FUNNEL_METRIC_LABELS).sort((a, b) => b.length - a.length);
+  for (const key of keys) {
+    const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    out = out.replace(new RegExp(`\\b${escaped}\\b`, "g"), FUNNEL_METRIC_LABELS[key]!);
+  }
+  return out;
+}

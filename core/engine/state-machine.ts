@@ -136,7 +136,10 @@ export interface CampaignState {
   created_at: string;
   updated_at: string;
   url?: string;
+  name?: string;
+  note?: string;
   product_id?: string;
+  selected_product_id?: string;
   inputs_snapshot: InputSnapshotEntry[];
   seed_contracts: SeedContractEntry[];
   stages: Record<string, StageState>;
@@ -179,8 +182,11 @@ export interface CreateCampaignOptions {
   mode: "pro" | "lite";
   url?: string;
   from?: string;
+  fromStage?: string;
   productId?: string;
   campaignId?: string;
+  name?: string;
+  note?: string;
 }
 
 interface ContractSource {
@@ -195,6 +201,15 @@ interface ResolvedContractSources {
 
 function nowIso(): string {
   return new Date().toISOString();
+}
+
+type StructuredEngineError = Error & { statusCode: number; code: string };
+
+function engineError(message: string, code: string, statusCode = 400): StructuredEngineError {
+  const error = new Error(message) as StructuredEngineError;
+  error.statusCode = statusCode;
+  error.code = code;
+  return error;
 }
 
 function validateJsonSchema(schema: Record<string, unknown>, data: unknown, label: string): void {
@@ -443,21 +458,115 @@ export class CampaignEngine {
     const tenant = this.workspace.loadTenant(opts.tenantId);
     const brand = this.workspace.loadBrand(opts.tenantId, opts.brandId);
     const pipeline = this.pipelineForMode(opts.mode, opts.tenantId);
+    const fromStage = opts.from ?? opts.fromStage;
     const campaignId =
       opts.campaignId ?? `camp-${safeTimestamp()}-${Math.random().toString(36).slice(2, 6)}`;
-    if (!/^[a-zA-Z0-9._-]+$/.test(campaignId)) {
-      throw new Error(`campaign_id 不合法：${campaignId}`);
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(campaignId) || campaignId.includes("..")) {
+      throw engineError(`campaign_id 不合法：${campaignId}`, "INVALID_CAMPAIGN_ID");
     }
     const campaignDir = this.campaignDir(opts.tenantId, opts.brandId, campaignId);
     const statePath = path.join(campaignDir, "campaign_state.json");
-    if (fs.existsSync(statePath)) {
-      throw new Error(`campaign 已存在：${campaignDir}`);
+    if (fs.existsSync(statePath) || fs.existsSync(campaignDir)) {
+      throw engineError(`campaign 已存在：${campaignId}`, "CAMPAIGN_EXISTS", 409);
     }
-    fs.mkdirSync(path.join(campaignDir, "inputs"), { recursive: true });
-    fs.mkdirSync(path.join(campaignDir, "drafts"), { recursive: true });
-    fs.mkdirSync(path.join(campaignDir, "artifacts"), { recursive: true });
-    const sandbox = new SandboxFs(campaignDir, { publicContacts: brand.public_contacts ?? [] });
+
+    // ---- 所有前置檢核都在建立 campaign 目錄之前完成（失敗不留空殼）----
     const brandDir = this.workspace.brandDir(opts.tenantId, opts.brandId);
+    const pmSource = path.join(brandDir, "product-marketing.md");
+    if (!fs.existsSync(pmSource)) {
+      throw engineError("品牌缺少必要輸入檔：product-marketing.md", "MISSING_BRAND_INPUT");
+    }
+    const pmContent = fs.readFileSync(pmSource, "utf8");
+
+    const catalogSource = path.join(brandDir, "products", "catalog.json");
+    let catalogContent: string | undefined;
+    let catalogItems: Record<string, unknown>[] = [];
+    if (fs.existsSync(catalogSource)) {
+      catalogContent = fs.readFileSync(catalogSource, "utf8");
+      try {
+        const parsed = JSON.parse(catalogContent) as unknown;
+        if (Array.isArray(parsed)) {
+          catalogItems = parsed.filter((item): item is Record<string, unknown> => isPlainObject(item));
+        } else if (isPlainObject(parsed) && Array.isArray(parsed.products)) {
+          catalogItems = parsed.products.filter((item): item is Record<string, unknown> =>
+            isPlainObject(item),
+          );
+        }
+      } catch {
+        if (opts.productId) {
+          throw engineError(
+            "品牌產品目錄格式不正確：products/catalog.json",
+            "INVALID_BRAND_CATALOG",
+          );
+        }
+      }
+    }
+
+    let startIndex = -1;
+    let startStage: StageDefinition | undefined;
+    if (fromStage) {
+      startIndex = pipeline.stages.findIndex((stage) => stage.id === fromStage);
+      if (startIndex < 0) {
+        throw engineError(`pipeline ${pipeline.id} 不存在階段：${fromStage}`, "INVALID_FROM_STAGE");
+      }
+      startStage = pipeline.stages[startIndex]!;
+    }
+    const skippedProvidesPositioning =
+      startIndex > 0 &&
+      pipeline.stages.slice(0, startIndex).some((stage) => {
+        const norm = normalizeContractName(stage.provides);
+        return norm === "positioning" || norm === "product_positioning";
+      });
+    const requiresPositioningSeed = Boolean(
+      startStage &&
+        (skippedProvidesPositioning ||
+          (startStage.requires_contracts ?? []).some((req) => {
+            const norm = normalizeContractName(req);
+            return norm === "positioning" || norm === "product_positioning";
+          })),
+    );
+
+    let productPositionContent: string | undefined;
+    let productPositionJson: unknown;
+    let productCatalogEntry: Record<string, unknown> | undefined;
+    if (opts.productId) {
+      if (!/^[a-zA-Z0-9_-]+$/.test(opts.productId)) {
+        throw engineError(`product_id 不合法：${opts.productId}`, "INVALID_PRODUCT");
+      }
+      const productSource = path.join(brandDir, "products", `${opts.productId}.json`);
+      if (fs.existsSync(productSource)) {
+        productPositionContent = fs.readFileSync(productSource, "utf8");
+        try {
+          productPositionJson = JSON.parse(productPositionContent) as unknown;
+        } catch {
+          throw engineError(
+            `產品定位檔格式不正確：products/${opts.productId}.json`,
+            "INVALID_PRODUCT_POSITIONING",
+          );
+        }
+        const positioningSchema = loadSchemaFile(this.registryDir, "positioning.schema.json");
+        validateJsonSchema(
+          positioningSchema,
+          productPositionJson,
+          `品牌產品檔 products/${opts.productId}.json`,
+        );
+      } else if (requiresPositioningSeed) {
+        throw engineError(
+          `跳過上游階段需要產品定位檔：products/${opts.productId}.json 尚未建立；請先從頭執行完整流程或補齊定位檔`,
+          "PRODUCT_POSITIONING_REQUIRED",
+        );
+      } else {
+        productCatalogEntry = catalogItems.find(
+          (item) => String(item.product_id ?? "") === opts.productId,
+        );
+        if (!productCatalogEntry) {
+          throw engineError(
+            `找不到產品：${opts.productId}（品牌產品目錄沒有此項目）`,
+            "PRODUCT_NOT_FOUND",
+          );
+        }
+      }
+    }
 
     const state: CampaignState = {
       schema_version: 1,
@@ -469,59 +578,46 @@ export class CampaignEngine {
       created_at: nowIso(),
       updated_at: nowIso(),
       ...(opts.url ? { url: opts.url } : { url: brand.base_url }),
-      ...(opts.productId ? { product_id: opts.productId } : {}),
+      ...(opts.name?.trim() ? { name: opts.name.trim() } : {}),
+      ...(opts.note?.trim() ? { note: opts.note.trim() } : {}),
+      ...(opts.productId ? { product_id: opts.productId, selected_product_id: opts.productId } : {}),
       inputs_snapshot: [],
       seed_contracts: [],
       stages: Object.fromEntries(pipeline.stages.map((stage) => [stage.id, this.initialStageState(stage)])),
     };
 
-    const snapshotFile = (sourceAbs: string, snapshotRel: string, kind: string, sourceRel: string): InputSnapshotEntry => {
-      if (!fs.existsSync(sourceAbs)) {
-        throw new Error(`找不到要快照的品牌輸入檔：${sourceAbs}`);
-      }
-      const content = fs.readFileSync(sourceAbs, "utf8");
-      const written = sandbox.writeText(snapshotRel, content);
+    const snapshotPlan: Array<{ rel: string; content: string }> = [];
+    const planSnapshot = (
+      sourceRel: string,
+      snapshotRel: string,
+      kind: string,
+      content: string,
+    ): InputSnapshotEntry => {
       const entry: InputSnapshotEntry = {
         source_rel: sourceRel,
         snapshot_path: snapshotRel,
-        sha256: written.sha256,
+        sha256: sha256Text(content),
         kind,
       };
       state.inputs_snapshot.push(entry);
+      snapshotPlan.push({ rel: snapshotRel, content });
       return entry;
     };
 
     // 1) 品牌 context 快照（所有階段只讀快照）
-    snapshotFile(
-      path.join(brandDir, "product-marketing.md"),
-      "inputs/product-marketing.md",
-      "product-marketing",
-      "product-marketing.md",
-    );
-
-    const catalogSource = path.join(brandDir, "products", "catalog.json");
-    if (fs.existsSync(catalogSource)) {
-      snapshotFile(catalogSource, "inputs/products/catalog.json", "product-catalog", "products/catalog.json");
+    planSnapshot("product-marketing.md", "inputs/product-marketing.md", "product-marketing", pmContent);
+    if (catalogContent !== undefined) {
+      planSnapshot("products/catalog.json", "inputs/products/catalog.json", "product-catalog", catalogContent);
     }
 
-    // 2) 產品定位快照與 seed contract
-    if (opts.productId) {
-      if (!/^[a-zA-Z0-9_-]+$/.test(opts.productId)) {
-        throw new Error(`product_id 不合法：${opts.productId}`);
-      }
-      const productSource = path.join(brandDir, "products", `${opts.productId}.json`);
-      if (!fs.existsSync(productSource)) {
-        throw new Error(`找不到產品定位檔：${productSource}`);
-      }
-      const entry = snapshotFile(
-        productSource,
+    // 2) 產品定位快照與 seed contract（僅當定位檔已存在時）
+    if (opts.productId && productPositionContent !== undefined) {
+      const entry = planSnapshot(
+        `products/${opts.productId}.json`,
         `inputs/products/${opts.productId}.json`,
         "product-positioning",
-        `products/${opts.productId}.json`,
+        productPositionContent,
       );
-      const productJson = JSON.parse(fs.readFileSync(productSource, "utf8")) as unknown;
-      const positioningSchema = loadSchemaFile(this.registryDir, "positioning.schema.json");
-      validateJsonSchema(positioningSchema, productJson, `品牌產品檔 products/${opts.productId}.json`);
       state.seed_contracts.push({
         name: "positioning@v1",
         source_rel: `products/${opts.productId}.json`,
@@ -530,50 +626,93 @@ export class CampaignEngine {
         schema: "positioning.schema.json",
       });
     }
+    // 尚未有定位檔時，改快照 catalog 內的選定產品，讓後續 S1B 正式產出定位檔。
+    if (opts.productId && productPositionContent === undefined && productCatalogEntry) {
+      const selectionContent = `${JSON.stringify(
+        {
+          selected_product_id: opts.productId,
+          source: "products/catalog.json",
+          product: productCatalogEntry,
+        },
+        null,
+        2,
+      )}\n`;
+      planSnapshot(
+        `products/catalog.json#${opts.productId}`,
+        "inputs/products/selected_product.json",
+        "product-catalog-selection",
+        selectionContent,
+      );
+    }
 
-    // 3) --from 切入驗證
-    if (opts.from) {
-      const startIndex = pipeline.stages.findIndex((stage) => stage.id === opts.from);
-      if (startIndex < 0) {
-        throw new Error(`pipeline ${pipeline.id} 不存在階段：${opts.from}`);
-      }
+    // 3) --from 切入驗證（所有錯誤皆為結構化 400，且不含本機絕對路徑）
+    if (fromStage) {
       for (let i = 0; i < startIndex; i += 1) {
         const stage = pipeline.stages[i];
         if (stage) state.stages[stage.id]!.status = "skipped";
       }
-      const startStage = pipeline.stages[startIndex]!;
       const availableContracts = new Set([
         ...state.seed_contracts.map((seed) => normalizeContractName(seed.name)),
         ...pipeline.stages
           .slice(0, startIndex)
           .map((stage) => normalizeContractName(stage.provides)),
       ]);
-      for (const req of startStage.requires_contracts ?? []) {
+      for (const req of startStage?.requires_contracts ?? []) {
         const norm = normalizeContractName(req);
         if (!availableContracts.has(norm)) {
-          throw new Error(
-            `無法從 ${opts.from} 切入：缺少上游契約 ${req}（可用產品定位檔 --product 或先完成前段階段）`,
+          const isPositioning = norm === "positioning" || norm === "product_positioning";
+          throw engineError(
+            `無法從 ${fromStage} 切入：缺少上游契約 ${req}${isPositioning ? "（可先從頭執行完整流程或補齊產品定位檔）" : ""}`,
+            isPositioning ? "PRODUCT_POSITIONING_REQUIRED" : "MISSING_UPSTREAM_CONTRACT",
           );
         }
-        const seed = state.seed_contracts.find((s) => normalizeContractName(s.name) === norm);
+        const seed = state.seed_contracts.find(
+          (item) => normalizeContractName(item.name) === norm,
+        );
         if (!seed) {
-          // 若生產者階段被標為 skipped 且沒有 seed，代表無法滿足
-          const producer = pipeline.stages.find((s) => normalizeContractName(s.provides) === norm);
+          const producer = pipeline.stages.find(
+            (stage) => normalizeContractName(stage.provides) === norm,
+          );
           if (producer && state.stages[producer.id]?.status === "skipped") {
-            throw new Error(`無法從 ${opts.from} 切入：缺少上游契約的 seed 快照 ${req}`);
+            const isPositioning = norm === "positioning" || norm === "product_positioning";
+            throw engineError(
+              `無法從 ${fromStage} 切入：缺少上游契約的 seed 快照 ${req}${isPositioning ? "（請先從頭執行完整流程或補齊產品定位檔）" : ""}`,
+              isPositioning ? "PRODUCT_POSITIONING_REQUIRED" : "MISSING_UPSTREAM_CONTRACT",
+            );
           }
         }
       }
     }
 
-    sandbox.writeJson("campaign_state.json", state);
-    const catalog = this.openCatalog(opts.tenantId);
+    let createdCampaignDir = false;
     try {
-      this.syncCampaign(catalog.db, state);
-    } finally {
-      catalog.close();
+      fs.mkdirSync(campaignDir, { recursive: true });
+      createdCampaignDir = true;
+      fs.mkdirSync(path.join(campaignDir, "inputs"), { recursive: true });
+      fs.mkdirSync(path.join(campaignDir, "drafts"), { recursive: true });
+      fs.mkdirSync(path.join(campaignDir, "artifacts"), { recursive: true });
+      const sandbox = new SandboxFs(campaignDir, { publicContacts: brand.public_contacts ?? [] });
+      for (const snap of snapshotPlan) {
+        sandbox.writeText(snap.rel, snap.content);
+      }
+      sandbox.writeJson("campaign_state.json", state);
+      const catalog = this.openCatalog(opts.tenantId);
+      try {
+        this.syncCampaign(catalog.db, state);
+      } finally {
+        catalog.close();
+      }
+      return { state, campaignDir };
+    } catch (error) {
+      if (createdCampaignDir) {
+        try {
+          fs.rmSync(campaignDir, { recursive: true, force: true });
+        } catch {
+          // rollback 失敗不覆蓋原始錯誤
+        }
+      }
+      throw error;
     }
-    return { state, campaignDir };
   }
 
   async startCampaign(opts: CreateCampaignOptions): Promise<{ state: CampaignState; campaignDir: string }> {

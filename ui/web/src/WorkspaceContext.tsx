@@ -34,6 +34,7 @@ interface WorkspaceContextValue {
   rightCollapsed: boolean;
   dataVersion: number;
   loading: boolean;
+  campaignsLoading: boolean;
   error: string | null;
   setLeftCollapsed: (value: boolean) => void;
   setRightCollapsed: (value: boolean) => void;
@@ -68,6 +69,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [rightCollapsed, setRightCollapsed] = useState(false);
   const [dataVersion, setDataVersion] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [campaignsLoading, setCampaignsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const setSelectedTenantId = useCallback((id: string) => {
@@ -137,8 +139,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const loadCampaigns = useCallback(async () => {
     if (!selectedTenantId || !selectedBrandId) {
       setCampaigns([]);
+      setCampaignsLoading(false);
       return;
     }
+    setCampaignsLoading(true);
     try {
       const list = await api.listCampaigns({
         tenant: selectedTenantId,
@@ -146,11 +150,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       });
       setCampaigns(list);
       setSelectedCampaignIdState((prev) => {
-        if (prev && list.some((c) => c.campaign_id === prev)) return prev;
+        if (prev) return prev;
         return list[0]?.campaign_id ?? "";
       });
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setCampaignsLoading(false);
     }
   }, [selectedTenantId, selectedBrandId]);
 
@@ -233,6 +239,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       rightCollapsed,
       dataVersion,
       loading,
+      campaignsLoading,
       error,
       setLeftCollapsed,
       setRightCollapsed,
@@ -263,6 +270,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     rightCollapsed,
     dataVersion,
     loading,
+    campaignsLoading,
     error,
     loadCampaigns,
     loadRoles,

@@ -22,6 +22,7 @@ import { registerTargetRoutes } from "./api/target-routes";
 import { registerGovernanceRoutes } from "./api/governance-routes";
 import { registerHarnessRoutes } from "./api/harness-routes";
 import { registerSetupRoutes } from "./api/setup-routes";
+import { sanitizeErrorMessage } from "./api/utils";
 import type { ApiDeps, HarnessResponder } from "./api/deps";
 import type { SiteProbeFetcher } from "../core/adapters/site-probe";
 import {
@@ -412,16 +413,16 @@ export function createUiApp(options: UiServerOptions = {}): Hono {
 
   app.onError((error, c) => {
     if (error instanceof HttpError) {
-      return c.json({ ok: false, error: error.message }, error.status);
+      return c.json({ ok: false, error: sanitizeErrorMessage(error.message) }, error.status);
     }
     if (error instanceof ConflictError) {
-      return c.json({ ok: false, error: error.message, code: "CONFLICT" }, 409);
+      return c.json({ ok: false, error: sanitizeErrorMessage(error.message), code: "CONFLICT" }, 409);
     }
     if (error instanceof ValidationError) {
       return c.json(
         {
           ok: false,
-          error: error.message,
+          error: sanitizeErrorMessage(error.message),
           code: "VALIDATION_ERROR",
           ...(error.detail !== undefined ? { detail: error.detail } : {}),
         },
@@ -443,7 +444,7 @@ export function createUiApp(options: UiServerOptions = {}): Hono {
       return c.json(
         {
           ok: false,
-          error: error instanceof Error ? error.message : String(error),
+          error: sanitizeErrorMessage(error instanceof Error ? error.message : String(error)),
           ...(maybeHttp.code ? { code: maybeHttp.code } : {}),
           ...(maybeHttp.detail !== undefined ? { detail: maybeHttp.detail } : {}),
         },
@@ -451,7 +452,7 @@ export function createUiApp(options: UiServerOptions = {}): Hono {
       );
     }
     const message = error instanceof Error ? error.message : String(error);
-    return c.json({ ok: false, error: message }, 500);
+    return c.json({ ok: false, error: sanitizeErrorMessage(message) }, 500);
   });
 
   registerRegistryRoutes(app, apiDeps);

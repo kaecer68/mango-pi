@@ -317,7 +317,7 @@ function guardProposal(
       },
     };
   }
-  if (/沒磨豆機|怕買大包|怕.{0,6}買|抗拒|異議|阻力|太貴|不會用|不知道怎麼|私訊/.test(trimmed)) {
+  if (/抗拒|異議|阻力|太貴|不會用|不知道怎麼|私訊|擔心|不敢|疑慮/.test(trimmed)) {
     return {
       reply: "已辨識為客戶抗拒／私訊阻力，建議回填 S2 抗拒點與拆彈邏輯。",
       proposal: {

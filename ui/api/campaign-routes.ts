@@ -282,6 +282,8 @@ function resolveLaunchParams(body: Record<string, unknown>): {
   from?: string;
   productId?: string;
   campaignId?: string;
+  name?: string;
+  note?: string;
 } {
   const tenantId = pickString(body.tenantId, body.tenant_id, body.tenant);
   const brandId = pickString(body.brandId, body.brand_id, body.brand);
@@ -291,7 +293,7 @@ function resolveLaunchParams(body: Record<string, unknown>): {
   if (modeRaw !== "pro" && modeRaw !== "lite") {
     throw apiError(400, "mode 只能是 pro 或 lite", "INVALID_BODY");
   }
-  const from = pickString(body.from);
+  const from = pickString(body.from, body.fromStage, body.from_stage);
   const productId = pickString(body.productId, body.product_id, body.product);
   const campaignId = pickString(body.campaignId, body.campaign_id);
   if (from && !FULL_STAGE_ORDER.includes(from)) {
@@ -305,6 +307,8 @@ function resolveLaunchParams(body: Record<string, unknown>): {
     from,
     productId,
     campaignId,
+    name: pickString(body.name),
+    note: pickString(body.note),
   };
 }
 
@@ -402,6 +406,7 @@ async function updateSelectedProduct(
     }
   }
   state.product_id = productId;
+  state.selected_product_id = productId;
   state.updated_at = new Date().toISOString();
   writeState(deps, tenant, brandId, campId, state);
   return state;
@@ -530,6 +535,8 @@ export function registerCampaignRoutes(app: Hono, deps: ApiDeps): void {
       from: params.from,
       productId: params.productId,
       campaignId,
+      ...(params.name ? { name: params.name } : {}),
+      ...(params.note ? { note: params.note } : {}),
     });
     const run = await deps.runManager.startRun({
       tenantId: params.tenantId,
@@ -543,6 +550,8 @@ export function registerCampaignRoutes(app: Hono, deps: ApiDeps): void {
         ok: true,
         campaign_id: created.state.campaign_id,
         run_id: run.run_id,
+        ...(created.state.name ? { name: created.state.name } : {}),
+        ...(created.state.note ? { note: created.state.note } : {}),
       },
       202,
     );

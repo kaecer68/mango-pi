@@ -17,15 +17,15 @@ interface ChatMessage {
 
 const QUICK_CHIPS: Record<ChatMode, Array<{ label: string; message: string }>> = {
   intel: [
-    { label: "抗拒點私訊", message: "客人私訊說沒磨豆機不敢買大包豆子" },
-    { label: "競品動態", message: "競品推出 99 元超商聯名搶大眾市場" },
+    { label: "抗拒點私訊", message: "客戶私訊反映：想試用但擔心導入太麻煩，一直不敢下決定" },
+    { label: "競品動態", message: "競品推出低價方案搶市，客戶開始比較價格" },
     { label: "「高級一點」模糊指令", message: "幫我把圖畫高級一點" },
     { label: "「沒流量重畫圖」錯誤歸因", message: "現在沒流量，叫美工重畫圖" },
   ],
   collab: [
     { label: "建技能", message: "幫此角色生成「拆彈開場」專屬技能" },
     { label: "改寫文案", message: "把 S4 目前載體改寫得更精簡" },
-    { label: "抗拒點私訊", message: "客人私訊說沒磨豆機不敢買大包豆子" },
+    { label: "抗拒點私訊", message: "客戶私訊反映：想試用但擔心導入太麻煩，一直不敢下決定" },
   ],
 };
 
