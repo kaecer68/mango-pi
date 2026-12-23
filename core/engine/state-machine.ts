@@ -1000,6 +1000,10 @@ export class CampaignEngine {
       `1. 長文請先用 write_draft 寫入 drafts/ 內的相對路徑。`,
       `2. 再以 submit_contract 提交符合 ${stageDef.schema} 的 Manifest；指標欄位必須指向已存在且非空的草稿。`,
       `3. 本階段指標欄位：${(stageDef.pointer_fields ?? []).join(", ") || "（無）"}`,
+      `4. 篇幅紀律：單份草稿精煉控制在 1,500–3,000 中文字（約 4–8 KB）以內，優先採用高密度條列與表格；單次 write_draft 嚴禁超過 4,000 中文字。`,
+      ...(revisionNotes.length > 0
+        ? ["5. 目前為審查修訂回合：請只針對上方修訂要求指出的缺口精準修改，維持精煉篇幅並立刻呼叫 `submit_contract`。"]
+        : []),
     ].join("\n");
   }
 

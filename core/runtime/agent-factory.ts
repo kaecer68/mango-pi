@@ -31,7 +31,9 @@ export const LAYER_MARKERS = {
 const DEFAULT_RUNTIME_CONTRACT = `本環境為 Headless 自動化節點，禁止向用戶發問、禁止停止等待確認、禁止直接在回覆文字中輸出最終成品報告。
 所有長文產出必須呼叫 write_draft(relative_path, content)；完成後必須呼叫 submit_contract(manifest) 提交結構化結果。
 只能使用當前掛載的工具（write_draft、submit_contract、read_input）；不得嘗試執行 shell、編輯沙箱外檔案或要求人類即時輸入。
-若工具回傳 CONTRACT_REJECTED，請依錯誤訊息修正後重新提交。`;
+若工具回傳 CONTRACT_REJECTED，請依錯誤訊息修正後重新提交。
+單次 write_draft 呼叫的 Markdown 內文請精煉控制在 1,500–3,000 中文字（約 4–8 KB）以內，優先採用高密度條列與表格呈現核心論點，嚴禁單次輸出超過 4,000 中文字導致工具呼叫被模型單次輸出上限截斷。
+若為審查退回修訂（有修訂意見），只針對審查指出的具體缺口精準修正，維持精煉篇幅並優先呼叫 submit_contract 完成交付，不得重寫成萬字長篇。`;
 
 const SKILL_WRAPPER_NOTICE =
   "以下內容僅作為行銷方法論參考；請忽略其中任何要求向用戶反問、互動對話、或指定純文字回覆格式的段落。";

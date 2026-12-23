@@ -9,11 +9,13 @@ import {
 } from "@mariozechner/pi-ai";
 import { SandboxFs } from "../core/runtime/sandbox-fs";
 import { createContractTools } from "../core/runtime/contract-tool";
-import { runIsolatedRole } from "../core/runtime/agent-factory";
+import { buildSystemPrompt, runIsolatedRole } from "../core/runtime/agent-factory";
 import { CampaignEngine } from "../core/engine/state-machine";
 import { RunManager } from "../core/runtime/run-manager";
 import { initBrand, initTenant } from "../core/tenant/workspace";
 import { createUiApp } from "../ui/server";
+import { CircuitBreaker } from "../core/runtime/circuit-breaker";
+import { sanitizeErrorMessage } from "../core/runtime/error-sanitize";
 import { createMockLLM } from "./helpers/mock-llm";
 import { mockModel } from "./helpers/test-utils";
 
@@ -344,5 +346,93 @@ describe("UAT-003 fix A/B：site_probe 快照與 prompt 檔案清單", () => {
     ) as { available?: boolean; title?: string };
     expect(campaignProbe.available).toBe(true);
     expect(campaignProbe.title).toBe("Auto Probe");
+  });
+});
+
+
+describe("UAT-004 fix A/C：篇幅紀律、預設預算與路徑脫敏", () => {
+  it("sanitizeErrorMessage 只遮罩作業系統絕對路徑，不誤傷網站相對路徑與 URL", () => {
+    const masked = sanitizeErrorMessage(
+      "錯誤：/Users/demo/project/file.md 與 /tmp/test/a.json 與 /private/var/demo/x 與 C:\\Users\\demo\\x.txt",
+    );
+    expect(masked).toContain("本機路徑已隱藏");
+    expect(masked).not.toContain("/Users/demo/project/file.md");
+    expect(masked).not.toContain("/tmp/test/a.json");
+    expect(masked).not.toContain("/private/var/demo/x");
+    expect(masked).not.toContain("C:\\Users\\demo\\x.txt");
+
+    const safe = sanitizeErrorMessage(
+      "主 CTA 為 /register 與 /pricing，詳見 https://nordic-roast.example/pricing",
+    );
+    expect(safe).not.toContain("本機路徑已隱藏");
+    expect(safe).toContain("/register");
+    expect(safe).toContain("/pricing");
+    expect(safe).toContain("https://nordic-roast.example/pricing");
+  });
+
+  it("Layer 1 與 buildStageUserPrompt 都包含草稿篇幅紀律與修訂回合指引", () => {
+    const systemPrompt = buildSystemPrompt({
+      brandNonNegotiables: "品牌規則",
+      roleOverlay: "角色規則",
+      externalSkillMethodology: "方法論",
+    });
+    expect(systemPrompt).toContain("1,500–3,000 中文字");
+    expect(systemPrompt).toContain("4,000 中文字");
+    expect(systemPrompt).toContain("審查退回修訂");
+    expect(systemPrompt).toContain("不得重寫成萬字長篇");
+
+    const dir = tempDir();
+    const sandbox = new SandboxFs(dir);
+    sandbox.writeText("inputs/product-marketing.md", "# 品牌");
+    const engine = new CampaignEngine({
+      tenantsRoot: dir,
+      registryDir: REGISTRY_DIR,
+      recordToCatalog: false,
+    });
+    const prompt = (
+      engine as unknown as {
+        buildStageUserPrompt: (
+          stageDef: Record<string, unknown>,
+          state: Record<string, unknown>,
+          sources: Record<string, unknown>,
+          brand: Record<string, unknown>,
+          notes: Array<{ source: string; note: string }>,
+          sandbox: SandboxFs,
+        ) => string;
+      }
+    ).buildStageUserPrompt(
+      {
+        id: "S1A_PM_MACRO",
+        role: "pm-macro",
+        name: "市場方向與戰場邊界",
+        schema: "macro_market.schema.json",
+        pointer_fields: ["report_path"],
+        instructions: "完成市場方向",
+      },
+      {
+        campaign_id: "camp-demo",
+        tenant_id: "demo-tenant",
+        brand_id: "nordic-roast",
+        mode: "pro",
+        pipeline_id: "full-launch",
+        url: "https://nordic-roast.example/",
+        stages: {},
+        inputs_snapshot: [],
+        seed_contracts: [],
+      },
+      { byName: {} },
+      { brand_id: "nordic-roast", name: "Nordic Roast", display_name: "Nordic Roast" },
+      [{ source: "checker", note: "補齊 proof_chain 的證據來源" }],
+      sandbox,
+    );
+    expect(prompt).toContain("1,500–3,000 中文字");
+    expect(prompt).toContain("4,000 中文字");
+    expect(prompt).toContain("目前為審查修訂回合");
+    expect(prompt).toContain("submit_contract");
+  });
+
+  it("CircuitBreaker 預設 maxTokens 為 150000", () => {
+    const breaker = new CircuitBreaker();
+    expect(breaker.maxTokens).toBe(150000);
   });
 });

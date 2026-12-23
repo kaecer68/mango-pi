@@ -278,7 +278,7 @@ allowed_adapters:
   - export-pack
 default_budget:
   max_turns: 8
-  max_tokens: 60000
+  max_tokens: 150000
   max_cost_usd: 0.50
 notes: 外部服務憑證只允許讀取 ${credentialNamespace}_ 前綴。
 `;

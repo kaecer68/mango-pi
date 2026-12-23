@@ -192,7 +192,7 @@ export interface CampaignSummary {
   product_id?: string | null;
   name?: string;
   note?: string;
-  stages?: Record<string, { status: StageStatus }>;
+  stages?: Record<string, { status: StageStatus; last_error?: string }>;
   waiting_stages?: string[];
 }
 

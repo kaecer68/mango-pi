@@ -151,6 +151,7 @@ export function VerifyPage() {
   const nextTrack = trackIndex >= 0 && trackIndex < TRACK.length - 1 ? TRACK[trackIndex + 1]! : null;
   const autoOpenedRef = useRef<string>("");
   const queryAppliedRef = useRef(false);
+  const deepLinkedRef = useRef(false);
 
   // README / deep-link query support e.g. /verify?stage=S7
   useEffect(() => {
@@ -158,6 +159,7 @@ export function VerifyPage() {
     queryAppliedRef.current = true;
     const params = new URLSearchParams(window.location.search);
     const stage = params.get("stage");
+    deepLinkedRef.current = Boolean(stage);
     if (stage) setSelectedStageId(stage);
   }, [setSelectedStageId]);
 
@@ -186,7 +188,7 @@ export function VerifyPage() {
     const key = `${selectedTenantId}/${selectedBrandId}/${selectedCampaignId}`;
     if (autoOpenedRef.current === key) return;
     autoOpenedRef.current = key;
-    if (selectedStageId && selectedStageId !== "S3_COPY") return;
+    if (deepLinkedRef.current) return;
     const entries = Object.entries(selectedCampaign.stages ?? {});
     const abnormal = entries
       .filter(([, st]) => ["halted", "interrupted"].includes(String(st.status)))
@@ -248,8 +250,16 @@ export function VerifyPage() {
   const showFailureBanner = !activeRun && (latestFailedRun !== null || abnormalStageIds.length > 0);
   const failureError =
     latestFailedRun?.error ||
+    campaignDetail?.stages?.[failedStageId]?.last_error ||
+    selectedCampaign?.stages?.[failedStageId]?.last_error ||
     (failedStageId === activeStageId ? stageDetail?.last_error : undefined) ||
     "階段執行未完成，請檢查設定後重試。";
+
+  useEffect(() => {
+    if (showFailureBanner || actionError) {
+      setActionNotice(null);
+    }
+  }, [showFailureBanner, actionError]);
 
   // Fetch selected stage detail
   useEffect(() => {

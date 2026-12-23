@@ -15,7 +15,7 @@ export function sanitizeErrorMessage(message: string): string {
     return `\u0000URL${urls.length - 1}\u0000`;
   });
   sanitized = sanitized
-    .replace(/(?<![\w:/])\/[^\s"'`，。；：,;)]+/g, (m) => redactPathToken(m))
+    .replace(/(?<![\w:/])\/(?:Users|home|var|tmp|private|opt|etc|Volumes|root|usr|Library|Applications|mnt|srv)\/[^\s"'`，。；：,;)]+/g, (m) => redactPathToken(m))
     .replace(/[A-Za-z]:\\[^\s"'`，。；：,;)]+/g, (m) => redactPathToken(m.replace(/\\/g, "/")));
   sanitized = sanitized.replace(/\u0000URL(\d+)\u0000/g, (_m, i) => urls[Number(i)] ?? "");
   return sanitized;

@@ -664,7 +664,7 @@ export function LaunchWizardPage() {
                                   Maker {stage.max_turns ?? budget?.max_turns ?? 14} turns · Checker{" "}
                                   {stage.checker_max_turns ?? budget?.checker_max_turns ?? 10} turns
                                   <br />
-                                  tokens {formatNumber(budget?.max_tokens ?? 60000)} ·{" "}
+                                  tokens {formatNumber(budget?.max_tokens ?? 150000)} ·{" "}
                                   {formatUsd(budget?.max_cost_usd ?? 0.5)}
                                 </div>
                               </div>

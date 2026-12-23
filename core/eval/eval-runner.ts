@@ -302,7 +302,7 @@ export async function runEvalFile(options: EvalRunnerOptions): Promise<EvalRepor
         pricing,
         breakerConfig: {
           maxTurns: 4,
-          maxTokens: 60000,
+          maxTokens: 150000,
           maxCostUsd: 0.5,
         },
         contractState,

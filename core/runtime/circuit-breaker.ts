@@ -96,7 +96,7 @@ export class CircuitBreaker {
 
   constructor(options: CircuitBreakerOptions = {}) {
     this.maxTurns = options.maxTurns ?? Number(process.env.MKT_DEFAULT_MAX_TURNS ?? 8);
-    this.maxTokens = options.maxTokens ?? Number(process.env.MKT_DEFAULT_MAX_TOKENS ?? 60000);
+    this.maxTokens = options.maxTokens ?? Number(process.env.MKT_DEFAULT_MAX_TOKENS ?? 150000);
     this.maxCostUsd = options.maxCostUsd ?? Number(process.env.MKT_DEFAULT_MAX_COST_USD ?? 0.5);
     this.pricing = options.pricing;
   }

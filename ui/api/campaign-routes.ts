@@ -137,6 +137,7 @@ function buildCampaignSummary(deps: ApiDeps, state: CampaignState): CampaignSumm
           artifact: st.artifact,
           attempts: st.attempts,
           revision_count: st.revision_count,
+          last_error: st.last_error,
         },
       ]),
     ),
@@ -556,7 +557,7 @@ export function registerCampaignRoutes(app: Hono, deps: ApiDeps): void {
         budget: {
           max_turns: stage.max_turns ?? budget.max_turns ?? 14,
           checker_max_turns: stage.checker_max_turns ?? 10,
-          max_tokens: budget.max_tokens ?? 60000,
+          max_tokens: budget.max_tokens ?? 150000,
           max_cost_usd: budget.max_cost_usd ?? 0.5,
         },
         instructions: stage.instructions,

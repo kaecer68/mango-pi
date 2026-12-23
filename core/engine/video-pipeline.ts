@@ -292,7 +292,7 @@ export class VideoPipelineEngine {
     const modelInfo = this.resolveModel();
     const breakerConfig: CircuitBreakerConfig = {
       maxTurns: tenant.default_budget?.max_turns ?? 8,
-      maxTokens: tenant.default_budget?.max_tokens ?? 60000,
+      maxTokens: tenant.default_budget?.max_tokens ?? 150000,
       maxCostUsd: tenant.default_budget?.max_cost_usd ?? 0.5,
     };
     const context = this.loadContextArtifacts(campaignDir);
@@ -459,7 +459,7 @@ export class VideoPipelineEngine {
     const modelInfo = this.resolveModel();
     const breakerConfig: CircuitBreakerConfig = {
       maxTurns: tenant.default_budget?.max_turns ?? 8,
-      maxTokens: tenant.default_budget?.max_tokens ?? 60000,
+      maxTokens: tenant.default_budget?.max_tokens ?? 150000,
       maxCostUsd: tenant.default_budget?.max_cost_usd ?? 0.5,
     };
     const trace = new TraceLogger(path.join(campaignDir, "trace.jsonl"));
