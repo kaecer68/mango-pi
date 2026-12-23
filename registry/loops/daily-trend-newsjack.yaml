@@ -1,0 +1,22 @@
+id: daily-trend-newsjack
+name: 每日時事借勢雷達
+check_cadence: daily
+acts_when: 每日巡檢發現與品牌關注關鍵字相關、且未命中危機禁蹭與冷卻指紋的熱點訊號時
+purpose: 以 0-token 機械濾網評估每日熱點，產出待人工確認的借勢版故事母本提案；不自動對外發文。
+skills:
+  - content-strategy
+  - social
+  - marketing-loops
+steps:
+  - 收集外部熱點候選訊號（標題、摘要、來源、日期與指紋）
+  - 先跑危機／悲劇禁蹭硬濾網（內建災難詞庫 ∪ 品牌禁蹭主題）
+  - 再跑關鍵字相關度與近 14 天反重複冷卻濾網
+  - 通過者配對未過熱 perspective_lens 與對應 pillar，固定 source_trigger=newsjack
+  - 寫出待人工確認的借勢草稿報告與結構化提案，絕不自動發文
+self_check: 確認危機／悲劇訊號一律 rejected_crisis；無新訊號時回報 skipped_noop；核准提案只產草稿，不自動發文。
+state_idempotency: 以 state.json 的 handled_keys 與 cooldown_until 去重，並以熱點指紋比對反重複記憶庫。
+stop_bailout: tenant.yaml loops_enabled 非 true、或 loop_locks 無法取得鎖時立即停止。
+output: tenants/{tenant}/loops/{brand}/daily-trend-newsjack/runs/{timestamp}.md 借勢雷達報告與結構化提案。
+cooldown_sec: 21600
+probe: trend-newsjack
+handler: daily-trend-newsjack

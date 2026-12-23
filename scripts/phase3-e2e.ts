@@ -5,12 +5,12 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { startUiServer } from "../ui/server";
 import { generateMockPng } from "../adapters/image/image-mock";
+import { findChromiumExecutable } from "../adapters/layout/layout-playwright";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
 const shotsDir = "/tmp/mango-pi-phase3-shots";
-const executablePath =
-  "/Users/kaecer/Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing";
+const executablePath = findChromiumExecutable();
 
 function seedFixture(tenantsRoot: string): void {
   fs.mkdirSync(tenantsRoot, { recursive: true });
@@ -300,7 +300,7 @@ async function main(): Promise<void> {
     serveSpa: true,
     spaDistDir: path.join(repoRoot, "ui", "web", "dist"),
   });
-  const browser = await chromium.launch({ executablePath, headless: true });
+  const browser = await chromium.launch({ ...(executablePath ? { executablePath } : {}), headless: true });
   const errors: string[] = [];
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
@@ -380,6 +380,30 @@ async function main(): Promise<void> {
     if (!fs.existsSync(path.join(tenantsRoot, "demo-tenant", "campaigns", "nordic-roast", "camp-phase3", "intel_bank.json"))) {
       throw new Error("Harness 回填未寫入 intel_bank.json");
     }
+
+    // Workflow Always-On / Newsjacking (M8)
+    await page.getByRole("link", { name: "Workflow", exact: true }).click();
+    await page.waitForSelector("text=接棒流程", { timeout: 10000 });
+    await page.getByRole("button", { name: /例行排程/ }).click();
+    await page.waitForSelector("text=品牌編輯日曆與內容支柱", { timeout: 10000 });
+    await page.waitForSelector("text=近 14 天反重複記憶庫", { timeout: 10000 });
+    await page.waitForSelector("text=時事借勢雷達工作匣", { timeout: 10000 });
+    await page.waitForSelector("text=每日時事借勢雷達", { timeout: 10000 });
+    await page.waitForSelector("text=週一至週日 3H 排班表", { timeout: 10000 });
+    await page.getByLabel("熱點標題").fill("產業趨勢報告出爐");
+    await page.getByLabel("熱點摘要").fill("新品發表與市場變化觀察");
+    await page.getByRole("button", { name: "試算借勢切角", exact: true }).click();
+    await page.waitForSelector("text=通過，可產借勢母本草稿", { timeout: 10000 });
+    const workflowLoopsText = await page.locator("main").innerText();
+    if (
+      !workflowLoopsText.includes("建議切角") ||
+      !workflowLoopsText.includes("時事借勢") ||
+      !workflowLoopsText.includes("實用價值與情緒共鳴")
+    ) {
+      throw new Error("Workflow 例行排程未顯示借勢試算結果或編輯日曆內容");
+    }
+    await overflow("Workflow 例行排程");
+    await page.screenshot({ path: path.join(shotsDir, "07-workflow-always-on.png") });
 
     // Verify S3 M7A story master / derived grouping
     await page.getByRole("link", { name: "Verify", exact: true }).click();
@@ -486,7 +510,7 @@ async function main(): Promise<void> {
     if (errors.length > 0) {
       throw new Error(`E2E 出現 console/page error：\n${errors.join("\n")}`);
     }
-    console.log("PHASE3_E2E_PASS", JSON.stringify({ shotsDir, screenshots: ["01-home.png", "02-target-boundary.png", "03-verify-s7.png", "04-verify-s3-m7a.png", "05-assets-tree.png", "06-verify-s5-visual.png"], backupFiles: backupFiles.length }));
+    console.log("PHASE3_E2E_PASS", JSON.stringify({ shotsDir, screenshots: ["01-home.png", "02-target-boundary.png", "03-verify-s7.png", "04-verify-s3-m7a.png", "05-assets-tree.png", "06-verify-s5-visual.png", "07-workflow-always-on.png"], backupFiles: backupFiles.length }));
   } finally {
     await browser.close();
     await handle.close();

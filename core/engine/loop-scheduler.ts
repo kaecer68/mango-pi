@@ -4,6 +4,10 @@ import { parse as parseYaml } from "yaml";
 import { Workspace, defaultRegistryDir, defaultTenantsRoot } from "../tenant/workspace";
 import { CatalogDb } from "../db/catalog-db";
 import { proposeStrategyWeights } from "../gates/learning-promoter";
+import { loadEditorialPlan } from "./editorial-cadence";
+import { buildAntiFatigueSnapshot } from "./anti-fatigue";
+import { evaluateNewsjackCandidates } from "./newsjack-filter";
+import type { NewsjackCandidateDto } from "../../shared/types";
 
 export interface LoopSpec {
   check_cadence: string;
@@ -146,6 +150,10 @@ function defaultProbe(context: LoopTickContext): LoopSignal[] {
   if (context.loopId === "weekly-competitor-watch") {
     // 通用競品與市場動態巡檢：由外部訊號源（選配 probe 或 signals）注入；
     // 沒有新訊號時保持 noop，不執行任何第三方腳本。
+    return [];
+  }
+  if (context.loopId === "daily-trend-newsjack") {
+    // 無外部訊號源時安全 noop；外部可透過 signals 或 probe 注入候選熱點。
     return [];
   }
   if (context.loopId === "campaign-postmortem") {
@@ -371,6 +379,90 @@ export class DefaultLoopScheduler implements LoopScheduler {
       };
       if (handler) {
         await handler(context);
+      }
+      if (loopId === "daily-trend-newsjack") {
+        const loaded = loadEditorialPlan(context.workspace.brandDir(context.tenantId, context.brandId));
+        const snapshot = buildAntiFatigueSnapshot({
+          workspace: context.workspace,
+          tenantId: context.tenantId,
+          brandId: context.brandId,
+          now: context.nowIso,
+          plan: loaded.plan,
+          planIsDefault: loaded.is_default,
+        });
+        const candidates: NewsjackCandidateDto[] = context.signals.map((signal) => {
+          const data =
+            signal.data && typeof signal.data === "object" && !Array.isArray(signal.data)
+              ? (signal.data as Record<string, unknown>)
+              : {};
+          const title =
+            typeof data.title === "string" && data.title.trim()
+              ? data.title.trim()
+              : String(signal.label ?? signal.message ?? signal.key);
+          return {
+            title,
+            ...(typeof data.summary === "string" ? { summary: data.summary } : {}),
+            ...(typeof data.source === "string" ? { source: data.source } : {}),
+            ...(typeof data.url === "string" ? { url: data.url } : {}),
+            ...(typeof data.published_at === "string" ? { published_at: data.published_at } : {}),
+            ...(typeof data.fingerprint === "string"
+              ? { fingerprint: data.fingerprint }
+              : { fingerprint: String(signal.key) }),
+          };
+        });
+        const evaluation = evaluateNewsjackCandidates({
+          plan: loaded.plan,
+          snapshot,
+          candidates,
+        });
+        proposalRel = path.posix.join(
+          "loops",
+          brandId,
+          loopId,
+          "runs",
+          `${ts}_newsjack_briefs.json`,
+        );
+        proposalAbs = path.join(tenantDir, proposalRel);
+        fs.writeFileSync(
+          proposalAbs,
+          JSON.stringify(
+            {
+              loop_id: loopId,
+              brand_id: brandId,
+              generated_at: context.nowIso,
+              plan_sha256: loaded.sha256,
+              snapshot: {
+                cooldown_days: snapshot.cooldown_days,
+                blocked_fingerprints: snapshot.blocked_fingerprints,
+                overused_lenses: snapshot.overused_lenses,
+                recommended_next_slot: snapshot.recommended_next_slot,
+              },
+              ...evaluation,
+            },
+            null,
+            2,
+          ) + "\n",
+          "utf8",
+        );
+        reportLines.push(
+          "",
+          "## 時事借勢評估結果（0-token 機械濾網）",
+          `- 候選數：${evaluation.counts.total}；通過：${evaluation.counts.approved_brief ?? 0}；危機攔截：${evaluation.counts.rejected_crisis ?? 0}；低相關：${evaluation.counts.rejected_low_relevance ?? 0}；冷卻去重：${evaluation.counts.rejected_cooldown ?? 0}`,
+          `- 結構化提案：\`${proposalRel}\``,
+          ...evaluation.results.flatMap((result) => {
+            const lines = [
+              `- [${result.status}] ${result.candidate.title}：${result.reason}`,
+            ];
+            if (result.newsjack_brief) {
+              lines.push(
+                `  - 建議切角：${result.newsjack_brief.angle}`,
+                `  - 配對：視角 ${result.newsjack_brief.perspective_lens}／支柱 ${result.newsjack_brief.pillar_name}／source_trigger=${result.newsjack_brief.source_trigger}／指紋 ${result.newsjack_brief.topic_fingerprint}`,
+                `  - 安全聲明：${result.newsjack_brief.safety_note}`,
+              );
+            }
+            return lines;
+          }),
+        );
       }
       if (loopId === "campaign-postmortem") {
         const metrics = db.queryPerformanceMetrics({ brandId });

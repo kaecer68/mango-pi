@@ -47,6 +47,7 @@ import {
 import { CatalogDb } from "../db/catalog-db";
 import { indexAsset } from "../db/asset-indexer";
 import { runVisualProduction } from "./visual-production";
+import { antiFatiguePromptBlock } from "./anti-fatigue";
 import type { RenderAdapter } from "../../adapters/base";
 import type { LayoutRenderer } from "../../adapters/layout/layout-playwright";
 import {
@@ -994,6 +995,12 @@ export class CampaignEngine {
     const fileList = availableFiles.length
       ? availableFiles.map((file) => `- ${file}`).join("\n")
       : "- （目前無可用檔案）";
+    const antiFatigueBlock =
+      stageDef.id === "S2_STRATEGY" || stageDef.id === "S3_COPY"
+        ? antiFatiguePromptBlock(this.workspace, state.tenant_id, state.brand_id, {
+            excludeCampaignId: state.campaign_id,
+          })
+        : "";
     return [
       `[STAGE] ${stageDef.id}`,
       `[ROLE_ID] ${stageDef.role}`,
@@ -1013,6 +1020,10 @@ export class CampaignEngine {
       fileList,
       "",
       "硬性規則：僅可讀取上方列出的實際存在檔案路徑，嚴禁猜測未列出的檔名。若清單中沒有 `inputs/products/<id>.json`，請改讀 `inputs/products/selected_product.json` 與 `inputs/products/catalog.json`；若 `inputs/site_probe.json` 的 `available` 為 `false`，請依既有上下文完成盤點並於報告將站點細節標記為「待確認」。",
+      "",
+      ...(antiFatigueBlock
+        ? ["", "## 近 14 天反重複排除清單（必遵守）", antiFatigueBlock]
+        : []),
       "",
       "## 修訂要求（若有）",
       feedback,

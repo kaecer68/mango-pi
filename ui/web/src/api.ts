@@ -50,6 +50,11 @@ import type {
   CustomRoleCreateRequest,
   RolePatchFields,
   AssetTreeResponse,
+  EditorialPlanDto,
+  EditorialPlanResponse,
+  AntiFatigueResponse,
+  NewsjackCandidateDto,
+  NewsjackEvaluateResponse,
 } from "../../../shared/types";
 
 export interface AssetDto {
@@ -382,6 +387,48 @@ export const api = {
       `/api/skills/${seg(name)}${qs({ tenant })}`,
     );
     return data.skill;
+  },
+
+  async getEditorialPlan(tenant: string, brand: string): Promise<EditorialPlanResponse> {
+    return request<EditorialPlanResponse>(
+      `/api/brands/${seg(tenant)}/${seg(brand)}/editorial-plan`,
+    );
+  },
+
+  async saveEditorialPlan(
+    tenant: string,
+    brand: string,
+    plan: EditorialPlanDto,
+    expectedSha256?: string,
+  ): Promise<EditorialPlanResponse> {
+    return request<EditorialPlanResponse>(
+      `/api/brands/${seg(tenant)}/${seg(brand)}/editorial-plan`,
+      {
+        method: "PUT",
+        headers: expectedSha256 ? { "If-Match": expectedSha256 } : {},
+        body: JSON.stringify({ plan, ...(expectedSha256 ? { expected_sha256: expectedSha256 } : {}) }),
+      },
+    );
+  },
+
+  async getAntiFatigue(tenant: string, brand: string): Promise<AntiFatigueResponse> {
+    return request<AntiFatigueResponse>(
+      `/api/brands/${seg(tenant)}/${seg(brand)}/anti-fatigue`,
+    );
+  },
+
+  async evaluateNewsjack(
+    tenant: string,
+    brand: string,
+    candidates: NewsjackCandidateDto[],
+  ): Promise<NewsjackEvaluateResponse> {
+    return request<NewsjackEvaluateResponse>(
+      `/api/brands/${seg(tenant)}/${seg(brand)}/newsjack/evaluate`,
+      {
+        method: "POST",
+        body: JSON.stringify({ candidates }),
+      },
+    );
   },
 
   async getWorkflows(tenant?: string): Promise<WorkflowsResponse> {

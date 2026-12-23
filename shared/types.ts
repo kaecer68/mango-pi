@@ -998,3 +998,153 @@ export interface AssetTreeResponse {
   visual_assets: StoryMasterTreeVisualAssetDto[];
   [key: string]: unknown;
 }
+
+
+// ── M8 Always-On / Newsjacking DTOs ────────────────────────────────
+
+export type EditorialTier = "hero" | "hub" | "hygiene";
+export type PerspectiveLens = "contrarian" | "practitioner" | "futurist" | "empathy" | "simplifier";
+export type SourceTrigger = "evergreen_scene" | "newsjack" | "audience_qa" | "product_launch";
+
+export interface EditorialPillarDto {
+  id: string;
+  name: string;
+  description: string;
+  target_ratio_pct: number;
+}
+
+export interface EditorialMixRatioDto {
+  value_empathy_pct: number;
+  trend_interact_pct: number;
+  direct_offer_pct: number;
+}
+
+export interface EditorialWeeklySlotDto {
+  day: "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
+  tier: EditorialTier;
+  pillar_id: string;
+  preferred_lens: PerspectiveLens;
+  preferred_carriers: string[];
+  source_trigger: SourceTrigger;
+}
+
+export interface EditorialPlanDto {
+  version?: number;
+  pillars: EditorialPillarDto[];
+  mix_ratio: EditorialMixRatioDto;
+  weekly_slots: EditorialWeeklySlotDto[];
+  cooldown_days: number;
+  newsjack_keywords: string[];
+  newsjack_forbidden_topics: string[];
+  [key: string]: unknown;
+}
+
+export interface EditorialPlanResponse {
+  ok: true;
+  plan: EditorialPlanDto;
+  pillars?: EditorialPillarDto[];
+  mix_ratio?: EditorialMixRatioDto;
+  weekly_slots?: EditorialWeeklySlotDto[];
+  cooldown_days?: number;
+  newsjack_keywords?: string[];
+  newsjack_forbidden_topics?: string[];
+  sha256: string;
+  is_default: boolean;
+  defaults: EditorialPlanDto;
+  path?: string;
+}
+
+export interface AntiFatigueRecentItemDto {
+  campaign_id?: string | null;
+  master_id?: string | null;
+  date?: string | null;
+  pillar?: string | null;
+  target_scene_id?: string | null;
+  selling_axis?: string | null;
+  perspective_lens?: string | null;
+  source_trigger?: string | null;
+  topic_fingerprint?: string | null;
+  source?: "campaign" | "loop" | string;
+  [key: string]: unknown;
+}
+
+export interface RecommendedNextSlotDto {
+  day: string;
+  tier?: EditorialTier;
+  pillar_id?: string;
+  pillar_name?: string;
+  perspective_lens: PerspectiveLens;
+  preferred_carriers: string[];
+  source_trigger?: SourceTrigger;
+  reason?: string;
+}
+
+export interface AntiFatigueSnapshotDto {
+  brand_id?: string;
+  cooldown_days: number;
+  window_start: string;
+  scanned_campaigns: number;
+  recent_items: AntiFatigueRecentItemDto[];
+  blocked_fingerprints: string[];
+  lens_counts: Record<string, number>;
+  overused_lenses: string[];
+  recommended_next_slot: RecommendedNextSlotDto;
+  exclude_prompt_block: string;
+  generated_at?: string;
+  [key: string]: unknown;
+}
+
+export interface AntiFatigueResponse extends AntiFatigueSnapshotDto {
+  ok: true;
+  snapshot: AntiFatigueSnapshotDto;
+}
+
+export interface NewsjackCandidateDto {
+  title: string;
+  summary?: string;
+  source?: string;
+  url?: string;
+  published_at?: string;
+  fingerprint?: string;
+  [key: string]: unknown;
+}
+
+export interface NewsjackBriefDto {
+  title: string;
+  angle: string;
+  pillar_id: string;
+  pillar_name: string;
+  perspective_lens: PerspectiveLens;
+  source_trigger: "newsjack";
+  topic_fingerprint: string;
+  suggested_carriers: string[];
+  safety_note: string;
+  draft_only: true;
+  [key: string]: unknown;
+}
+
+export interface NewsjackEvaluationDto {
+  status: "approved_brief" | "rejected_crisis" | "rejected_low_relevance" | "rejected_cooldown";
+  reason: string;
+  candidate: NewsjackCandidateDto;
+  fingerprint: string;
+  matched_keywords?: string[];
+  matched_forbidden?: string[];
+  matched_crisis_term?: string;
+  matched_blocked_fingerprint?: string;
+  newsjack_brief?: NewsjackBriefDto;
+}
+
+export interface NewsjackEvaluateRequest {
+  candidates?: NewsjackCandidateDto[];
+  items?: NewsjackCandidateDto[];
+  now?: string;
+}
+
+export interface NewsjackEvaluateResponse {
+  ok: true;
+  results: NewsjackEvaluationDto[];
+  evaluations?: NewsjackEvaluationDto[];
+  approved_briefs: NewsjackBriefDto[];
+  counts: Record<string, number>;
+}
