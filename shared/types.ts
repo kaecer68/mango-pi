@@ -510,6 +510,17 @@ export interface ComicPanelDto {
   dialogue_or_vo: string;
 }
 
+export interface TypographyOverlayDto {
+  enabled?: boolean;
+  headline?: string;
+  subheadline?: string;
+  cta_badge?: string;
+  show_logo?: boolean;
+  required_disclaimer?: string;
+  required_cta_question?: string;
+  [key: string]: unknown;
+}
+
 export interface ArtBriefItemDto {
   brief_id: string;
   source_copy_ref?: string;
@@ -519,7 +530,7 @@ export interface ArtBriefItemDto {
   dimensions?: { width: number; height: number };
   layout_grammar?: Record<string, unknown>;
   visual_concept?: Record<string, unknown>;
-  typography_overlay?: Record<string, unknown>;
+  typography_overlay?: TypographyOverlayDto;
   selling_axis?: string;
   derived_from_master_id?: string;
   source_item_id?: string;

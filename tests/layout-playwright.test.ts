@@ -304,3 +304,402 @@ describe("UAT-009-FIX layout：JPEG 存成 .png 的 magic bytes 與單引號 dat
     expect(kicker).toContain("color:#0f172a");
   });
 });
+
+describe("P1 art brief contract：必出聲明／必引提問句、solid_brand 色票與 headline 兩行上限", () => {
+  const lightTokens = {
+    brand_name: "Light Brand",
+    theme: {
+      bg: "#f7f8f6",
+      surface: "#ffffff",
+      surface2: "#edf2ee",
+      fg: "#141c18",
+      muted: "#4b5952",
+      accent: "#0f766e",
+      accent_fg: "#ffffff",
+      gold: "#d97706",
+    },
+  };
+
+  it("新欄位 required_disclaimer 渲染於 CTA badge 所屬 CTA 區（DOM 在 badge 之前）", () => {
+    const built = buildLayoutHtml({
+      item: {
+        brief_id: "AB-P1",
+        layout_grammar: {
+          family: "full_bleed_scrim",
+          alignment: "left",
+          surface_style: "dark_glass",
+          badge_position: "bottom_left",
+        },
+        typography_overlay: {
+          enabled: true,
+          headline: "主標題",
+          cta_badge: "立即體驗",
+          required_disclaimer: "它不是公開平台，也不會替你自動私訊誰。",
+        },
+        visual_concept: { subject: "測試", mood: "冷靜", color_palette: [], negative_constraints: [] },
+      },
+      designTokens: lightTokens,
+      outputPath: "/tmp/unused-disclaimer.png",
+      width: 1080,
+      height: 1350,
+    });
+    const disclaimerIdx = built.html.indexOf('class="cta-disclaimer"');
+    const badgeIdx = built.html.indexOf('class="badge badge-bottom_left"');
+    expect(disclaimerIdx).toBeGreaterThan(-1);
+    expect(badgeIdx).toBeGreaterThan(disclaimerIdx);
+    expect(built.html).toContain("它不是公開平台，也不會替你自動私訊誰。");
+    expect(built.html).toContain(".cta-zone .badge { order:3; position:static; }");
+  });
+
+  it("新欄位 required_cta_question 以純文字渲染，不產生連結或 QR", () => {
+    const question = "你上一次想不起名字，是為了哪一件事？";
+    const built = buildLayoutHtml({
+      item: {
+        brief_id: "AB-P1-Q",
+        layout_grammar: {
+          family: "typographic_hero",
+          alignment: "center",
+          surface_style: "solid_brand",
+          accent_variant: "secondary",
+        },
+        typography_overlay: {
+          enabled: true,
+          headline: "想起的是誰懂這個，不是名字",
+          subheadline: "忘記名字，用「誰懂這個」也能找。",
+          cta_badge: "",
+          required_cta_question: question,
+        },
+        visual_concept: {
+          subject: "大字",
+          mood: "直白",
+          color_palette: ["#1F6FEB", "#0E1B2C", "#FFFFFF"],
+          negative_constraints: [],
+        },
+      },
+      designTokens: lightTokens,
+      outputPath: "/tmp/unused-question.png",
+      width: 1200,
+      height: 1200,
+    });
+    expect(built.html).toContain(`<div class="cta-question"`);
+    expect(built.html).toContain(question);
+    expect(built.html).not.toMatch(/<a\b/i);
+    expect(built.html).not.toMatch(/<img\b[^>]*qr/i);
+    expect(built.html).not.toContain("class=\"badge ");
+  });
+
+  it("新欄位缺省時從 negative_constraints 的 [必出]／[必引] 擷取原文並去除註解；一般負面約束不產生文字", () => {
+    const built = buildLayoutHtml({
+      item: {
+        brief_id: "AB-P1-LEGACY",
+        layout_grammar: {
+          family: "floating_card",
+          surface_style: "dark_glass",
+          badge_position: "bottom_right",
+        },
+        typography_overlay: {
+          enabled: true,
+          headline: "主標題",
+          cta_badge: "先跑一次",
+        },
+        visual_concept: {
+          subject: "測試",
+          mood: "冷靜",
+          color_palette: [],
+          negative_constraints: [
+            "[必出] 它不是公開平台，也不會替你自動私訊誰。（逐字取自 copy_poster_ts2.md，置於 CTA 上方；缺漏即退件）",
+            "[必引] 你上一次想不起名字，是為了哪一件事？（逐字取自 copy_items[].pb03_x，不得改寫；此為本件唯一 CTA 元素，為文字提問句而非連結）",
+            "不得出現亂碼",
+            "[豁免] 本件無連結，不置邊界句",
+          ],
+        },
+      },
+      designTokens: lightTokens,
+      outputPath: "/tmp/unused-legacy.png",
+      width: 1200,
+      height: 1200,
+    });
+    expect(built.html).toContain("它不是公開平台，也不會替你自動私訊誰。");
+    expect(built.html).toContain("你上一次想不起名字，是為了哪一件事？");
+    expect(built.html).not.toContain("逐字取自");
+    expect(built.html).not.toContain("不得出現亂碼");
+    expect(built.html).not.toContain("本件無連結");
+  });
+
+  it("新欄位優先於 legacy negative_constraints", () => {
+    const built = buildLayoutHtml({
+      item: {
+        brief_id: "AB-P1-EXPLICIT",
+        layout_grammar: { family: "full_bleed_scrim" },
+        typography_overlay: {
+          enabled: true,
+          headline: "主標",
+          cta_badge: "看更多",
+          required_disclaimer: "新欄位聲明原文。",
+        },
+        visual_concept: {
+          subject: "測試",
+          mood: "冷靜",
+          color_palette: [],
+          negative_constraints: ["[必出] 舊的聲明原文。（逐字取自 copy.md）"],
+        },
+      },
+      designTokens: lightTokens,
+      outputPath: "/tmp/unused-explicit.png",
+      width: 1080,
+      height: 1350,
+    });
+    expect(built.html).toContain("新欄位聲明原文。");
+    expect(built.html).not.toContain("舊的聲明原文");
+  });
+
+  it("typographic_hero solid_brand 使用 brief color_palette 實色（#1F6FEB）且不再是 #f7f8f6 淺底；缺省回退 design tokens", () => {
+    const withBriefPalette = buildLayoutHtml({
+      item: {
+        brief_id: "AB-P1-SOLID",
+        layout_grammar: {
+          family: "typographic_hero",
+          alignment: "center",
+          surface_style: "solid_brand",
+          accent_variant: "secondary",
+        },
+        typography_overlay: {
+          enabled: true,
+          headline: "想起的是誰懂這個，不是名字",
+          subheadline: "忘記名字，用「誰懂這個」也能找。",
+          cta_badge: "",
+        },
+        visual_concept: {
+          subject: "大字",
+          mood: "直白",
+          color_palette: ["#1F6FEB", "#0E1B2C", "#5B8DEF", "#FFFFFF"],
+          negative_constraints: [],
+        },
+      },
+      designTokens: lightTokens,
+      outputPath: "/tmp/unused-solid.png",
+      width: 1200,
+      height: 1200,
+    });
+    const thBg = withBriefPalette.html.match(/class="th-bg" style="([^"]+)"/)?.[1] ?? "";
+    expect(thBg).toContain("background:#1F6FEB");
+    expect(thBg).not.toContain("#f7f8f6");
+    expect(withBriefPalette.html).not.toContain("#f7f8f6");
+    const thContent = withBriefPalette.html.match(/class="content th-content" style="([^"]+)"/)?.[1] ?? "";
+    expect(thContent).toContain("color:#f8fafc");
+
+    const fallback = buildLayoutHtml({
+      item: {
+        brief_id: "AB-P1-SOLID-FALLBACK",
+        layout_grammar: {
+          family: "typographic_hero",
+          alignment: "center",
+          surface_style: "solid_brand",
+        },
+        typography_overlay: { enabled: true, headline: "品牌實色" },
+        visual_concept: { subject: "主題", mood: "冷靜", color_palette: [], negative_constraints: [] },
+      },
+      designTokens: lightTokens,
+      outputPath: "/tmp/unused-solid-fallback.png",
+      width: 1200,
+      height: 1200,
+    });
+    const fallbackBg = fallback.html.match(/class="th-bg" style="([^"]+)"/)?.[1] ?? "";
+    expect(fallbackBg).toContain("background:#0f766e");
+  });
+
+  it("dark_glass 維持白字高對比（不回歸為深字）", () => {
+    const built = buildLayoutHtml({
+      item: {
+        brief_id: "AB-P1-DARK",
+        layout_grammar: { family: "floating_card", surface_style: "dark_glass" },
+        typography_overlay: { enabled: true, headline: "高對比", subheadline: "深色玻璃卡", cta_badge: "立即看" },
+      },
+      designTokens: lightTokens,
+      outputPath: "/tmp/unused-dark.png",
+      width: 1080,
+      height: 1350,
+    });
+    const fcCard = built.html.match(/class="fc-card" style="([^"]+)"/)?.[1] ?? "";
+    expect(fcCard).toContain("color: #f8fafc");
+    expect(fcCard).not.toContain("color: #0f172a");
+  });
+
+  it("AB-06 floating_card headline 字級收斂至卡片寬度內，DOM 實測最多兩行且不溢出卡片", async () => {
+    const built = buildLayoutHtml({
+      item: {
+        brief_id: "AB-06",
+        dimensions: { width: 1080, height: 1350 },
+        layout_grammar: {
+          family: "floating_card",
+          alignment: "center",
+          surface_style: "dark_glass",
+          accent_variant: "primary",
+          badge_position: "bottom_right",
+        },
+        typography_overlay: {
+          enabled: true,
+          headline: "見面前五分鐘，／你只有姓名與職稱",
+          subheadline: "一個把名片變成可以回想的名單的地方。你講一句怎麼認識、聊到哪裡，它就替你留著。",
+          cta_badge: "先跑一次自己的名單",
+          show_logo: true,
+          required_disclaimer: "它不是公開平台，也不會替你自動私訊誰。",
+        },
+        visual_concept: {
+          subject: "人物看手機名片",
+          mood: "克制",
+          color_palette: ["#0E1B2C", "#1F6FEB", "#F4F7FB", "#FFFFFF"],
+          negative_constraints: [],
+          safe_zone_top_pct: 10,
+          safe_zone_bottom_pct: 20,
+        },
+      },
+      designTokens: lightTokens,
+      outputPath: "/tmp/unused-ab06.png",
+      width: 1080,
+      height: 1350,
+    });
+    const h1Style = built.html.match(/<h1 class="headline" style="([^"]+)"/)?.[1] ?? "";
+    const fontPx = Number(h1Style.match(/font-size:(\d+)px/)?.[1] ?? "0");
+    expect(fontPx).toBeGreaterThan(0);
+    expect(fontPx * 8).toBeLessThanOrEqual(Math.round(1080 * 0.65));
+    expect(built.html).toContain(".fc-card .headline { display:-webkit-box; -webkit-line-clamp:2;");
+    expect(built.html).toContain("見面前五分鐘，<br />你只有姓名與職稱");
+
+    const { chromium } = await import("playwright-core");
+    const renderer = new PlaywrightLayoutRenderer();
+    const executablePath = renderer.findExecutable();
+    expect(executablePath).toBeTruthy();
+    const browser = await chromium.launch({
+      headless: true,
+      ...(executablePath ? { executablePath } : {}),
+      args: ["--no-sandbox", "--disable-gpu"],
+    });
+    try {
+      const page = await browser.newPage({ viewport: { width: 1080, height: 1350 } });
+      await page.setContent(built.html, { waitUntil: "load" });
+      const metrics = await page.evaluate(() => {
+        const h1 = document.querySelector(".fc-card .headline") as HTMLElement | null;
+        const card = document.querySelector(".fc-card") as HTMLElement | null;
+        if (!h1 || !card) return null;
+        const range = document.createRange();
+        range.selectNodeContents(h1);
+        const tops = new Set<number>();
+        for (const rect of Array.from(range.getClientRects())) {
+          if (rect.width > 0 && rect.height > 0) tops.add(Math.round(rect.top));
+        }
+        const h1Rect = h1.getBoundingClientRect();
+        const cardRect = card.getBoundingClientRect();
+        return {
+          lines: tops.size,
+          text: h1.textContent ?? "",
+          overflowX: h1.scrollWidth > h1.clientWidth + 1,
+          insideCard:
+            h1Rect.left >= cardRect.left - 1 &&
+            h1Rect.right <= cardRect.right + 1 &&
+            h1Rect.top >= cardRect.top - 1 &&
+            h1Rect.bottom <= cardRect.bottom + 1,
+        };
+      });
+      expect(metrics).not.toBeNull();
+      expect(metrics!.text).toContain("職稱");
+      expect(metrics!.lines).toBeLessThanOrEqual(2);
+      expect(metrics!.overflowX).toBe(false);
+      expect(metrics!.insideCard).toBe(true);
+      await page.close();
+    } finally {
+      await browser.close();
+    }
+  }, 30000);
+
+  it("typographic_hero 無 badge 的底部 cta-question 不與 subheadline 重疊（AB-03 類似案例 DOM bounding box）", async () => {
+    const question = "你上一次想不起名字，是為了哪一件事？";
+    const built = buildLayoutHtml({
+      item: {
+        brief_id: "AB-03-LIKE",
+        dimensions: { width: 1200, height: 1200 },
+        layout_grammar: {
+          family: "typographic_hero",
+          alignment: "center",
+          surface_style: "solid_brand",
+          accent_variant: "secondary",
+          badge_position: "bottom_right",
+        },
+        typography_overlay: {
+          enabled: true,
+          headline: "想起的是誰懂這個，不是名字",
+          subheadline: "忘記名字，用「誰懂這個」也能找。",
+          cta_badge: "",
+          show_logo: true,
+          required_cta_question: question,
+        },
+        visual_concept: {
+          subject: "大字",
+          mood: "直白",
+          color_palette: ["#1F6FEB", "#0E1B2C", "#5B8DEF", "#FFFFFF"],
+          negative_constraints: [],
+          safe_zone_top_pct: 12,
+          safe_zone_bottom_pct: 20,
+        },
+      },
+      designTokens: lightTokens,
+      outputPath: "/tmp/unused-ab03-like.png",
+      width: 1200,
+      height: 1200,
+    });
+    expect(built.html).toContain('class="cta-zone cta-zone-flow"');
+    expect(built.html).toContain(question);
+
+    const { chromium } = await import("playwright-core");
+    const renderer = new PlaywrightLayoutRenderer();
+    const executablePath = renderer.findExecutable();
+    expect(executablePath).toBeTruthy();
+    const browser = await chromium.launch({
+      headless: true,
+      ...(executablePath ? { executablePath } : {}),
+      args: ["--no-sandbox", "--disable-gpu"],
+    });
+    try {
+      const page = await browser.newPage({ viewport: { width: 1200, height: 1200 } });
+      await page.setContent(built.html, { waitUntil: "load" });
+      const metrics = await page.evaluate(() => {
+        const rectOf = (selector: string) => {
+          const el = document.querySelector(selector) as HTMLElement | null;
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          return { top: r.top, bottom: r.bottom, left: r.left, right: r.right };
+        };
+        const h1 = document.querySelector(".headline") as HTMLElement | null;
+        let headlineLines = 0;
+        if (h1) {
+          const range = document.createRange();
+          range.selectNodeContents(h1);
+          const tops = new Set<number>();
+          for (const rect of Array.from(range.getClientRects())) {
+            if (rect.width > 0 && rect.height > 0) tops.add(Math.round(rect.top));
+          }
+          headlineLines = tops.size;
+        }
+        return {
+          headline: rectOf(".headline"),
+          subheadline: rectOf(".subheadline"),
+          question: rectOf(".cta-question"),
+          headlineLines,
+        };
+      });
+      expect(metrics).not.toBeNull();
+      const { headline, subheadline, question: questionRect, headlineLines } = metrics!;
+      expect(headline).not.toBeNull();
+      expect(subheadline).not.toBeNull();
+      expect(questionRect).not.toBeNull();
+      expect(headlineLines).toBeLessThanOrEqual(2);
+      // 三個區塊垂直依序排列且互不相交
+      expect(headline!.bottom).toBeLessThanOrEqual(subheadline!.top + 1);
+      expect(subheadline!.bottom).toBeLessThanOrEqual(questionRect!.top + 1);
+      expect(questionRect!.bottom).toBeLessThanOrEqual(1200);
+      await page.close();
+    } finally {
+      await browser.close();
+    }
+  }, 30000);
+});

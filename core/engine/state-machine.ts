@@ -2035,7 +2035,7 @@ export class CampaignEngine {
   ): Promise<GateResult | null> {
     const overlay = item.typography_overlay;
     if (!isPlainObject(overlay) || overlay.enabled === false) return null;
-    const content = ["headline", "subheadline", "cta_badge"]
+    const content = ["headline", "subheadline", "cta_badge", "required_disclaimer", "required_cta_question"]
       .map((key) => (typeof overlay[key] === "string" ? (overlay[key] as string) : ""))
       .filter((value) => value.length > 0)
       .join("\n");

@@ -193,6 +193,14 @@
               },
               "show_logo": {
                 "type": "boolean"
+              },
+              "required_disclaimer": {
+                "type": "string",
+                "description": "必出聲明原文（例如負責任邊界句）；layout 會渲染在 CTA badge 上方或底部 CTA 區。可省略，缺省時 layout 會從 visual_concept.negative_constraints 的 [必出] 條目擷取。"
+              },
+              "required_cta_question": {
+                "type": "string",
+                "description": "必引 CTA 提問句原文；以純文字渲染，不得產生連結或 QR。可省略，缺省時 layout 會從 visual_concept.negative_constraints 的 [必引] 條目擷取。"
               }
             }
           },

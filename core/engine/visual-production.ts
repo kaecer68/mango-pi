@@ -128,18 +128,71 @@ function safeId(value: unknown): string {
 }
 
 const PROMPT_TRIGGER_RE =
-  /[2２]\s*[×xX]\s*[2２]|四格漫畫|四格|多格|九宮格|圖組|敘事圖組|敘事圖|連環畫|條漫|漫畫|分鏡|格線|框線|對話氣泡|氣泡|字幕|看板|文字|字元|字母|漢字|海報/g;
+  /[2２]\s*[×xX]\s*[2２]|四格漫畫|四格|多格|九宮格|圖組|敘事圖組|敘事圖|連環畫|條漫|漫畫|分鏡|格線|框線|對話氣泡|氣泡|字幕|看板|大字|大標|主標題|副標題|標題|文案|字句|標語|口號|文字|字元|字母|漢字|海報/g;
 
-function sanitizePromptFragment(value: unknown): string {
-  return String(value ?? "")
-    .replace(PROMPT_TRIGGER_RE, "")
+const DIRECTIVE_HINT_RE = /Playwright|疊字|AI\s*生成|禁止\s*AI|字級|同句/i;
+const QUOTED_SPAN_RE =
+  /(?:(?:大字|大標|主標題|副標題|標題|字幕|字句|文案|標語|口號|slogan)\s*)?[「『“"][^」』”"]*[」』”"]的?/gi;
+const ARROW_SEPARATOR_RE = /\s*(?:→|➜|➡|⇒|->|=>)\s*/;
+
+function stripTextRenderDirectives(value: string): string {
+  let out = value.replace(/[（(][^（）()]*[）)]/g, (match) =>
+    DIRECTIVE_HINT_RE.test(match) ? "" : match,
+  );
+  if (DIRECTIVE_HINT_RE.test(out)) {
+    out = out
+      .split(/[；;。]/)
+      .map((chunk) => chunk.trim())
+      .filter((chunk) => chunk.length > 0 && !DIRECTIVE_HINT_RE.test(chunk))
+      .join("；");
+  }
+  return out;
+}
+
+function tidyPromptFragment(value: string): string {
+  return value
     .replace(/\s+/g, " ")
+    .replace(/\s*([，。；、：:])\s*/g, "$1")
+    .replace(/^[，,。；;、：:]+/, "")
+    .replace(/^為主體[，,；;。]?/, "")
+    .replace(/[（(]\s*[）)]/g, "")
+    .replace(/([，,；;、]){2,}/g, "$1")
+    .replace(/[，,；;、]+(?=。)/g, "")
+    .replace(/[；;、]+$/, "")
     .trim();
 }
 
-function resolveImagePrompt(briefItem: Record<string, any>, mode: "direct" | "hybrid_bg" | "ai_native"): string {
+function sanitizePromptFragment(value: unknown): string {
+  const out = String(value ?? "")
+    .replace(QUOTED_SPAN_RE, "")
+    .replace(PROMPT_TRIGGER_RE, "");
+  return tidyPromptFragment(stripTextRenderDirectives(out));
+}
+
+function pickSingleScene(value: unknown, index: number): string {
+  const cleaned = sanitizePromptFragment(value);
+  if (!ARROW_SEPARATOR_RE.test(cleaned)) return cleaned;
+  const parts = cleaned
+    .split(ARROW_SEPARATOR_RE)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  if (parts.length <= 1) return cleaned;
+  return parts[Math.min(Math.max(index, 0), parts.length - 1)] ?? "";
+}
+
+function sanitizeSubjectAnchor(value: unknown): string {
+  const cleaned = sanitizePromptFragment(value);
+  if (!ARROW_SEPARATOR_RE.test(cleaned)) return cleaned;
+  const head = cleaned.split(ARROW_SEPARATOR_RE)[0]?.trim() ?? "";
+  return head.match(/^([^：:]{1,30})[：:]/)?.[1]?.trim() ?? "";
+}
+
+export function resolveImagePrompt(
+  briefItem: Record<string, any>,
+  mode: "direct" | "hybrid_bg" | "ai_native",
+): string {
   const concept = briefItem.visual_concept ?? {};
-  const subject = sanitizePromptFragment(concept.subject) || "品牌主視覺";
+  const subject = sanitizeSubjectAnchor(concept.subject) || "品牌主視覺";
   const mood = sanitizePromptFragment(concept.mood) || "專業、冷靜";
   const palette = Array.isArray(concept.color_palette) ? concept.color_palette.join(", ") : "";
   const baseParts = [`主體：${subject}`, `氛圍：${mood}`];
@@ -157,10 +210,10 @@ export function resolveComicPanelPrompt(
   index: number,
 ): string {
   const concept = briefItem.visual_concept ?? {};
-  const subject = sanitizePromptFragment(concept.subject) || "品牌視覺主角";
+  const subject = sanitizeSubjectAnchor(concept.subject) || "品牌視覺主角";
   const mood = sanitizePromptFragment(concept.mood) || "溫暖、真實、克制";
   const palette = Array.isArray(concept.color_palette) ? concept.color_palette.join(", ") : "";
-  const scene = sanitizePromptFragment(panel.scene_visual) || `第 ${index + 1} 個情境畫面`;
+  const scene = pickSingleScene(panel.scene_visual, index) || `第 ${index + 1} 個情境畫面`;
   return `單一完整插畫畫面，全幅無邊框純視覺敘事，乾淨單一獨立場景。統一畫風與主角一致性錨點：主體：${subject}；氛圍：${mood}${palette ? `；色票：${palette}` : ""}。單一情境：${scene}。構圖：人物與關鍵主體置於畫面中央，四周保留乾淨留白；柔和自然光影、乾淨背景、細膩插畫質感。全幅僅呈現這一個獨立場景，表面素淨無多餘標記。`;
 }
 

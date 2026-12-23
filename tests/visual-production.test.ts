@@ -10,6 +10,7 @@ import {
 } from "@mariozechner/pi-ai";
 import {
   resolveComicPanelPrompt,
+  resolveImagePrompt,
   runVisualProduction,
   type VisualQaContract,
 } from "../core/engine/visual-production";
@@ -1057,5 +1058,81 @@ describe("UAT-009B-FIX visual-production：VLM prompt、halted_tokens 與單卡�
     expect(prompt).toContain("單一完整插畫畫面");
     expect(prompt).toContain("北歐咖啡主角");
     expect(prompt).toContain("車內看著名片");
+  });
+
+  it("resolveComicPanelPrompt：單格只留該格場景，排除引號文字、Playwright 指令與箭頭多場景", () => {
+    const panelPrompt = resolveComicPanelPrompt(
+      {
+        visual_concept: {
+          subject:
+            "2×2 四格敘事圖組：車內看名片→雙手翻訊息→會議室門口寒暄→手機語音記下「怎麼認識」",
+          mood: "日常寫實、冷靜敘事",
+          color_palette: ["#F4F7FB", "#0E1B2C"],
+        },
+      },
+      {
+        scene_visual:
+          "會議室門口，你微微點頭寒暄，對方表情禮貌而陌生；背景浮出「很高興認識您」的重影（同句兩種字級，Playwright 疊字，禁止 AI 生成）。",
+      },
+      2,
+    );
+    expect(panelPrompt).toContain("會議室門口");
+    expect(panelPrompt).toContain("微微點頭寒暄");
+    expect(panelPrompt).toContain("日常寫實、冷靜敘事");
+    expect(panelPrompt).toContain("#F4F7FB");
+    expect(panelPrompt).toContain("#0E1B2C");
+    expect(panelPrompt).not.toContain("很高興認識您");
+    expect(panelPrompt).not.toContain("Playwright");
+    expect(panelPrompt).not.toContain("疊字");
+    expect(panelPrompt).not.toContain("大字");
+    expect(panelPrompt).not.toContain("→");
+    expect(panelPrompt).not.toContain("車內看名片");
+    expect(panelPrompt).not.toContain("「");
+    expect(panelPrompt).not.toContain("」");
+
+    const arrowScenePrompt = resolveComicPanelPrompt(
+      {
+        visual_concept: {
+          subject: "主角阿明：車內→會議室→手機",
+          mood: "冷靜",
+          color_palette: ["#0E1B2C"],
+        },
+      },
+      { scene_visual: "車內看名片→會議室門口寒暄→手機語音記錄" },
+      1,
+    );
+    expect(arrowScenePrompt).toContain("會議室門口寒暄");
+    expect(arrowScenePrompt).toContain("主體：主角阿明");
+    expect(arrowScenePrompt).not.toContain("車內看名片");
+    expect(arrowScenePrompt).not.toContain("手機語音記錄");
+    expect(arrowScenePrompt).not.toContain("→");
+  });
+
+  it("resolveImagePrompt：hybrid 背景移除大字與引號文字，保留色票與氛圍；ai_native 維持主標題疊字", () => {
+    const briefItem = {
+      visual_concept: {
+        subject: "大字「誰懂這個」為主體，後方虛化群組與通訊錄姓名欄（抽象線條，不辨識真實人名）。",
+        mood: "銳利、直白、略帶自嘲",
+        color_palette: ["#1F6FEB", "#0E1B2C"],
+      },
+      typography_overlay: {
+        headline: "想起的是誰懂這個，不是名字",
+        subheadline: "忘記名字，用「誰懂這個」也能找。",
+      },
+    };
+    const hybridPrompt = resolveImagePrompt(briefItem, "hybrid_bg");
+    expect(hybridPrompt).toContain("虛化群組與通訊錄姓名欄");
+    expect(hybridPrompt).toContain("銳利、直白、略帶自嘲");
+    expect(hybridPrompt).toContain("#1F6FEB");
+    expect(hybridPrompt).toContain("#0E1B2C");
+    expect(hybridPrompt).toContain("全幅僅有純視覺攝影畫面");
+    expect(hybridPrompt).not.toContain("大字");
+    expect(hybridPrompt).not.toContain("誰懂這個");
+    expect(hybridPrompt).not.toContain("「");
+    expect(hybridPrompt).not.toContain("」");
+
+    const nativePrompt = resolveImagePrompt(briefItem, "ai_native");
+    expect(nativePrompt).toContain("主標題：「想起的是誰懂這個，不是名字」");
+    expect(nativePrompt).toContain("副標題：「忘記名字，用「誰懂這個」也能找。」");
   });
 });
