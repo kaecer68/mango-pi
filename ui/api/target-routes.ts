@@ -205,6 +205,17 @@ export function registerTargetRoutes(app: Hono, deps: ApiDeps): void {
   app.post("/api/targets/probe", async (c) => {
     const body = await readJsonBody(c);
     const url = requireString(body.url, "url").trim();
+    const rawTenant = pickString(body.tenant_id, body.tenantId, body.tenant);
+    const rawBrand = pickString(body.brand_id, body.brandId, body.brand);
+    let cacheBrandDir: string | null = null;
+    if (rawTenant && rawBrand) {
+      const tenantId = assertSafeSlug(rawTenant, "tenant_id");
+      const brandId = assertSafeSlug(rawBrand, "brand_id");
+      const candidate = path.join(deps.tenantsRoot, tenantId, "brands", brandId);
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+        cacheBrandDir = candidate;
+      }
+    }
     let maxLinks: number | undefined;
     if (body.maxLinks !== undefined) {
       const value = Number(body.maxLinks);
@@ -226,6 +237,13 @@ export function registerTargetRoutes(app: Hono, deps: ApiDeps): void {
       ...(maxLinks !== undefined ? { maxLinks } : {}),
       ...(deps.siteProbeFetcher ? { fetcher: deps.siteProbeFetcher } : {}),
     });
+    if (cacheBrandDir) {
+      writeJsonAtomic(path.join(cacheBrandDir, "site_probe.json"), {
+        ...result,
+        probed_at: new Date().toISOString(),
+        available: result.ok === true,
+      });
+    }
     return c.json({ ...result, probe: result, result });
   });
 

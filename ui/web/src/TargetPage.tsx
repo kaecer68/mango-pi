@@ -259,7 +259,12 @@ export function TargetPage() {
     setProbing(true);
     setSubjectError(null);
     try {
-      const res = await api.probeTarget({ url: baseUrl.trim(), maxLinks: 30 });
+      const res = await api.probeTarget({
+        url: baseUrl.trim(),
+        maxLinks: 30,
+        ...(selectedTenantId ? { tenant_id: selectedTenantId } : {}),
+        ...(selectedBrandId ? { brand_id: selectedBrandId } : {}),
+      });
       setProbeResult(res as unknown as Record<string, unknown>);
       setSubjectNotice(
         res.ok

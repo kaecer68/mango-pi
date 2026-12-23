@@ -24,6 +24,7 @@ stages:
     model_alias: reasoning-high
     instructions: |
       請完成 S0（內部確定性探針相容關卡）：依網站或輸入證據拆解全站多產品並鎖定目標產品，將結果併入本次策略確認單；不得寫死特定商品 ID。
+      先讀 inputs/product-marketing.md、inputs/site_probe.json、inputs/products/catalog.json 與 inputs/products/selected_product.json；若 inputs/site_probe.json 的 available 為 false，依既有上下文完成盤點並將未確認的站點細節標記為「待確認」，不得捏造。
   - id: S1A_PM_MACRO
     name: 市場總監：方向與戰場邊界
     role: pm-macro

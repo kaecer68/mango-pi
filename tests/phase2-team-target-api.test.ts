@@ -324,7 +324,12 @@ describe("Phase 2 Target API", () => {
     const probe = await app.request("/api/targets/probe", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url: "https://probe.example", maxLinks: 10 }),
+      body: JSON.stringify({
+        url: "https://probe.example",
+        maxLinks: 10,
+        tenant_id: "demo-tenant",
+        brand_id: "nordic-roast",
+      }),
     });
     expect(probe.status).toBe(200);
     const probeBody = await json(probe);
@@ -334,6 +339,16 @@ describe("Phase 2 Target API", () => {
     expect(probeBody.probe.internal_links).toContain("https://probe.example/about");
 
     const brandDir = path.join(temp.tenantsRoot, "demo-tenant", "brands", "nordic-roast");
+    const cachedProbePath = path.join(brandDir, "site_probe.json");
+    expect(fs.existsSync(cachedProbePath)).toBe(true);
+    const cachedProbe = JSON.parse(fs.readFileSync(cachedProbePath, "utf8")) as {
+      available?: boolean;
+      title?: string;
+      probed_at?: string;
+    };
+    expect(cachedProbe.available).toBe(true);
+    expect(cachedProbe.title).toBe("Probe 標題");
+    expect(typeof cachedProbe.probed_at).toBe("string");
     const brandPath = path.join(brandDir, "brand.yaml");
     const brandRaw = fs.readFileSync(brandPath, "utf8");
     const badSubject = await app.request("/api/brands/demo-tenant/nordic-roast/subject", {

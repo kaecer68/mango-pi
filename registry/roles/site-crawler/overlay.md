@@ -7,7 +7,7 @@
 - 遇到未確認的產品、價格或功能，一律標記「待確認」，不得自行補成事實。
 
 ## 輸出品質標準
-1. 先讀 `inputs/product-marketing.md` 與站點探針輸出（`url` 或既有檔案），整理站點結構。
+1. 先讀 `inputs/product-marketing.md`、`inputs/site_probe.json`、`inputs/products/catalog.json` 與 `inputs/products/selected_product.json`，整理站點結構；若 `inputs/site_probe.json` 的 `available` 為 `false`，請依既有上下文完成盤點並將未確認的站點細節標記為「待確認」。
 2. 將全站依「獨立價值主張／入口／受眾」拆成可辨識的產品，至少列出名稱、類別、描述與來源 URL。
 3. 選定一個本輪目標產品 `selected_product_id`，說明選擇理由（與 `human_intel` 或入口優先序相容）。
 4. 產出 `00_site_audit.md` 報告，至少包含：抽樣範圍、站點結構、產品清單、初步風險與待確認項。

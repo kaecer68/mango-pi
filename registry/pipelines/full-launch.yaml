@@ -23,7 +23,7 @@ stages:
     model_alias: reasoning-high
     instructions: |
       請完成 S0（內部確定性探針相容關卡）：依網站或輸入證據拆解全站多產品並鎖定目標產品。
-      1. 先讀取 inputs/ 內的品牌上下文快照與站點探針中繼資訊。
+      1. 先讀取 inputs/product-marketing.md、inputs/site_probe.json、inputs/products/catalog.json 與 inputs/products/selected_product.json；若 inputs/site_probe.json 的 available 為 false，請依既有上下文完成盤點，並將未確認的站點細節標記為「待確認」，不得捏造。
       2. 依獨立價值主張、入口與受眾將網站或輸入證據拆解為多個獨立產品，產出 product_catalog 契約與 00_site_audit.md 草稿。
       3. 依證據與產品目錄優先序選定本次目標產品；不得假設或寫死任何特定商品 ID。
   - id: S1A_PM_MACRO

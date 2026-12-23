@@ -19,6 +19,7 @@ import {
   type PricingTable,
 } from "./circuit-breaker";
 import type { AcceptedContract, ContractState } from "./contract-tool";
+import { sanitizeErrorMessage } from "./error-sanitize";
 
 export const LAYER_MARKERS = {
   runtime: "[LAYER 1 — RUNTIME EXECUTION CONTRACT]",
@@ -435,14 +436,21 @@ export async function runIsolatedRole(options: RunIsolatedRoleOptions): Promise<
         });
       } else if (event.type === "tool_execution_end") {
         const rawText = toolResultText(event.result);
-        const toolOk = !(event.isError === true || rawText.includes("CONTRACT_REJECTED"));
+        const detailsOk = (event.result as { details?: { ok?: unknown } } | null)?.details?.ok;
+        const toolOk = !(
+          event.isError === true ||
+          detailsOk === false ||
+          rawText.includes("CONTRACT_REJECTED") ||
+          rawText.includes("READ_INPUT_ERROR") ||
+          rawText.includes("READ_INPUT_REJECTED")
+        );
         safeEmit({
           type: "tool_end",
           roleId: options.roleId,
           turn: turnCounter || undefined,
           toolName: event.toolName,
           toolOk,
-          toolSummary: rawText.replace(/\s+/g, " ").trim().slice(0, 160),
+          toolSummary: sanitizeErrorMessage(rawText).replace(/\s+/g, " ").trim().slice(0, 160),
         });
       } else if (event.type === "turn_end") {
         if (event.message.role === "assistant") {

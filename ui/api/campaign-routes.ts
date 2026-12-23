@@ -4,13 +4,17 @@ import type { Hono } from "hono";
 import type { ApiDeps } from "./deps";
 import {
   apiError,
+  assertSafeSlug,
   isPlainObject,
   pickString,
   readJsonBody,
   requireParam,
   requireString,
+  sanitizeErrorMessage,
+  writeJsonAtomic,
 } from "./utils";
 import { SandboxFs } from "../../core/runtime/sandbox-fs";
+import { probeSite } from "../../core/adapters/site-probe";
 import { loadEffectivePipeline } from "../../core/engine/override-resolver";
 import type { CampaignState, StageState } from "../../core/engine/state-machine";
 import type {
@@ -412,6 +416,68 @@ async function updateSelectedProduct(
   return state;
 }
 
+async function prepareLaunchSiteProbe(
+  deps: ApiDeps,
+  params: { tenantId: string; brandId: string; url?: string },
+): Promise<Record<string, unknown> | undefined> {
+  let tenantId: string;
+  let brandId: string;
+  try {
+    tenantId = assertSafeSlug(params.tenantId, "tenantId");
+    brandId = assertSafeSlug(params.brandId, "brandId");
+  } catch {
+    return undefined;
+  }
+  const brandDir = path.join(deps.tenantsRoot, tenantId, "brands", brandId);
+  if (!fs.existsSync(brandDir) || !fs.statSync(brandDir).isDirectory()) return undefined;
+  const cachePath = path.join(brandDir, "site_probe.json");
+  if (fs.existsSync(cachePath)) return undefined;
+  let targetUrl = params.url;
+  if (!targetUrl) {
+    try {
+      const brand = deps.workspace.loadBrand(tenantId, brandId);
+      targetUrl = typeof brand.base_url === "string" ? brand.base_url : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  if (!targetUrl) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(targetUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
+  } catch {
+    return undefined;
+  }
+  if (!(Boolean(deps.siteProbeFetcher) || !process.env.VITEST)) return undefined;
+  try {
+    const result = await probeSite(parsed.toString(), {
+      ...(deps.siteProbeFetcher ? { fetcher: deps.siteProbeFetcher } : {}),
+      timeoutMs: 6000,
+    });
+    if (result.ok !== true) {
+      return {
+        available: false,
+        url: parsed.toString(),
+        reason: sanitizeErrorMessage(result.error ?? "站點探針取得失敗"),
+      };
+    }
+    const payload = {
+      ...result,
+      probed_at: new Date().toISOString(),
+      available: true,
+    };
+    writeJsonAtomic(cachePath, payload);
+    return payload;
+  } catch (error) {
+    return {
+      available: false,
+      url: parsed.toString(),
+      reason: sanitizeErrorMessage(error instanceof Error ? error.message : String(error)),
+    };
+  }
+}
+
 export function registerCampaignRoutes(app: Hono, deps: ApiDeps): void {
   app.post("/api/launch/preview", async (c) => {
     const body = await readJsonBody(c);
@@ -527,6 +593,7 @@ export function registerCampaignRoutes(app: Hono, deps: ApiDeps): void {
     if (fs.existsSync(statePathOf(deps, params.tenantId, params.brandId, campaignId))) {
       throw apiError(409, `campaign 已存在：${campaignId}`, "CONFLICT");
     }
+    const launchSiteProbe = await prepareLaunchSiteProbe(deps, params);
     const created = await deps.engine.createCampaign({
       tenantId: params.tenantId,
       brandId: params.brandId,
@@ -537,6 +604,7 @@ export function registerCampaignRoutes(app: Hono, deps: ApiDeps): void {
       campaignId,
       ...(params.name ? { name: params.name } : {}),
       ...(params.note ? { note: params.note } : {}),
+      ...(launchSiteProbe ? { siteProbe: launchSiteProbe } : {}),
     });
     const run = await deps.runManager.startRun({
       tenantId: params.tenantId,

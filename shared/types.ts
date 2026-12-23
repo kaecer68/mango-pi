@@ -664,6 +664,8 @@ export interface BrandRedlinesUpdateResponse {
 export interface TargetProbeRequest {
   url: string;
   maxLinks?: number;
+  tenant_id?: string;
+  brand_id?: string;
 }
 
 export interface TargetProbeResponse {

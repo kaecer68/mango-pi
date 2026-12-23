@@ -45,6 +45,7 @@ import type {
   BackupCreateResponse,
   BackupListResponse,
   RestoreBackupResponse,
+  TargetProbeRequest,
   TargetProbeResponse,
   CustomRoleCreateRequest,
   RolePatchFields,
@@ -430,7 +431,7 @@ export const api = {
     });
   },
 
-  async probeTarget(payload: { url: string; maxLinks?: number }): Promise<TargetProbeResponse> {
+  async probeTarget(payload: TargetProbeRequest): Promise<TargetProbeResponse> {
     return request<TargetProbeResponse>("/api/targets/probe", {
       method: "POST",
       body: JSON.stringify(payload),

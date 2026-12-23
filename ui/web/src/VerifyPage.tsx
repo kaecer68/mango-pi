@@ -187,11 +187,16 @@ export function VerifyPage() {
     if (autoOpenedRef.current === key) return;
     autoOpenedRef.current = key;
     if (selectedStageId && selectedStageId !== "S3_COPY") return;
-    const gaps = Object.entries(selectedCampaign.stages ?? {})
-      .filter(([, st]) => ["waiting_gate", "revised", "stale", "interrupted"].includes(st.status))
+    const entries = Object.entries(selectedCampaign.stages ?? {});
+    const abnormal = entries
+      .filter(([, st]) => ["halted", "interrupted"].includes(String(st.status)))
       .map(([id]) => id);
-    if (gaps.length > 0) {
-      setSelectedStageId(gaps[0]!);
+    const gaps = entries
+      .filter(([, st]) => ["waiting_gate", "revised", "stale"].includes(String(st.status)))
+      .map(([id]) => id);
+    const first = abnormal[0] ?? gaps[0];
+    if (first) {
+      setSelectedStageId(first);
     }
   }, [selectedCampaign, selectedTenantId, selectedBrandId, selectedCampaignId, selectedStageId, setSelectedStageId]);
 
@@ -230,13 +235,21 @@ export function VerifyPage() {
           return latestRun;
         })()
       : null;
+  const abnormalStageIds = Object.entries(selectedCampaign?.stages ?? {})
+    .filter(([, st]) => ["halted", "interrupted"].includes(String(st.status)))
+    .map(([id]) => id);
   const failedStageId =
     (latestFailedRun?.stage_id && latestFailedRun.stage_id !== "null"
       ? latestFailedRun.stage_id
-      : Object.keys(selectedCampaign?.stages ?? {}).find((id) => {
+      : abnormalStageIds[0] ?? Object.keys(selectedCampaign?.stages ?? {}).find((id) => {
           const status = selectedCampaign?.stages?.[id]?.status;
-          return status === "interrupted" || status === "running";
+          return status === "running";
         })) ?? activeStageId;
+  const showFailureBanner = !activeRun && (latestFailedRun !== null || abnormalStageIds.length > 0);
+  const failureError =
+    latestFailedRun?.error ||
+    (failedStageId === activeStageId ? stageDetail?.last_error : undefined) ||
+    "階段執行未完成，請檢查設定後重試。";
 
   // Fetch selected stage detail
   useEffect(() => {
@@ -350,6 +363,24 @@ export function VerifyPage() {
           } else if (run.status === "aborted" || run.status === "interrupted") {
             setActionNotice(null);
             setActionError("執行已中止。");
+          } else if (run.status === "completed") {
+            const freshCampaign = await api.getCampaign(ten, brand, campId).catch(() => null);
+            const halted = freshCampaign
+              ? Object.entries(freshCampaign.stages ?? {}).find(
+                  ([, st]) => String(st.status) === "halted",
+                )
+              : undefined;
+            if (halted) {
+              setActionNotice(null);
+              setSelectedStageId(halted[0]);
+              setActionError(
+                `執行失敗：${stagePlainLabel(halted[0])} 未完成（${
+                  String((halted[1] as { last_error?: string }).last_error ?? "") ||
+                  "請檢查階段設定後重試。"
+                }）`,
+              );
+              await refreshEverything();
+            }
           }
           break;
         }
@@ -605,13 +636,11 @@ export function VerifyPage() {
         />
       )}
 
-      {latestFailedRun && (
+      {showFailureBanner && (
         <div className="banner banner-red" data-testid="run-failed-banner" role="alert" style={{ alignItems: "flex-start" }}>
           <div style={{ flex: 1, minWidth: 220 }}>
             <strong>執行失敗：{stagePlainLabel(failedStageId)}</strong>
-            <div style={{ fontSize: 13, marginTop: 4 }}>
-              {latestFailedRun.error || stageDetail?.last_error || "執行未完成，請檢查設定後重試。"}
-            </div>
+            <div style={{ fontSize: 13, marginTop: 4 }}>{failureError}</div>
           </div>
           <button
             type="button"
@@ -627,11 +656,16 @@ export function VerifyPage() {
       {actionError && <div className="banner banner-red"><span>{actionError}</span></div>}
       {actionNotice && <div className="banner banner-green"><span>{actionNotice}</span></div>}
 
-      <div className="verify-rail" aria-label="7 關進度軌">
+      <div className="verify-rail" aria-label="關卡進度軌">
         {TRACK.map((item, index) => {
           const status = trackStatus(item);
           const active = activeTrack.code === item.code;
-          const statusCls = status === "approved" ? "ok" : ["waiting_gate", "revised", "stale"].includes(status) ? "warn" : "";
+          const statusCls =
+            status === "approved"
+              ? "ok"
+              : ["waiting_gate", "revised", "stale", "halted", "interrupted"].includes(status)
+                ? "warn"
+                : "";
           return (
             <span key={item.code} style={{ display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
               <button

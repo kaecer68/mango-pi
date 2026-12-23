@@ -4,6 +4,7 @@ import Ajv, { type ErrorObject } from "ajv";
 import addFormats from "ajv-formats";
 import path from "node:path";
 import { SandboxFs, SandboxEscapeError } from "./sandbox-fs";
+import { sanitizeErrorMessage } from "./error-sanitize";
 
 export interface AcceptedContract<T = Record<string, unknown>> {
   data: T;
@@ -36,6 +37,25 @@ export interface ContractToolsBundle {
 
 export function createContractState(): ContractState {
   return { accepted: null, errors: [] };
+}
+
+/** 列出沙箱內實際可讀檔案（inputs/artifacts/drafts；排除隱藏與暫存檔）。 */
+export function listAvailableSandboxFiles(sandbox: SandboxFs, limit = 40): string[] {
+  const found = new Set<string>();
+  for (const dir of ["inputs", "artifacts", "drafts"]) {
+    try {
+      for (const rel of sandbox.listFiles(dir)) {
+        const normalized = rel.replace(/\\/g, "/");
+        const name = normalized.split("/").pop() ?? normalized;
+        if (!name || name.startsWith(".")) continue;
+        if (name.includes(".tmp-") || name.endsWith(".tmp") || name.endsWith("~")) continue;
+        found.add(normalized);
+      }
+    } catch {
+      // 目錄不存在或無法列舉時略過
+    }
+  }
+  return [...found].sort().slice(0, Math.max(0, limit));
 }
 
 function okResult(text: string, details: Record<string, unknown>, terminate = false): AgentToolResult<any> {
@@ -285,7 +305,7 @@ export function createContractTools(options: CreateContractToolsOptions): Contra
       try {
         const relative = String(params?.relative_path ?? "");
         const normalized = relative.replace(/\\/g, "/");
-        if (!/^(inputs|drafts|artifacts)\//.test(normalized)) {
+        if (!/^(inputs|drafts|artifacts)(\/|$)/.test(normalized)) {
           return okResult(`READ_INPUT_REJECTED: 僅允許讀取 inputs/、drafts/、artifacts/（${relative}）`, {
             ok: false,
           });
@@ -298,9 +318,16 @@ export function createContractTools(options: CreateContractToolsOptions): Contra
           sha256: sandbox.sha256(content),
         });
       } catch (error) {
+        const sanitized = sanitizeErrorMessage(
+          error instanceof Error ? error.message : String(error),
+        );
+        const availableFiles = listAvailableSandboxFiles(sandbox);
+        const availableText = availableFiles.length
+          ? availableFiles.join("、")
+          : "（目前無可用檔案）";
         return okResult(
-          `READ_INPUT_ERROR: ${error instanceof Error ? error.message : String(error)}`,
-          { ok: false },
+          `READ_INPUT_ERROR: ${sanitized}\n目前可用檔案清單：${availableText}`,
+          { ok: false, error: sanitized, available_files: availableFiles },
         );
       }
     },

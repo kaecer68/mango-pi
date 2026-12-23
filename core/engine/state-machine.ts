@@ -14,6 +14,7 @@ import { SandboxFs, SandboxEscapeError } from "../runtime/sandbox-fs";
 import {
   createContractState,
   createContractTools,
+  listAvailableSandboxFiles,
 } from "../runtime/contract-tool";
 import {
   runIsolatedRole,
@@ -188,6 +189,7 @@ export interface CreateCampaignOptions {
   campaignId?: string;
   name?: string;
   note?: string;
+  siteProbe?: Record<string, unknown>;
 }
 
 interface ContractSource {
@@ -211,6 +213,39 @@ function engineError(message: string, code: string, statusCode = 400): Structure
   error.statusCode = statusCode;
   error.code = code;
   return error;
+}
+
+function normalizedSiteHost(hostname: string): string {
+  return hostname.toLowerCase().replace(/^www\./, "");
+}
+
+function sameSiteProbeTarget(probeUrl: unknown, targetUrl: string | undefined): boolean {
+  if (typeof probeUrl !== "string" || !probeUrl.trim()) return !targetUrl;
+  if (!targetUrl) return true;
+  try {
+    const probe = new URL(probeUrl);
+    const target = new URL(targetUrl);
+    return (
+      probe.origin === target.origin ||
+      normalizedSiteHost(probe.hostname) === normalizedSiteHost(target.hostname)
+    );
+  } catch {
+    return probeUrl.trim() === targetUrl.trim();
+  }
+}
+
+function readCachedSiteProbe(brandDir: string, targetUrl: string | undefined): Record<string, unknown> | undefined {
+  const cachePath = path.join(brandDir, "site_probe.json");
+  if (!fs.existsSync(cachePath)) return undefined;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(cachePath, "utf8")) as unknown;
+    if (!isPlainObject(parsed)) return undefined;
+    const probeUrl = parsed.url ?? (isPlainObject(parsed.probe) ? parsed.probe.url : undefined);
+    if (!sameSiteProbeTarget(probeUrl, targetUrl)) return undefined;
+    return parsed;
+  } catch {
+    return undefined;
+  }
 }
 
 function validateJsonSchema(schema: Record<string, unknown>, data: unknown, label: string): void {
@@ -611,6 +646,27 @@ export class CampaignEngine {
       planSnapshot("products/catalog.json", "inputs/products/catalog.json", "product-catalog", catalogContent);
     }
 
+    // 1b) 站點探針快照：後端 opts.siteProbe > 品牌可信快取（URL 相符） > 優雅降級
+    const targetUrl = opts.url ?? brand.base_url;
+    let siteProbeSnapshot: Record<string, unknown>;
+    if (isPlainObject(opts.siteProbe)) {
+      siteProbeSnapshot = opts.siteProbe;
+    } else {
+      const cachedProbe = readCachedSiteProbe(brandDir, targetUrl);
+      siteProbeSnapshot = cachedProbe ?? {
+        available: false,
+        url: targetUrl ?? null,
+        reason:
+          "尚未取得站點探針結果或此專案為純產品描述模式，請依 inputs/product-marketing.md 與 inputs/products/selected_product.json 完成盤點，未確認站點細節標記為待確認",
+      };
+    }
+    planSnapshot(
+      "site_probe.json",
+      "inputs/site_probe.json",
+      "site-probe",
+      `${JSON.stringify(siteProbeSnapshot, null, 2)}\n`,
+    );
+
     // 2) 產品定位快照與 seed contract（僅當定位檔已存在時）
     if (opts.productId && productPositionContent !== undefined) {
       const entry = planSnapshot(
@@ -901,6 +957,7 @@ export class CampaignEngine {
     sources: ResolvedContractSources,
     brand: BrandConfig,
     revisionNotes: RevisionNote[],
+    sandbox: SandboxFs,
   ): string {
     const upstream: Record<string, unknown> = {};
     for (const [key, source] of Object.entries(sources.byName)) {
@@ -912,6 +969,10 @@ export class CampaignEngine {
             .map((note, i) => `${i + 1}. [${note.source}] ${note.note}`)
             .join("\n")
         : "無";
+    const availableFiles = listAvailableSandboxFiles(sandbox, 200);
+    const fileList = availableFiles.length
+      ? availableFiles.map((file) => `- ${file}`).join("\n")
+      : "- （目前無可用檔案）";
     return [
       `[STAGE] ${stageDef.id}`,
       `[ROLE_ID] ${stageDef.role}`,
@@ -927,7 +988,10 @@ export class CampaignEngine {
       JSON.stringify(upstream, null, 2),
       "",
       "## 品牌上下文快照",
-      "可用 read_input 讀取 `inputs/product-marketing.md` 與 `inputs/products/` 內的產品快照。",
+      "目前沙箱實際存在檔案（僅可讀取以下路徑）：",
+      fileList,
+      "",
+      "硬性規則：僅可讀取上方列出的實際存在檔案路徑，嚴禁猜測未列出的檔名。若清單中沒有 `inputs/products/<id>.json`，請改讀 `inputs/products/selected_product.json` 與 `inputs/products/catalog.json`；若 `inputs/site_probe.json` 的 `available` 為 `false`，請依既有上下文完成盤點並於報告將站點細節標記為「待確認」。",
       "",
       "## 修訂要求（若有）",
       feedback,
@@ -1057,7 +1121,7 @@ export class CampaignEngine {
         allowedDirs: ["drafts"],
         state: contractState,
       });
-      const prompt = this.buildStageUserPrompt(stageDef, state, sources, brand, localFeedback);
+      const prompt = this.buildStageUserPrompt(stageDef, state, sources, brand, localFeedback, sandbox);
       const makerSpecial = this.resolveStageModel(stageDef, pipeline);
       const warnStart = sandbox.warnings.length;
       const run = await runIsolatedRole({
