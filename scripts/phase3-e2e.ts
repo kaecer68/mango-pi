@@ -326,6 +326,39 @@ async function main(): Promise<void> {
       ],
     }),
   })) as unknown as typeof fetch;
+  // deterministic harness responder（離線、無任何網路呼叫）：
+  // 只為驗證 responder 注入接線；抗拒點屬 S1B/pm-product scope，市場缺口屬 S1A/pm-macro（v2 能力表）。
+  const phase3HarnessResponder = async (input: Record<string, unknown>) => {
+    const message = String(input.message ?? "");
+    if (/抗拒|私訊|太貴|擔心/.test(message)) {
+      return {
+        ok: true,
+        reply: "已辨識為客戶抗拒／私訊阻力，建議回填 S1B 抗拒點與拆彈邏輯。",
+        proposal: {
+          kind: "backfill_objection",
+          title: "回填客戶抗拒點至 S1B",
+          description: message.slice(0, 200),
+          stage_id: "S1B_PM_PRODUCT",
+          objection: message,
+          response: "在產品頁與文案前置具體拆彈證據，降低購買門檻。",
+        },
+      };
+    }
+    if (/競品|低價|比較價格|市場缺口/.test(message)) {
+      return {
+        ok: true,
+        reply: "已辨識為競品／市場位移情報，建議回填 S1A 市場總監的競品心智空缺。",
+        proposal: {
+          kind: "backfill_market_gap",
+          title: "回填競品心智空缺至 S1A",
+          description: message.slice(0, 200),
+          stage_id: "S1A_PM_MACRO",
+          mental_gap: message,
+        },
+      };
+    }
+    return { ok: true, reply: `（deterministic responder）已收到：${message.slice(0, 80)}` };
+  };
   const handle = await startUiServer({
     tenantsRoot,
     registryDir: path.join(repoRoot, "registry"),
@@ -338,6 +371,7 @@ async function main(): Promise<void> {
     modelCatalogCachePath,
     providerModelFetcher,
     providerCenterEnv: {},
+    harnessResponder: phase3HarnessResponder,
   });
   const browser = await chromium.launch({ ...(executablePath ? { executablePath } : {}), headless: true });
   const errors: string[] = [];
@@ -402,22 +436,40 @@ async function main(): Promise<void> {
     const quickLabels = await page.locator(".quick-chip").allInnerTexts();
     const staleQuick = quickLabels.filter((label) => /沒磨豆機|大包豆子|99 元|超商聯名/.test(label));
     if (staleQuick.length > 0) throw new Error(`Harness 快捷仍含舊示範文案：${staleQuick.join("、")}`);
-    await page.getByRole("button", { name: "抗拒點私訊" }).click();
+    // Target + pm-macro 的正確 scope：只允許 backfill_market_gap（抗拒點屬 S1B/pm-product，不在此套用）。
+    await page.getByRole("button", { name: "競品動態" }).click();
     await page.waitForSelector(".proposal-card", { timeout: 5000 });
     const chatText = await page.locator(".chat-messages").innerText();
     if (/沒磨豆機|大包豆子|99 元|超商聯名/.test(chatText)) {
       throw new Error("Harness 快捷訊息仍含舊示範文案");
     }
-    await page.getByRole("button", { name: /回填至中間欄參數/ }).last().click();
-    await page.waitForSelector("text=已套用至畫布", { timeout: 5000 });
+    await page.getByRole("button", { name: /回填|套用/ }).last().click();
+    await page.waitForSelector("text=已套用", { timeout: 5000 });
+    const macroMarket = JSON.parse(
+      fs.readFileSync(path.join(tenantsRoot, "demo-tenant", "campaigns", "nordic-roast", "camp-phase3", "artifacts", "02a_macro_market.json"), "utf8"),
+    ) as { mental_gap?: unknown };
+    if (macroMarket.mental_gap === undefined || macroMarket.mental_gap === null || macroMarket.mental_gap === "") {
+      throw new Error("Harness 回填未寫入 02a_macro_market.json mental_gap");
+    }
+    if (!fs.existsSync(path.join(tenantsRoot, "demo-tenant", "campaigns", "nordic-roast", "camp-phase3", "intel_bank.json"))) {
+      throw new Error("Harness 回填未寫入 intel_bank.json");
+    }
+
+    // 「抗拒點私訊」的正確 scope：Verify + S1B_PM_PRODUCT + pm-product（v2 能力表）。
+    await page.getByRole("link", { name: "Verify", exact: true }).click();
+    await page.waitForSelector('[data-verify-node="S1A_PM_MACRO"]');
+    await page.locator('[data-verify-node="S1A_PM_MACRO"]').first().click();
+    await page.getByRole("button", { name: "S1B 產品定位", exact: true }).click();
+    await page.waitForSelector('[data-testid="harness-card"]', { timeout: 10000 });
+    await page.getByRole("button", { name: "抗拒點私訊" }).click();
+    await page.waitForSelector(".proposal-card", { timeout: 5000 });
+    await page.getByRole("button", { name: /回填|套用/ }).last().click();
+    await page.waitForSelector("text=已套用", { timeout: 5000 });
     const positioning = JSON.parse(
       fs.readFileSync(path.join(tenantsRoot, "demo-tenant", "campaigns", "nordic-roast", "camp-phase3", "artifacts", "02b_positioning.json"), "utf8"),
     ) as { top_objections?: unknown[] };
     if (!Array.isArray(positioning.top_objections) || positioning.top_objections.length === 0) {
       throw new Error("Harness 回填未寫入 positioning.top_objections");
-    }
-    if (!fs.existsSync(path.join(tenantsRoot, "demo-tenant", "campaigns", "nordic-roast", "camp-phase3", "intel_bank.json"))) {
-      throw new Error("Harness 回填未寫入 intel_bank.json");
     }
 
     // Workflow Always-On / Newsjacking (M8)
