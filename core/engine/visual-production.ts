@@ -70,6 +70,8 @@ export interface ProductionManifestItem {
   final_strategy: string;
   generator_adapter: string;
   background_path?: string;
+  panel_paths?: string[];
+  is_mock_placeholder?: boolean;
   final_path: string;
   width: number;
   height: number;
@@ -133,6 +135,22 @@ function resolveImagePrompt(briefItem: Record<string, any>, mode: "direct" | "hy
   }
   const overlay = briefItem.typography_overlay ?? {};
   return `完整圖文海報，${baseParts.join("；")}。主標題：「${String(overlay.headline ?? subject)}」，副標題：「${String(overlay.subheadline ?? "")}」。負向約束：${negatives || "無"}。`;
+}
+
+export function resolveComicPanelPrompt(
+  briefItem: Record<string, any>,
+  panel: Record<string, any>,
+  index: number,
+): string {
+  const concept = briefItem.visual_concept ?? {};
+  const subject = String(concept.subject ?? "品牌四格漫畫主角");
+  const mood = String(concept.mood ?? "溫暖、真實、克制");
+  const palette = Array.isArray(concept.color_palette) ? concept.color_palette.join(", ") : "";
+  const negatives = Array.isArray(concept.negative_constraints)
+    ? concept.negative_constraints.join("；")
+    : "";
+  const scene = String(panel.scene_visual ?? "").trim() || `第 ${index + 1} 格場景`;
+  return `四格漫畫第 ${index + 1} 格獨立插畫。統一畫風與角色外觀一致性錨點：主體：${subject}；氛圍：${mood}${palette ? `；色票：${palette}` : ""}。本格專屬場景：${scene}。嚴格無字約束：畫面禁止任何文字、字母、漢字、對話氣泡、字幕、看板字、標誌、浮水印或 UI；角色與關鍵主體置於畫面中央，四周保留安全留白供後製排版。負向約束：${negatives || "無"}。`;
 }
 
 interface VisualProductionRuntime {
@@ -267,9 +285,10 @@ async function runImageAdapter(
   width: number,
   height: number,
   outputFileName: string,
+  promptOverride?: string,
 ): Promise<{ render: RenderResult; absPath: string; relativePath: string }> {
   const req: RenderRequest = {
-    prompt: resolveImagePrompt(briefItem, mode),
+    prompt: promptOverride ?? resolveImagePrompt(briefItem, mode),
     width,
     height,
     aspectRatio: String(briefItem.aspect_ratio ?? ""),
@@ -326,16 +345,18 @@ async function runLayout(
   options: VisualProductionOptions,
   briefItem: Record<string, any>,
   briefId: string,
-  backgroundAbsPath: string,
+  backgroundAbsPath: string | undefined,
   width: number,
   height: number,
   outputFileName: string,
+  panelImagePaths?: string[],
 ): Promise<{ result: LayoutRenderResult; absPath: string; relativePath: string }> {
   const outputPath = path.join(runtime.outputDir, outputFileName);
   const layoutInput = {
     item: briefItem as LayoutBriefItem,
     designTokens: options.designTokens ?? {},
-    backgroundPath: backgroundAbsPath,
+    ...(backgroundAbsPath ? { backgroundPath: backgroundAbsPath } : {}),
+    ...(panelImagePaths && panelImagePaths.length > 0 ? { panelImagePaths } : {}),
     outputPath,
     width,
     height,
@@ -346,13 +367,25 @@ async function runLayout(
   if (!fs.existsSync(absPath)) throw new Error(`Layout renderer 未產生輸出檔：${absPath}`);
   const relativePath = toPosixRelative(options.campaignDir, absPath);
   const outputHash = sha256Buffer(fs.readFileSync(absPath));
-  const bgRelative = toPosixRelative(options.campaignDir, backgroundAbsPath);
+  const inputHashes: Record<string, string> = {};
+  if (backgroundAbsPath) {
+    inputHashes[toPosixRelative(options.campaignDir, backgroundAbsPath)] = sha256Buffer(
+      fs.readFileSync(backgroundAbsPath),
+    );
+  }
+  for (const panelPath of panelImagePaths ?? []) {
+    if (fs.existsSync(panelPath)) {
+      inputHashes[toPosixRelative(options.campaignDir, panelPath)] = sha256Buffer(
+        fs.readFileSync(panelPath),
+      );
+    }
+  }
   runtime.trace.log({
     run_id: `${options.campaignId}:layout:${briefId}:${Date.now()}`,
     role_id: "layout-playwright",
     model: "layout-playwright",
     skill_hashes: {},
-    input_hashes: { [bgRelative]: sha256Buffer(fs.readFileSync(backgroundAbsPath)) },
+    input_hashes: inputHashes,
     turns: 0,
     input_tokens: 0,
     output_tokens: 0,
@@ -384,6 +417,7 @@ function buildItemManifest(params: {
   finalStrategy: string;
   generatorAdapter: string;
   backgroundPath?: string;
+  panelPaths?: string[];
   finalPath: string;
   width: number;
   height: number;
@@ -413,7 +447,9 @@ function buildItemManifest(params: {
     initial_strategy: params.initialStrategy,
     final_strategy: params.finalStrategy,
     generator_adapter: params.generatorAdapter,
+    is_mock_placeholder: params.generatorAdapter.includes("image-mock"),
     ...(params.backgroundPath ? { background_path: params.backgroundPath } : {}),
+    ...(params.panelPaths && params.panelPaths.length > 0 ? { panel_paths: params.panelPaths } : {}),
     final_path: params.finalPath,
     width: params.width,
     height: params.height,
@@ -493,6 +529,10 @@ export async function runVisualProduction(
       const isComic =
         briefItem.asset_type === "comic_4panel" ||
         briefItem.layout_grammar?.family === "comic_4panel_grid";
+      const comicPanels =
+        isComic && Array.isArray(briefItem.comic_panels)
+          ? (briefItem.comic_panels as Array<Record<string, any>>)
+          : [];
       const initialStrategy = isComic
         ? "hybrid_bg_plus_layout"
         : String(briefItem.render_strategy ?? "direct_image");
@@ -563,28 +603,70 @@ export async function runVisualProduction(
         baseCostUsd: number;
         filePrefix: string;
       }): Promise<void> => {
-        const bgFile = `${params.filePrefix}_background.png`;
         const finalFile = `${params.filePrefix}_final.png`;
-        const bgResult = await runImageAdapter(
-          runtime,
-          options,
-          briefItem,
-          briefId,
-          "hybrid_bg",
-          `${params.filePrefix}_bg`,
-          width,
-          height,
-          bgFile,
-        );
+        let backgroundAbsPath: string | undefined;
+        let backgroundRelativePath: string | undefined;
+        let panelAbsPaths: string[] | undefined;
+        let panelRelativePaths: string[] | undefined;
+        let addedUnits = 0;
+        let addedCost = 0;
+
+        if (comicPanels.length === 4) {
+          const panelWidth = Math.max(1, Math.round(width / 2));
+          const panelHeight = Math.max(1, Math.round(height / 2));
+          const absPaths: string[] = [];
+          const relPaths: string[] = [];
+          for (let idx = 0; idx < comicPanels.length; idx += 1) {
+            const panel = comicPanels[idx]!;
+            const panelFile = `${params.filePrefix}_panel_${idx + 1}.png`;
+            const panelResult = await runImageAdapter(
+              runtime,
+              options,
+              briefItem,
+              briefId,
+              "hybrid_bg",
+              `${params.filePrefix}_panel_${idx + 1}`,
+              panelWidth,
+              panelHeight,
+              panelFile,
+              resolveComicPanelPrompt(briefItem, panel, idx),
+            );
+            absPaths.push(panelResult.absPath);
+            relPaths.push(panelResult.relativePath);
+            addedUnits += panelResult.render.mediaUnits;
+            addedCost += panelResult.render.estimatedCostUsd;
+          }
+          panelAbsPaths = absPaths;
+          panelRelativePaths = relPaths;
+        } else {
+          const bgFile = `${params.filePrefix}_background.png`;
+          const bgResult = await runImageAdapter(
+            runtime,
+            options,
+            briefItem,
+            briefId,
+            "hybrid_bg",
+            `${params.filePrefix}_bg`,
+            width,
+            height,
+            bgFile,
+          );
+          backgroundAbsPath = bgResult.absPath;
+          backgroundRelativePath = bgResult.relativePath;
+          addedUnits += bgResult.render.mediaUnits;
+          addedCost += bgResult.render.estimatedCostUsd;
+        }
+
         const layoutResult = await runLayout(
           runtime,
           options,
           briefItem,
           briefId,
-          bgResult.absPath,
+          backgroundAbsPath,
           width,
           height,
           finalFile,
+          panelAbsPaths,
         );
         const qaResult = await runVlmQa(
           runtime,
@@ -594,9 +676,9 @@ export async function runVisualProduction(
           layoutResult.absPath,
           `${params.filePrefix}_hybrid_qa`,
         );
-        const totalUnits = params.baseMediaUnits + bgResult.render.mediaUnits;
-        const totalUsd = params.baseCostUsd + bgResult.render.estimatedCostUsd;
-        addCost(bgResult.render.mediaUnits, bgResult.render.estimatedCostUsd);
+        const totalUnits = params.baseMediaUnits + addedUnits;
+        const totalUsd = params.baseCostUsd + addedCost;
+        addCost(addedUnits, addedCost);
         manifestItems.push(
           buildItemManifest({
             briefItem,
@@ -604,7 +686,8 @@ export async function runVisualProduction(
             initialStrategy: params.initialStrategy,
             finalStrategy: "hybrid_bg_plus_layout",
             generatorAdapter: `${runtime.imageAdapter.name}+layout-playwright`,
-            backgroundPath: bgResult.relativePath,
+            ...(backgroundRelativePath ? { backgroundPath: backgroundRelativePath } : {}),
+            ...(panelRelativePaths ? { panelPaths: panelRelativePaths } : {}),
             finalPath: layoutResult.relativePath,
             width,
             height,

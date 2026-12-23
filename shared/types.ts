@@ -1148,3 +1148,23 @@ export interface NewsjackEvaluateResponse {
   approved_briefs: NewsjackBriefDto[];
   counts: Record<string, number>;
 }
+
+
+export interface ProductionManifestItemDto {
+  brief_id: string;
+  asset_type?: string;
+  generator_adapter?: string;
+  final_strategy?: string;
+  background_path?: string;
+  panel_paths?: string[];
+  is_mock_placeholder?: boolean;
+  final_path?: string;
+  width?: number;
+  height?: number;
+  vlm_verdict?: string;
+  vlm_score?: number;
+  vlm_summary?: string;
+  vlm_issues?: Array<Record<string, unknown>>;
+  vlm_flags?: Record<string, unknown>;
+  [key: string]: unknown;
+}

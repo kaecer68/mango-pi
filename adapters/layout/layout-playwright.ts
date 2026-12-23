@@ -61,6 +61,7 @@ export interface LayoutRenderInput {
   item: LayoutBriefItem;
   designTokens?: Record<string, unknown>;
   backgroundPath?: string;
+  panelImagePaths?: string[];
   outputPath: string;
   width: number;
   height: number;
@@ -328,6 +329,15 @@ export function buildLayoutHtml(input: LayoutRenderInput): BuiltLayoutHtml {
   const alignCss =
     alignment === "center" ? "text-align: center; align-items: center;" : alignment === "right" ? "text-align: right; align-items: flex-end;" : "text-align: left; align-items: flex-start;";
 
+  const isLightCanvas = surfaceStyle === "light_clean";
+  const heroTextColor = isLightCanvas ? "#0f172a" : palette.fg;
+  const heroKickerColor = isLightCanvas ? "#0f172a" : accent;
+  const previewFrameBorder = isLightCanvas
+    ? "2px solid rgba(15,23,42,0.32)"
+    : `2px solid ${accent}`;
+  const previewFrameShadow = isLightCanvas
+    ? "0 18px 42px rgba(15,23,42,0.24), 0 4px 12px rgba(15,23,42,0.16)"
+    : "0 18px 50px rgba(0,0,0,0.35)";
   const logoPositionCss =
     badgePosition === "top_left" && ctaBadge
       ? `right:${sidePx}px; left:auto;`
@@ -380,9 +390,9 @@ export function buildLayoutHtml(input: LayoutRenderInput): BuiltLayoutHtml {
       : `grid-template-columns: 46% 54%; grid-template-rows: 1fr;`;
     body = `
       <div class="ed-container" style="display:grid; width:100%; height:100%; ${layoutCss}">
-        <div class="ed-image" style="${bgCss}"></div>
-        <div class="ed-panel" style="${surfaceStyleCss} padding:${topPx}px ${sidePx}px ${bottomPx}px; display:flex; flex-direction:column; justify-content:center; ${alignCss}">
-          ${showLogo ? `<div class="brand-logo-inline" style="font-size:${Math.max(16, Math.round(width * 0.02))}px; font-weight:700; margin-bottom:20px;">${brandName}</div>` : ""}
+        <div class="ed-image" style="${bgCss} border:${previewFrameBorder}; box-shadow:${previewFrameShadow}; border-radius:18px;"></div>
+        <div class="ed-panel" style="${surfaceStyleCss} color:${isLightCanvas ? "#0f172a" : "inherit"}; padding:${topPx}px ${sidePx}px ${bottomPx}px; display:flex; flex-direction:column; justify-content:center; ${alignCss}">
+          ${showLogo ? `<div class="brand-logo-inline" style="font-size:${Math.max(16, Math.round(width * 0.02))}px; font-weight:700; margin-bottom:20px; color:${isLightCanvas ? "#0f172a" : palette.fg};">${brandName}</div>` : ""}
           <h1 class="headline">${headline}</h1>
           ${subheadline ? `<p class="subheadline">${subheadline}</p>` : ""}
         </div>
@@ -406,11 +416,11 @@ export function buildLayoutHtml(input: LayoutRenderInput): BuiltLayoutHtml {
     // typographic_hero
     const visualSide = alignment === "right" ? "left" : "right";
     body = `
-      <div class="th-bg" style="position:absolute; inset:0; background:${palette.bg};"></div>
+      <div class="th-bg" style="position:absolute; inset:0; background:${isLightCanvas ? "#f8fafc" : palette.bg};"></div>
       <div class="th-accent" style="position:absolute; top:0; left:0; width:100%; height:${Math.max(10, Math.round(height * 0.018))}px; background:${accent};"></div>
-      <div class="th-visual" style="position:absolute; ${visualSide}:${sidePx}px; bottom:${bottomPx}px; width:${Math.round(width * 0.32)}px; height:${Math.round(height * 0.46)}px; border:2px solid ${accent}; border-radius:20px; ${bgCss}; box-shadow:0 18px 50px rgba(0,0,0,0.35);"></div>
-      <div class="content th-content" style="padding:${topPx}px ${sidePx}px ${bottomPx}px; max-width:72%; ${alignCss}">
-        <div class="th-kicker" style="color:${accent}; font-size:${Math.max(16, Math.round(width * 0.018))}px; font-weight:700; letter-spacing:0.18em; text-transform:uppercase; margin-bottom:22px;">${brandName}</div>
+      <div class="th-visual" style="position:absolute; ${visualSide}:${sidePx}px; bottom:${bottomPx}px; width:${Math.round(width * 0.32)}px; height:${Math.round(height * 0.46)}px; border:${previewFrameBorder}; border-radius:20px; ${bgCss}; box-shadow:${previewFrameShadow};"></div>
+      <div class="content th-content" style="padding:${topPx}px ${sidePx}px ${bottomPx}px; max-width:72%; ${alignCss} color:${heroTextColor};">
+        <div class="th-kicker" style="color:${heroKickerColor}; font-size:${Math.max(16, Math.round(width * 0.018))}px; font-weight:700; letter-spacing:0.18em; text-transform:uppercase; margin-bottom:22px;">${brandName}</div>
         <h1 class="headline" style="font-size:${Math.round(Math.min(width, height) * 0.1)}px;">${headline}</h1>
         ${subheadline ? `<p class="subheadline">${subheadline}</p>` : ""}
       </div>
@@ -423,6 +433,9 @@ export function buildLayoutHtml(input: LayoutRenderInput): BuiltLayoutHtml {
       throw new Error("comic_4panel_grid 需要恰好 4 格 comic_panels");
     }
     const panelPositions = ["0% 0%", "100% 0%", "0% 100%", "100% 100%"];
+    const panelUris = Array.isArray(input.panelImagePaths)
+      ? input.panelImagePaths.map((file) => dataUriForFile(file))
+      : [];
     const panels = rawPanels.map((panel, idx) => ({
       no: idx + 1,
       beat: escapeHtml(formatComicBeat(panel?.beat, idx)),
@@ -434,6 +447,10 @@ export function buildLayoutHtml(input: LayoutRenderInput): BuiltLayoutHtml {
     const gap = Math.max(10, Math.round(Math.min(width, height) * 0.016));
     const panelRadius = Math.max(12, Math.round(Math.min(width, height) * 0.018));
     const panelBg = (idx: number): string => {
+      const panelUri = panelUris[idx];
+      if (panelUri) {
+        return `background-image:url("${panelUri}"); background-size:cover; background-position:center;`;
+      }
       if (bgUri) {
         return `background-image:url("${bgUri}"); background-size:200% 200%; background-position:${panelPositions[idx]};`;
       }
@@ -453,8 +470,8 @@ export function buildLayoutHtml(input: LayoutRenderInput): BuiltLayoutHtml {
       .comic-no { display:inline-flex; align-items:center; justify-content:center; min-width:${Math.max(36, Math.round(width * 0.042))}px; padding:6px 10px; border-radius:999px; background:${accent}; color:${palette.accentFg}; font-size:${Math.max(15, Math.round(width * 0.018))}px; font-weight:800; letter-spacing:0.04em; }
       .comic-beat { padding:6px 12px; border-radius:999px; background:rgba(15,23,42,0.78); color:#f8fafc; border:1px solid rgba(255,255,255,0.28); font-size:${Math.max(14, Math.round(width * 0.017))}px; font-weight:700; }
       .comic-caption { position:absolute; z-index:2; left:${Math.round(outer * 0.38)}px; right:${Math.round(outer * 0.38)}px; top:${Math.round(outer * 1.55)}px; padding:9px 13px; border-radius:10px; background:rgba(15,23,42,0.78); color:#f8fafc; font-size:${Math.max(14, Math.round(Math.min(width, height) * 0.017))}px; line-height:1.35; font-weight:600; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
-      .comic-bubble { position:absolute; z-index:3; left:${Math.round(outer * 0.38)}px; right:${Math.round(outer * 0.38)}px; bottom:${Math.round(outer * 0.45)}px; padding:12px 15px; border-radius:18px 18px 18px 4px; background:rgba(255,255,255,0.94); color:#141c18; font-size:${Math.max(14, Math.round(Math.min(width, height) * 0.0185))}px; line-height:1.4; font-weight:700; box-shadow:0 8px 20px rgba(0,0,0,0.22); display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
-      .comic-foot { flex:0 0 auto; display:flex; align-items:center; justify-content:space-between; gap:14px; color:${palette.muted}; }
+      .comic-bubble { position:absolute; z-index:3; left:${Math.round(outer * 0.38)}px; right:${Math.round(outer * 0.38)}px; bottom:${Math.round(outer * 0.22)}px; max-width:88%; padding:10px 14px; border-radius:18px 18px 18px 4px; background:rgba(255,255,255,0.94); color:#141c18; font-size:${Math.max(14, Math.round(Math.min(width, height) * 0.0185))}px; line-height:1.4; font-weight:700; box-shadow:0 8px 20px rgba(0,0,0,0.22); display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+      .comic-foot { flex:0 0 auto; display:flex; align-items:center; justify-content:flex-end; gap:14px; min-height:${Math.max(0, Math.round(height * 0.012))}px; color:${palette.muted}; }
       .comic-sub { font-size:${Math.max(13, Math.round(width * 0.016))}px; line-height:1.35; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
       .comic-cta { flex:0 0 auto; padding:9px 18px; border-radius:999px; background:${accent}; color:${palette.accentFg}; font-size:${Math.max(14, Math.round(width * 0.017))}px; font-weight:800; }
     `;
@@ -478,7 +495,6 @@ export function buildLayoutHtml(input: LayoutRenderInput): BuiltLayoutHtml {
             .join("")}
         </div>
         <div class="comic-foot">
-          <div class="comic-sub">${subheadline || "四格漫畫分鏡"}</div>
           ${ctaBadge ? `<div class="comic-cta">${ctaBadge}</div>` : ""}
         </div>
       </div>

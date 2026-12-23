@@ -222,7 +222,7 @@ describe("M7B 模組 2：Playwright comic_4panel_grid 2×2 排版", () => {
     expect(built.html).toContain("轉");
     expect(built.html).toContain("合");
     expect(built.html).toContain("今晚先整理");
-    expect(built.html).toContain("四格漫畫分鏡");
+    expect(built.html).not.toContain("四格漫畫分鏡");
   });
 
   it(

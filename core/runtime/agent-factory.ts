@@ -87,6 +87,7 @@ export interface ModelAliasConfig {
 }
 
 export interface MktConfig {
+  image_adapter?: string;
   defaults?: {
     model_alias?: string;
     max_auto_revisions?: number;

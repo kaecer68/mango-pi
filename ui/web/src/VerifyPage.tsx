@@ -1342,12 +1342,42 @@ export function VerifyPage() {
                           ? item.source_item_id
                           : "";
                     const strategy = String(item.final_strategy ?? "");
+                    const generatorAdapter = String(item.generator_adapter ?? "");
+                    const isMockPlaceholder =
+                      item.is_mock_placeholder === true || generatorAdapter.includes("image-mock");
+                    const realImageLabel = generatorAdapter.includes("image-minimax")
+                      ? "真實生圖（MiniMax）"
+                      : generatorAdapter.includes("image-nanobanana")
+                        ? "真實生圖（Gemini）"
+                        : generatorAdapter.includes("image-comfyui")
+                          ? "真實生圖（ComfyUI）"
+                          : "真實生圖";
+                    const realBadgeText = generatorAdapter.includes("layout")
+                      ? `${realImageLabel}＋排版`
+                      : realImageLabel;
+                    const panelPaths = Array.isArray(item.panel_paths)
+                      ? (item.panel_paths as unknown[]).filter((rel): rel is string => typeof rel === "string" && rel.length > 0)
+                      : [];
                     return (
                       <div className="card card-sm stack" key={briefId} style={{ gap: 8 }}>
                         <div className="between">
                           <strong>{briefId}</strong>
                           <div className="row">
                             <span className="pill">{ASSET_TYPE_LABELS[assetType] ?? (assetType || "素材")}</span>
+                            {isMockPlaceholder ? (
+                              <span
+                                className="pill"
+                                style={{
+                                  background: "rgba(249,115,22,0.18)",
+                                  color: "#fdba74",
+                                  border: "1px solid #f97316",
+                                }}
+                              >
+                                測試佔位底圖（非真實生圖）
+                              </span>
+                            ) : (
+                              <span className="pill pill-green">{realBadgeText}</span>
+                            )}
                             <span className={`pill ${verdictClass}`}>
                               VLM {VLM_VERDICT_LABELS[verdict] ?? (verdict || "待品檢")}
                             </span>
@@ -1386,6 +1416,22 @@ export function VerifyPage() {
                         {backgroundUrl && (
                           <div className="tiny">
                             底圖：<a href={backgroundUrl} target="_blank" rel="noreferrer">查看底圖</a>
+                          </div>
+                        )}
+                        {panelPaths.length > 0 && (
+                          <div className="row">
+                            <span className="tiny">原始插圖：</span>
+                            {panelPaths.map((rel, idx) => (
+                              <a
+                                key={`${rel}-${idx}`}
+                                className="tiny"
+                                href={fileUrl(`campaigns/${brand ?? ""}/${campId ?? ""}/${rel}`)}
+                                target="_blank"
+                                rel="noreferrer"
+                              >
+                                第 {idx + 1} 格
+                              </a>
+                            ))}
                           </div>
                         )}
                         <div className="tiny">

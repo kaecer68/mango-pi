@@ -185,6 +185,16 @@
                 "type": "boolean"
               }
             }
+          },
+          "panel_paths": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "is_mock_placeholder": {
+            "type": "boolean"
           }
         }
       }

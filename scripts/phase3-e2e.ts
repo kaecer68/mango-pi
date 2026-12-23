@@ -113,6 +113,17 @@ function seedFixture(tenantsRoot: string): void {
     path.join(visualDir, "brief_comic_final.png"),
     generateMockPng(1080, 1080, ["#090a0e", "#52f0be", "#eec469"]),
   );
+  for (let i = 0; i < 4; i += 1) {
+    fs.writeFileSync(
+      path.join(visualDir, `brief_comic_panel_${i + 1}.png`),
+      generateMockPng(540, 540, [
+        ["#0f172a", "#52f0be", "#eec469"],
+        ["#1e293b", "#60a5fa", "#f472b6"],
+        ["#312e81", "#a78bfa", "#fbbf24"],
+        ["#3f1d2e", "#fb7185", "#34d399"],
+      ][i]!),
+    );
+  }
   fs.writeFileSync(
     path.join(campDir, "artifacts", "05_art_brief.json"),
     JSON.stringify(
@@ -213,6 +224,7 @@ function seedFixture(tenantsRoot: string): void {
           {
             brief_id: "brief_poster",
             asset_type: "poster",
+            is_mock_placeholder: true,
             master_id: "master_hero_safe",
             derived_from_master_id: "master_hero_safe",
             item_id: "social_1",
@@ -239,13 +251,20 @@ function seedFixture(tenantsRoot: string): void {
           {
             brief_id: "brief_comic",
             asset_type: "comic_4panel",
+            is_mock_placeholder: false,
+            panel_paths: [
+              "artifacts/visual/brief_comic_panel_1.png",
+              "artifacts/visual/brief_comic_panel_2.png",
+              "artifacts/visual/brief_comic_panel_3.png",
+              "artifacts/visual/brief_comic_panel_4.png",
+            ],
             master_id: "master_hero_safe",
             derived_from_master_id: "master_hero_safe",
             item_id: "comic_1",
             source_item_id: "comic_1",
             initial_strategy: "hybrid_bg_plus_layout",
             final_strategy: "hybrid_bg_plus_layout",
-            generator_adapter: "image-mock+layout-playwright",
+            generator_adapter: "image-minimax+layout-playwright",
             background_path: "artifacts/visual/brief_comic_background.png",
             final_path: "artifacts/visual/brief_comic_final.png",
             width: 1080,
@@ -433,6 +452,7 @@ async function main(): Promise<void> {
     await page.locator('[data-verify-node="S5_PRODUCTION"]').click();
     await page.waitForSelector("text=成品預覽與 VLM 品檢", { timeout: 10000 });
     await page.waitForSelector('img[alt*="成品預覽"]', { timeout: 10000 });
+    await page.waitForSelector('a:has-text("第 1 格")', { timeout: 10000 });
     const s5Text = await page.locator("main").innerText();
     if (
       !s5Text.includes("VLM 通過") ||
@@ -441,6 +461,14 @@ async function main(): Promise<void> {
       !s5Text.includes("文字清晰，主體完整。")
     ) {
       throw new Error("Verify S5 未顯示 VLM 燈號、載體標籤或品檢意見");
+    }
+    if (
+      !s5Text.includes("測試佔位底圖（非真實生圖）") ||
+      !s5Text.includes("真實生圖（MiniMax）＋排版") ||
+      !s5Text.includes("第 1 格") ||
+      !s5Text.includes("第 4 格")
+    ) {
+      throw new Error("Verify S5 未顯示真實／佔位徽章或四格原始插圖連結");
     }
     const previewLoaded = await page.locator('img[alt*="成品預覽"]').evaluateAll((imgs) =>
       imgs.every((img) => (img as HTMLImageElement).complete && (img as HTMLImageElement).naturalWidth > 0),

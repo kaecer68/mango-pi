@@ -3,6 +3,7 @@ import path from "node:path";
 import { ConflictError } from "./yaml-guard";
 import { sanitizeErrorMessage } from "./error-sanitize";
 import { CampaignEngine, type CampaignState } from "../engine/state-machine";
+import { resolveImageAdapter } from "../../adapters/image/resolver";
 import type { RoleExecutionEvent } from "./agent-factory";
 import type {
   RunEvent,
@@ -628,6 +629,7 @@ export class RunManager {
       homeSkillsDir: this.homeSkillsDir,
       onEvent: context.onEvent,
       abortSignal: context.abortSignal,
+      imageAdapter: resolveImageAdapter(),
     });
   }
 }

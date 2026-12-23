@@ -34,6 +34,7 @@ import {
 } from "./gates/learning-promoter";
 import { runEvalFile } from "./eval/eval-runner";
 import { loadLocalEnv } from "./runtime/env-loader";
+import { resolveImageAdapter } from "../adapters/image/resolver";
 import { defaultMangoPiDir } from "./runtime/agent-factory";
 
 function tenantsRoot(opts: { root?: string }): string {
@@ -159,7 +160,7 @@ async function main(): Promise<void> {
       if (opts.mode !== "pro" && opts.mode !== "lite") {
         throw new Error(`--mode 只接受 pro 或 lite：${opts.mode}`);
       }
-      const engine = new CampaignEngine({ tenantsRoot: tenantsRoot(opts), registryDir: defaultRegistryDir() });
+      const engine = new CampaignEngine({ tenantsRoot: tenantsRoot(opts), registryDir: defaultRegistryDir(), imageAdapter: resolveImageAdapter() });
       const result = await engine.startCampaign({
         tenantId: opts.tenant,
         brandId: opts.brand,
@@ -179,7 +180,7 @@ async function main(): Promise<void> {
     .requiredOption("--brand <brand>", "品牌 ID")
     .option("--root <tenantsDir>", "租戶資料根目錄")
     .action(async (campId: string, opts: { tenant: string; brand: string; root?: string }) => {
-      const engine = new CampaignEngine({ tenantsRoot: tenantsRoot(opts), registryDir: defaultRegistryDir() });
+      const engine = new CampaignEngine({ tenantsRoot: tenantsRoot(opts), registryDir: defaultRegistryDir(), imageAdapter: resolveImageAdapter() });
       const state = await engine.getCampaignStatus(opts.tenant, opts.brand, campId);
       printJson(summarizeCampaign(state));
     });
@@ -191,7 +192,7 @@ async function main(): Promise<void> {
     .requiredOption("--brand <brand>", "品牌 ID")
     .option("--root <tenantsDir>", "租戶資料根目錄")
     .action(async (campId: string, opts: { tenant: string; brand: string; root?: string }) => {
-      const engine = new CampaignEngine({ tenantsRoot: tenantsRoot(opts), registryDir: defaultRegistryDir() });
+      const engine = new CampaignEngine({ tenantsRoot: tenantsRoot(opts), registryDir: defaultRegistryDir(), imageAdapter: resolveImageAdapter() });
       const state = await engine.resumeCampaign(opts.tenant, opts.brand, campId);
       printJson(summarizeCampaign(state));
     });
@@ -269,7 +270,7 @@ async function main(): Promise<void> {
     .requiredOption("--brand <brand>", "品牌 ID")
     .option("--root <tenantsDir>", "租戶資料根目錄")
     .action(async (campId: string, stage: string, opts: { tenant: string; brand: string; root?: string }) => {
-      const engine = new CampaignEngine({ tenantsRoot: tenantsRoot(opts), registryDir: defaultRegistryDir() });
+      const engine = new CampaignEngine({ tenantsRoot: tenantsRoot(opts), registryDir: defaultRegistryDir(), imageAdapter: resolveImageAdapter() });
       const state = await engine.approveStage(opts.tenant, opts.brand, campId, stage);
       printJson(summarizeCampaign(state));
     });
@@ -282,7 +283,7 @@ async function main(): Promise<void> {
     .requiredOption("--note <text>", "退回原因與修改指示")
     .option("--root <tenantsDir>", "租戶資料根目錄")
     .action(async (campId: string, stage: string, opts: { tenant: string; brand: string; note: string; root?: string }) => {
-      const engine = new CampaignEngine({ tenantsRoot: tenantsRoot(opts), registryDir: defaultRegistryDir() });
+      const engine = new CampaignEngine({ tenantsRoot: tenantsRoot(opts), registryDir: defaultRegistryDir(), imageAdapter: resolveImageAdapter() });
       const state = await engine.reviseStage(opts.tenant, opts.brand, campId, stage, opts.note);
       printJson(summarizeCampaign(state));
     });
@@ -295,7 +296,7 @@ async function main(): Promise<void> {
     .requiredOption("--reason <text>", "強制保留原因")
     .option("--root <tenantsDir>", "租戶資料根目錄")
     .action(async (campId: string, stage: string, opts: { tenant: string; brand: string; reason: string; root?: string }) => {
-      const engine = new CampaignEngine({ tenantsRoot: tenantsRoot(opts), registryDir: defaultRegistryDir() });
+      const engine = new CampaignEngine({ tenantsRoot: tenantsRoot(opts), registryDir: defaultRegistryDir(), imageAdapter: resolveImageAdapter() });
       const state = await engine.forceKeepStage(opts.tenant, opts.brand, campId, stage, opts.reason);
       printJson(summarizeCampaign(state));
     });
