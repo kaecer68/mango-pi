@@ -5,6 +5,10 @@ import type {
   ProviderModelCapability,
   ProviderSnapshotItem,
   ProviderTestResponse,
+  HarnessAssemblySnapshot,
+  HarnessCapabilityDef,
+  HarnessParams,
+  HarnessPresetSummary,
 } from "../../../shared/types";
 import { ApiError, api } from "./api";
 import { useWorkspace } from "./WorkspaceContext";
@@ -12,11 +16,12 @@ import { formatDate, formatUsd, formatNumber } from "./stageMeta";
 import { roleLabel } from "./roleMeta";
 import { IRefresh } from "./icons3";
 
-type SetupTab = "storage" | "models" | "isolation" | "ledger";
+type SetupTab = "storage" | "models" | "harness" | "isolation" | "ledger";
 
 const TABS: Array<{ id: SetupTab; label: string }> = [
   { id: "storage", label: "儲存與備份" },
   { id: "models", label: "模型與供應商" },
+  { id: "harness", label: "Pi 底座裝配" },
   { id: "isolation", label: "客戶隔離與熔斷" },
   { id: "ledger", label: "費用帳本" },
 ];
@@ -42,6 +47,31 @@ const THINKING_OPTIONS = [
   { value: "high", label: "高" },
   { value: "xhigh", label: "最高" },
 ];
+
+const HARNESS_LAYER_LABELS: Record<string, string> = {
+  core: "Core（不可關閉）",
+  context: "Context（情境與記憶）",
+  gates: "Gates（品檢與閘門）",
+  tools: "Tools（工具鏈）",
+  resilience: "Resilience（韌性）",
+};
+
+function defaultHarnessParams(): HarnessParams {
+  return {
+    vlm_min_score: 60,
+    vlm_mode: "blocking",
+    max_auto_revisions: 2,
+    default_risk_appetite: "bold",
+    max_turns_override: null,
+    max_cost_usd_override: null,
+  };
+}
+
+function harnessScopeLabel(scope: string): string {
+  if (scope === "brand") return "品牌覆寫";
+  if (scope === "tenant") return "客戶覆寫";
+  return "引擎預設";
+}
 
 const API_PROTOCOL_OPTIONS = [
   { value: "openai-completions", label: "OpenAI 相容（chat completions）" },
@@ -120,11 +150,11 @@ function capabilityLabel(capability: ProviderModelCapability): string {
 }
 
 export function SetupPage() {
-  const { tenants, roles, selectedTenantId, refreshAll } = useWorkspace();
+  const { tenants, roles, selectedTenantId, selectedBrandId, refreshAll } = useWorkspace();
   const [tab, setTab] = useState<SetupTab>(() => {
     if (typeof window === "undefined") return "storage";
     const param = new URLSearchParams(window.location.search).get("tab");
-    return param === "storage" || param === "models" || param === "isolation" || param === "ledger"
+    return param === "storage" || param === "models" || param === "harness" || param === "isolation" || param === "ledger"
       ? param
       : "storage";
   });
@@ -155,6 +185,17 @@ export function SetupPage() {
   const [slotsBusy, setSlotsBusy] = useState(false);
   const [slotsNotice, setSlotsNotice] = useState<string | null>(null);
   const [slotsError, setSlotsError] = useState<string | null>(null);
+  const [harnessSnapshot, setHarnessSnapshot] = useState<HarnessAssemblySnapshot | null>(null);
+  const [harnessLoading, setHarnessLoading] = useState(false);
+  const [harnessBusy, setHarnessBusy] = useState(false);
+  const [harnessError, setHarnessError] = useState<string | null>(null);
+  const [harnessNotice, setHarnessNotice] = useState<string | null>(null);
+  const [harnessConflict, setHarnessConflict] = useState<string | null>(null);
+  const [harnessScope, setHarnessScope] = useState<"tenant" | "brand">("tenant");
+  const [harnessPresetId, setHarnessPresetId] = useState<string>("full-agency-studio");
+  const [harnessCapabilities, setHarnessCapabilities] = useState<Record<string, boolean>>({});
+  const [harnessParams, setHarnessParams] = useState<HarnessParams>(() => defaultHarnessParams());
+  const [harnessPresetNotice, setHarnessPresetNotice] = useState<string | null>(null);
 
   const applyProviderSnapshot = (snapshot: ProviderCenterSnapshot): void => {
     setProviderSnapshot(snapshot);
@@ -457,6 +498,147 @@ export function SetupPage() {
     }
   };
 
+  const applyHarnessSnapshot = (snapshot: HarnessAssemblySnapshot): void => {
+    setHarnessSnapshot(snapshot);
+    setHarnessPresetId(snapshot.effective.preset_id);
+    setHarnessCapabilities({ ...snapshot.effective.capabilities });
+    setHarnessParams({ ...defaultHarnessParams(), ...snapshot.effective.params });
+  };
+
+  const loadHarness = async (): Promise<void> => {
+    if (!selectedTenantId) return;
+    setHarnessLoading(true);
+    setHarnessError(null);
+    try {
+      const snapshot = await api.getHarnessAssembly(
+        selectedTenantId,
+        selectedBrandId || undefined,
+      );
+      applyHarnessSnapshot(snapshot);
+    } catch (caught) {
+      setHarnessError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setHarnessLoading(false);
+    }
+  };
+
+  const harnessPresetDiffCount = (preset: HarnessPresetSummary): number => {
+    let changes = 0;
+    const catalog = harnessSnapshot?.catalog ?? [];
+    for (const cap of catalog) {
+      if (Boolean(harnessCapabilities[cap.id]) !== Boolean(preset.capabilities[cap.id])) changes += 1;
+    }
+    const keys: Array<keyof HarnessParams> = [
+      "vlm_min_score",
+      "vlm_mode",
+      "max_auto_revisions",
+      "default_risk_appetite",
+      "max_turns_override",
+      "max_cost_usd_override",
+    ];
+    for (const key of keys) {
+      if ((harnessParams[key] ?? null) !== (preset.params[key] ?? null)) changes += 1;
+    }
+    return changes;
+  };
+
+  const applyHarnessPreset = (preset: HarnessPresetSummary): void => {
+    const changes = harnessPresetDiffCount(preset);
+    setHarnessPresetId(preset.id);
+    setHarnessCapabilities({ ...preset.capabilities });
+    setHarnessParams({ ...defaultHarnessParams(), ...preset.params });
+    setHarnessPresetNotice(
+      `已套用範本「${preset.name}」到草稿（與目前草稿差異 ${changes} 項）`,
+    );
+    setHarnessError(null);
+    setHarnessConflict(null);
+  };
+
+  const toggleHarnessCapability = (cap: HarnessCapabilityDef): void => {
+    if (cap.immutable) return;
+    setHarnessCapabilities((prev) => ({
+      ...prev,
+      [cap.id]: !prev[cap.id],
+    }));
+  };
+
+  const updateHarnessParam = (key: keyof HarnessParams, value: unknown): void => {
+    setHarnessParams((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const saveHarness = async (): Promise<void> => {
+    if (!harnessSnapshot || harnessBusy || !selectedTenantId) return;
+    if (harnessScope === "brand" && !selectedBrandId) {
+      setHarnessError("品牌覆寫需要先選擇品牌。");
+      return;
+    }
+    setHarnessBusy(true);
+    setHarnessError(null);
+    setHarnessNotice(null);
+    setHarnessConflict(null);
+    const expected =
+      harnessScope === "brand"
+        ? harnessSnapshot.effective.brand_sha256 ?? undefined
+        : harnessSnapshot.effective.tenant_sha256 ?? undefined;
+    try {
+      const res = await api.updateHarnessAssembly({
+        tenant: selectedTenantId,
+        ...(selectedBrandId ? { brand: selectedBrandId } : {}),
+        scope: harnessScope,
+        preset_id: harnessPresetId,
+        capabilities: harnessCapabilities,
+        params: harnessParams,
+        ...(expected ? { expected_sha256: expected } : {}),
+      });
+      applyHarnessSnapshot(res.snapshot);
+      setHarnessNotice("已儲存 Pi 底座裝配");
+    } catch (caught) {
+      if (caught instanceof ApiError && caught.status === 409) {
+        setHarnessConflict("底座設定已被其他操作修改（409 樂觀鎖衝突）；已重新載入最新設定。");
+        await loadHarness();
+      } else {
+        setHarnessError(caught instanceof Error ? caught.message : String(caught));
+      }
+    } finally {
+      setHarnessBusy(false);
+    }
+  };
+
+  const resetHarness = async (): Promise<void> => {
+    if (!harnessSnapshot || harnessBusy || !selectedTenantId) return;
+    if (harnessScope === "brand" && !selectedBrandId) {
+      setHarnessError("品牌覆寫需要先選擇品牌。");
+      return;
+    }
+    setHarnessBusy(true);
+    setHarnessError(null);
+    setHarnessNotice(null);
+    setHarnessConflict(null);
+    const expected =
+      harnessScope === "brand"
+        ? harnessSnapshot.effective.brand_sha256 ?? undefined
+        : harnessSnapshot.effective.tenant_sha256 ?? undefined;
+    try {
+      const res = await api.resetHarnessAssembly({
+        tenant: selectedTenantId,
+        ...(selectedBrandId ? { brand: selectedBrandId } : {}),
+        scope: harnessScope,
+        ...(expected ? { expected_sha256: expected } : {}),
+      });
+      applyHarnessSnapshot(res.snapshot);
+      setHarnessNotice("已恢復上層預設底座設定");
+    } catch (caught) {
+      if (caught instanceof ApiError && caught.status === 409) {
+        setHarnessConflict("底座設定已被其他操作修改（409 樂觀鎖衝突）；已重新載入最新設定。");
+        await loadHarness();
+      } else {
+        setHarnessError(caught instanceof Error ? caught.message : String(caught));
+      }
+    } finally {
+      setHarnessBusy(false);
+    }
+  };
+
   const loadStorage = async () => {
     try {
       const info = await api.getSetupStorage();
@@ -487,6 +669,12 @@ export function SetupPage() {
       void loadProviderCenter();
     }
   }, [tab]);
+
+  useEffect(() => {
+    if (tab === "harness") {
+      void loadHarness();
+    }
+  }, [tab, selectedTenantId, selectedBrandId]);
 
   const saveStorage = async () => {
     setStorageError(null);
@@ -1280,6 +1468,237 @@ export function SetupPage() {
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {tab === "harness" && (
+        <div className="stack">
+          {harnessError && <div className="banner banner-red"><span>{harnessError}</span></div>}
+          {harnessNotice && <div className="banner banner-green"><span>{harnessNotice}</span></div>}
+          {harnessConflict && <div className="banner banner-amber"><span>{harnessConflict}</span></div>}
+          {harnessLoading && !harnessSnapshot && (
+            <div className="card sub">正在載入 Pi 底座裝配…</div>
+          )}
+          {!selectedTenantId && <div className="card sub">請先選擇客戶後再裝配 Pi 底座。</div>}
+          {harnessSnapshot && (
+            <>
+              <div className="card stack">
+                <div className="between">
+                  <div>
+                    <h2>Pi 底座裝配</h2>
+                    <div className="tiny">
+                      目前生效：<strong>{harnessSnapshot.effective.preset_name}</strong>
+                      （{harnessSnapshot.effective.preset_id}） ｜ 繼承來源：
+                      <span className="pill">{harnessScopeLabel(harnessSnapshot.effective.source_scope)}</span>
+                      {selectedTenantId ? ` ｜ 客戶：${selectedTenantId}` : ""}
+                      {selectedBrandId ? ` ｜ 品牌：${selectedBrandId}` : ""}
+                    </div>
+                  </div>
+                  <button type="button" className="btn btn-sm" onClick={() => void loadHarness()}>
+                    <IRefresh width={13} height={13} /> 重新載入
+                  </button>
+                </div>
+                <div className="banner banner-amber">
+                  <span>安全硬邊界：Core 層 4 個能力（pi_agent_core／sandbox_fs／contract_validator／reviewer_tool_lock）為 immutable，禁止關閉；違反或依賴矛盾會被 API 以 400 拒絕。</span>
+                </div>
+                <div className="row">
+                  <span className="tiny">作用範圍</span>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${harnessScope === "tenant" ? "btn-green" : ""}`}
+                    onClick={() => setHarnessScope("tenant")}
+                  >
+                    目前客戶共用覆寫
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${harnessScope === "brand" ? "btn-green" : ""}`}
+                    onClick={() => setHarnessScope("brand")}
+                    disabled={!selectedBrandId}
+                  >
+                    目前品牌專屬覆寫
+                  </button>
+                  <span className="tiny">寫入層級：{harnessScope === "brand" ? "品牌 harness.yaml" : "客戶 overrides/harness.yaml"}</span>
+                </div>
+              </div>
+
+              <div className="card stack">
+                <div className="between">
+                  <h3>一鍵底座範本（{harnessSnapshot.presets.length}）</h3>
+                  <span className="tiny">點擊範本只會套入草稿，需按下方「儲存裝配」才會落盤</span>
+                </div>
+                {harnessPresetNotice && (
+                  <div className="banner banner-green"><span>{harnessPresetNotice}</span></div>
+                )}
+                <div className="grid-2">
+                  {harnessSnapshot.presets.map((preset) => (
+                    <button
+                      type="button"
+                      key={preset.id}
+                      className="card card-sm stack"
+                      onClick={() => applyHarnessPreset(preset)}
+                      style={{
+                        gap: 6,
+                        textAlign: "left",
+                        cursor: "pointer",
+                        borderColor: harnessPresetId === preset.id ? "var(--accent)" : undefined,
+                      }}
+                    >
+                      <div className="between">
+                        <strong>{preset.name}</strong>
+                        <div className="row">
+                          {preset.is_default && <span className="pill">預設</span>}
+                          {harnessPresetId === preset.id && <span className="pill pill-green">草稿選用</span>}
+                        </div>
+                      </div>
+                      <div className="tiny">{preset.description}</div>
+                      <div className="tiny">
+                        VLM 門檻 {preset.params.vlm_min_score} 分／{preset.params.vlm_mode} ｜ 自動修訂 {preset.params.max_auto_revisions} 次 ｜ 風險 {preset.params.default_risk_appetite}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="card stack">
+                <h3>5 層可插拔能力裝配矩陣</h3>
+                {(["core", "context", "gates", "tools", "resilience"] as const).map((layer) => (
+                  <div className="stack-sm" key={layer}>
+                    <div className="block-tag">{HARNESS_LAYER_LABELS[layer] ?? layer}</div>
+                    {harnessSnapshot.catalog
+                      .filter((cap) => cap.layer === layer)
+                      .map((cap) => {
+                        const enabled = harnessCapabilities[cap.id] !== false;
+                        return (
+                          <div className="check-row" key={cap.id}>
+                            <div>
+                              <div className="row">
+                                <strong>{cap.name}</strong>
+                                <span className="tiny inline-code">{cap.id}</span>
+                                {cap.immutable && <span className="pill">🔒 不可關閉</span>}
+                              </div>
+                              <div className="tiny">{cap.description}</div>
+                              <div className="tiny">
+                                成本影響：{cap.cost_hint}
+                                {cap.depends_on.length > 0 ? ` ｜ 相依：${cap.depends_on.join(" / ")}` : ""}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              className={`btn btn-sm ${enabled ? "btn-green" : ""}`}
+                              disabled={cap.immutable || harnessBusy}
+                              onClick={() => toggleHarnessCapability(cap)}
+                            >
+                              {cap.immutable ? "已鎖定" : enabled ? "已開啟" : "已關閉"}
+                            </button>
+                          </div>
+                        );
+                      })}
+                  </div>
+                ))}
+              </div>
+
+              <div className="card stack">
+                <h3>進階參數</h3>
+                <div className="grid-2">
+                  <div className="field">
+                    <label>VLM 最低合格分數（0–100）</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={harnessParams.vlm_min_score}
+                      onChange={(e) => updateHarnessParam("vlm_min_score", Number(e.target.value))}
+                    />
+                  </div>
+                  <div className="field">
+                    <label>VLM 模式</label>
+                    <select
+                      value={harnessParams.vlm_mode}
+                      onChange={(e) => updateHarnessParam("vlm_mode", e.target.value)}
+                    >
+                      <option value="blocking">blocking（阻擋型）</option>
+                      <option value="warn_only">warn_only（僅警示）</option>
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label>自動退回上限（max_auto_revisions）</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={harnessParams.max_auto_revisions}
+                      onChange={(e) => updateHarnessParam("max_auto_revisions", Number(e.target.value))}
+                    />
+                  </div>
+                  <div className="field">
+                    <label>預設風險胃納</label>
+                    <select
+                      value={harnessParams.default_risk_appetite}
+                      onChange={(e) => updateHarnessParam("default_risk_appetite", e.target.value)}
+                    >
+                      <option value="safe">safe（保守）</option>
+                      <option value="bold">bold（進取）</option>
+                      <option value="wild">wild（破格）</option>
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label>單步回合上限覆寫（留空使用預設）</label>
+                    <input
+                      type="number"
+                      min={1}
+                      placeholder="例如 8"
+                      value={harnessParams.max_turns_override ?? ""}
+                      onChange={(e) =>
+                        updateHarnessParam(
+                          "max_turns_override",
+                          e.target.value === "" ? null : Number(e.target.value),
+                        )
+                      }
+                    />
+                  </div>
+                  <div className="field">
+                    <label>單步費用上限覆寫 USD（留空使用預設）</label>
+                    <input
+                      type="number"
+                      min={0}
+                      step="0.01"
+                      placeholder="例如 0.5"
+                      value={harnessParams.max_cost_usd_override ?? ""}
+                      onChange={(e) =>
+                        updateHarnessParam(
+                          "max_cost_usd_override",
+                          e.target.value === "" ? null : Number(e.target.value),
+                        )
+                      }
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="row">
+                <button
+                  type="button"
+                  className="btn btn-green"
+                  onClick={() => void saveHarness()}
+                  disabled={harnessBusy}
+                >
+                  {harnessBusy ? "儲存中…" : "儲存裝配"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-amber"
+                  onClick={() => void resetHarness()}
+                  disabled={harnessBusy}
+                >
+                  恢復上層預設
+                </button>
+                <span className="tiny">
+                  目前草稿：範本 {harnessPresetId} ｜ 已啟用能力{" "}
+                  {Object.values(harnessCapabilities).filter(Boolean).length} / {harnessSnapshot.catalog.length}
+                </span>
+              </div>
+            </>
+          )}
         </div>
       )}
 

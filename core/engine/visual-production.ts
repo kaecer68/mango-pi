@@ -9,6 +9,11 @@ import { SandboxFs } from "../runtime/sandbox-fs";
 import { composeSkills } from "../runtime/skill-composer";
 import { sanitizeErrorMessage } from "../runtime/error-sanitize";
 import type { RoleExecutionEvent } from "../runtime/agent-factory";
+import {
+  computeCheckpointHash,
+  getCompletedItemCheckpoint,
+  recordItemCheckpoint,
+} from "../runtime/durable-checkpoint";
 import type { PricingTable, CircuitBreakerConfig } from "../runtime/circuit-breaker";
 import { runCheckerGate } from "../gates/checker-gate";
 import { loadRoleOverlay, loadRoleProfile, loadSchemaFile } from "./shared";
@@ -60,6 +65,11 @@ export interface VisualProductionOptions {
   recordToCatalog?: boolean;
   onEvent?: (ev: RoleExecutionEvent) => void;
   abortSignal?: AbortSignal;
+  enableCheckpoints?: boolean;
+  forceRegenerate?: boolean;
+  skipVlm?: boolean;
+  vlmMode?: "blocking" | "warn_only";
+  singleItemResilience?: boolean;
 }
 
 export interface ProductionManifestItem {
@@ -222,6 +232,36 @@ function formatFatalVlmErrorMessage(detail: string): string {
   );
 }
 
+function skippedVlmQa(): VisualQaContract {
+  return {
+    verdict: "PASS",
+    score: 100,
+    summary: "已依目前 Pi 底座設定跳過 VLM 視覺品檢。",
+    text_artifact_detected: false,
+    contrast_ok: true,
+    subject_occluded: false,
+    vlm_tags: ["skipped_by_harness"],
+    issues: [],
+  };
+}
+
+async function runVlmQaMaybe(
+  runtime: VisualProductionRuntime,
+  options: VisualProductionOptions,
+  briefItem: Record<string, any>,
+  briefId: string,
+  imagePath: string,
+  label: string,
+): Promise<{ qa: VisualQaContract; relativePath: string }> {
+  if (options.skipVlm === true) {
+    return {
+      qa: skippedVlmQa(),
+      relativePath: toPosixRelative(options.campaignDir, imagePath),
+    };
+  }
+  return runVlmQa(runtime, options, briefItem, briefId, imagePath, label);
+}
+
 async function runVlmQa(
   runtime: VisualProductionRuntime,
   options: VisualProductionOptions,
@@ -349,7 +389,11 @@ async function runVlmQa(
       return { qa: makeFallbackQa(lastMessage), relativePath };
     }
     if (FATAL_VLM_ERROR_RE.test(lastMessage)) {
-      throw new Error(formatFatalVlmErrorMessage(lastMessage));
+      const message = formatFatalVlmErrorMessage(lastMessage);
+      if (options.vlmMode === "warn_only") {
+        return { qa: makeFallbackQa(message), relativePath };
+      }
+      throw new Error(message);
     }
     if (attemptNo < 2) {
       await new Promise((resolve) => setTimeout(resolve, 500));
@@ -663,6 +707,52 @@ export async function runVisualProduction(
 
       let itemMediaUnits = 0;
       let itemCostUsd = 0;
+      const briefHash = computeCheckpointHash({
+        briefItem,
+        designTokens: options.designTokens ?? {},
+        generator: runtime.imageAdapter.name,
+        skipVlm: options.skipVlm === true,
+        vlmMode: options.vlmMode ?? "blocking",
+      });
+      const checkpointEnabled = options.enableCheckpoints !== false;
+      const recordCheckpoint = (
+        item: ProductionManifestItem,
+        status: "completed" | "failed",
+        artifactPaths: string[],
+      ): void => {
+        if (!checkpointEnabled) return;
+        recordItemCheckpoint(options.campaignDir, "S5_PRODUCTION", {
+          item_id: briefId,
+          input_hash: briefHash,
+          status,
+          artifact_paths: artifactPaths,
+          manifest_item: item as unknown as Record<string, unknown>,
+          updated_at: new Date().toISOString(),
+        });
+      };
+      const recordCompleted = (item: ProductionManifestItem): void => {
+        const paths = [
+          item.final_path,
+          item.background_path,
+          ...(item.panel_paths ?? []),
+        ].filter((value): value is string => typeof value === "string" && value.length > 0);
+        recordCheckpoint(item, "completed", paths);
+      };
+      if (checkpointEnabled && !options.forceRegenerate) {
+        const hit = getCompletedItemCheckpoint(
+          options.campaignDir,
+          "S5_PRODUCTION",
+          briefId,
+          briefHash,
+        );
+        if (hit?.manifest_item) {
+          const summary = `${briefId} · 斷點快取命中`;
+          emitToolStart(options, "visual-production", "checkpoint_hit", summary);
+          manifestItems.push(hit.manifest_item as unknown as ProductionManifestItem);
+          emitToolEnd(options, "visual-production", "checkpoint_hit", true, summary);
+          continue;
+        }
+      }
       try {
       const addCost = (units: number, cost: number): void => {
         itemMediaUnits += units;
@@ -689,7 +779,7 @@ export async function runVisualProduction(
           imageFile,
         );
         addCost(imageResult.render.mediaUnits, imageResult.render.estimatedCostUsd);
-        const qaResult = await runVlmQa(
+        const qaResult = await runVlmQaMaybe(
           runtime,
           options,
           briefItem,
@@ -697,24 +787,24 @@ export async function runVisualProduction(
           imageResult.absPath,
           "direct_final",
         );
-        manifestItems.push(
-          buildItemManifest({
-            briefItem,
-            briefId,
-            initialStrategy,
-            finalStrategy: "direct_image",
-            generatorAdapter: runtime.imageAdapter.name,
-            finalPath: imageResult.relativePath,
-            width,
-            height,
-            aspectRatio,
-            fallbackTriggered: false,
-            qa: qaResult.qa,
-            attempts: 1,
-            mediaUnits: itemMediaUnits,
-            estimatedUsd: itemCostUsd,
-          }),
-        );
+        const directItem = buildItemManifest({
+          briefItem,
+          briefId,
+          initialStrategy,
+          finalStrategy: "direct_image",
+          generatorAdapter: runtime.imageAdapter.name,
+          finalPath: imageResult.relativePath,
+          width,
+          height,
+          aspectRatio,
+          fallbackTriggered: false,
+          qa: qaResult.qa,
+          attempts: 1,
+          mediaUnits: itemMediaUnits,
+          estimatedUsd: itemCostUsd,
+        });
+        manifestItems.push(directItem);
+        recordCompleted(directItem);
         continue;
       }
 
@@ -792,7 +882,7 @@ export async function runVisualProduction(
           finalFile,
           panelAbsPaths,
         );
-        const qaResult = await runVlmQa(
+        const qaResult = await runVlmQaMaybe(
           runtime,
           options,
           briefItem,
@@ -803,27 +893,27 @@ export async function runVisualProduction(
         const totalUnits = params.baseMediaUnits + addedUnits;
         const totalUsd = params.baseCostUsd + addedCost;
         addCost(addedUnits, addedCost);
-        manifestItems.push(
-          buildItemManifest({
-            briefItem,
-            briefId,
-            initialStrategy: params.initialStrategy,
-            finalStrategy: "hybrid_bg_plus_layout",
-            generatorAdapter: `${runtime.imageAdapter.name}+layout-playwright`,
-            ...(backgroundRelativePath ? { backgroundPath: backgroundRelativePath } : {}),
-            ...(panelRelativePaths ? { panelPaths: panelRelativePaths } : {}),
-            finalPath: layoutResult.relativePath,
-            width,
-            height,
-            aspectRatio,
-            fallbackTriggered: params.fallbackTriggered,
-            ...(params.fallbackReason ? { fallbackReason: params.fallbackReason } : {}),
-            qa: qaResult.qa,
-            attempts: params.attempts,
-            mediaUnits: totalUnits,
-            estimatedUsd: totalUsd,
-          }),
-        );
+        const hybridItem = buildItemManifest({
+          briefItem,
+          briefId,
+          initialStrategy: params.initialStrategy,
+          finalStrategy: "hybrid_bg_plus_layout",
+          generatorAdapter: `${runtime.imageAdapter.name}+layout-playwright`,
+          ...(backgroundRelativePath ? { backgroundPath: backgroundRelativePath } : {}),
+          ...(panelRelativePaths ? { panelPaths: panelRelativePaths } : {}),
+          finalPath: layoutResult.relativePath,
+          width,
+          height,
+          aspectRatio,
+          fallbackTriggered: params.fallbackTriggered,
+          ...(params.fallbackReason ? { fallbackReason: params.fallbackReason } : {}),
+          qa: qaResult.qa,
+          attempts: params.attempts,
+          mediaUnits: totalUnits,
+          estimatedUsd: totalUsd,
+        });
+        manifestItems.push(hybridItem);
+        recordCompleted(hybridItem);
       };
 
       if (initialStrategy === "hybrid_bg_plus_layout") {
@@ -860,7 +950,7 @@ export async function runVisualProduction(
         );
         nativeBaseUnits += imageResult.render.mediaUnits;
         nativeBaseCost += imageResult.render.estimatedCostUsd;
-        const qaResult = await runVlmQa(
+        const qaResult = await runVlmQaMaybe(
           runtime,
           options,
           briefItem,
@@ -876,24 +966,24 @@ export async function runVisualProduction(
           }
         } else {
           addCost(imageResult.render.mediaUnits, imageResult.render.estimatedCostUsd);
-          manifestItems.push(
-            buildItemManifest({
-              briefItem,
-              briefId,
-              initialStrategy,
-              finalStrategy: "ai_native_poster",
-              generatorAdapter: runtime.imageAdapter.name,
-              finalPath: imageResult.relativePath,
-              width,
-              height,
-              aspectRatio,
-              fallbackTriggered: false,
-              qa: qaResult.qa,
-              attempts: nativeAttempts,
-              mediaUnits: nativeBaseUnits,
-              estimatedUsd: nativeBaseCost,
-            }),
-          );
+          const nativeItem = buildItemManifest({
+            briefItem,
+            briefId,
+            initialStrategy,
+            finalStrategy: "ai_native_poster",
+            generatorAdapter: runtime.imageAdapter.name,
+            finalPath: imageResult.relativePath,
+            width,
+            height,
+            aspectRatio,
+            fallbackTriggered: false,
+            qa: qaResult.qa,
+            attempts: nativeAttempts,
+            mediaUnits: nativeBaseUnits,
+            estimatedUsd: nativeBaseCost,
+          });
+          manifestItems.push(nativeItem);
+          recordCompleted(nativeItem);
           fallbackNeeded = false;
           // 已完成，跳出 attempt 迴圈
           consecutiveTextArtifacts = 0;
@@ -949,7 +1039,7 @@ export async function runVisualProduction(
         unknownFile,
       );
       addCost(unknownResult.render.mediaUnits, unknownResult.render.estimatedCostUsd);
-      const unknownQa = await runVlmQa(
+      const unknownQa = await runVlmQaMaybe(
         runtime,
         options,
         briefItem,
@@ -957,24 +1047,24 @@ export async function runVisualProduction(
         unknownResult.absPath,
         "fallback_direct",
       );
-      manifestItems.push(
-        buildItemManifest({
-          briefItem,
-          briefId,
-          initialStrategy,
-          finalStrategy: "direct_image",
-          generatorAdapter: runtime.imageAdapter.name,
-          finalPath: unknownResult.relativePath,
-          width,
-          height,
-          aspectRatio,
-          fallbackTriggered: false,
-          qa: unknownQa.qa,
-          attempts: 1,
-          mediaUnits: itemMediaUnits,
-          estimatedUsd: itemCostUsd,
-        }),
-      );
+      const unknownItem = buildItemManifest({
+        briefItem,
+        briefId,
+        initialStrategy,
+        finalStrategy: "direct_image",
+        generatorAdapter: runtime.imageAdapter.name,
+        finalPath: unknownResult.relativePath,
+        width,
+        height,
+        aspectRatio,
+        fallbackTriggered: false,
+        qa: unknownQa.qa,
+        attempts: 1,
+        mediaUnits: itemMediaUnits,
+        estimatedUsd: itemCostUsd,
+      });
+      manifestItems.push(unknownItem);
+      recordCompleted(unknownItem);
       void attemptsBefore;
       } catch (error) {
         if (options.abortSignal?.aborted) throw error;
@@ -982,6 +1072,9 @@ export async function runVisualProduction(
           error instanceof Error ? error.message : String(error),
         );
         if (/\b(401|403)\b|api[ _-]?key|金鑰|unauthorized|forbidden|視覺生產已中止/i.test(message)) {
+          throw error;
+        }
+        if (options.singleItemResilience === false) {
           throw error;
         }
         const fallbackReason = `生圖失敗：${message}`;
@@ -1034,25 +1127,25 @@ export async function runVisualProduction(
           options.campaignDir,
           path.join(outputDir, `${safe}_final.png`),
         );
-        manifestItems.push(
-          buildItemManifest({
-            briefItem: { ...briefItem, asset_type: assetType },
-            briefId,
-            initialStrategy: initialForManifest,
-            finalStrategy: finalForManifest,
-            generatorAdapter: runtime.imageAdapter.name,
-            finalPath: expectedFinalPath,
-            width,
-            height,
-            aspectRatio,
-            fallbackTriggered: true,
-            fallbackReason,
-            qa: failureQa,
-            attempts: 1,
-            mediaUnits: itemMediaUnits,
-            estimatedUsd: itemCostUsd,
-          }),
-        );
+        const failureItem = buildItemManifest({
+          briefItem: { ...briefItem, asset_type: assetType },
+          briefId,
+          initialStrategy: initialForManifest,
+          finalStrategy: finalForManifest,
+          generatorAdapter: runtime.imageAdapter.name,
+          finalPath: expectedFinalPath,
+          width,
+          height,
+          aspectRatio,
+          fallbackTriggered: true,
+          fallbackReason,
+          qa: failureQa,
+          attempts: 1,
+          mediaUnits: itemMediaUnits,
+          estimatedUsd: itemCostUsd,
+        });
+        manifestItems.push(failureItem);
+        recordCheckpoint(failureItem, "failed", []);
       }
     }
 

@@ -824,6 +824,9 @@ export interface HarnessSnapshot {
   locked_truths: string[];
   active_skills: string[];
   hard_boundaries: string[];
+  active_harness_preset?: string;
+  harness_scope?: "engine" | "tenant" | "brand";
+  enabled_capabilities?: string[];
   [key: string]: unknown;
 }
 
@@ -1333,4 +1336,118 @@ export interface ProviderUpdateResponse {
   ok: true;
   config_sha256: string;
   snapshot: ProviderCenterSnapshot;
+}
+
+
+// ── M10B：可插拔 Pi 底座裝配與 Durable Checkpoints ───────────────────────────
+
+export type HarnessLayer = "core" | "context" | "gates" | "tools" | "resilience";
+
+export interface HarnessCapabilityDef {
+  id: string;
+  layer: HarnessLayer;
+  name: string;
+  description: string;
+  immutable: boolean;
+  depends_on: string[];
+  cost_hint: string;
+  default_enabled: boolean;
+  params_schema?: Record<string, unknown>;
+}
+
+export interface HarnessParams {
+  vlm_min_score: number;
+  vlm_mode: "blocking" | "warn_only";
+  max_auto_revisions: number;
+  default_risk_appetite: "safe" | "bold" | "wild";
+  max_turns_override?: number | null;
+  max_cost_usd_override?: number | null;
+  [key: string]: unknown;
+}
+
+export interface HarnessPresetSummary {
+  id: string;
+  name: string;
+  description: string;
+  is_default?: boolean;
+  capabilities: Record<string, boolean>;
+  params: HarnessParams;
+}
+
+export interface HarnessEffectiveConfig {
+  preset_id: string;
+  preset_name: string;
+  source_scope: "engine" | "tenant" | "brand";
+  capabilities: Record<string, boolean>;
+  params: HarnessParams;
+  tenant_sha256: string | null;
+  brand_sha256: string | null;
+  tenant_override_exists: boolean;
+  brand_override_exists: boolean;
+}
+
+export interface HarnessAssemblySnapshot {
+  presets: HarnessPresetSummary[];
+  catalog: HarnessCapabilityDef[];
+  effective: HarnessEffectiveConfig;
+}
+
+export interface HarnessAssemblyUpdatePayload {
+  tenant: string;
+  brand?: string;
+  scope: "tenant" | "brand";
+  preset_id?: string;
+  capabilities?: Record<string, boolean>;
+  params?: Partial<HarnessParams>;
+  expected_sha256?: string;
+  [key: string]: unknown;
+}
+
+export interface HarnessAssemblyUpdateResponse {
+  ok: true;
+  config_sha256: string;
+  snapshot: HarnessAssemblySnapshot;
+}
+
+export interface DurableCheckpointItem {
+  item_id: string;
+  input_hash: string;
+  status: "completed" | "failed";
+  artifact_paths: string[];
+  manifest_item?: Record<string, unknown>;
+  updated_at: string;
+}
+
+export interface DurableCheckpointsFile {
+  version: 1;
+  updated_at: string;
+  stages: Record<string, { items: Record<string, DurableCheckpointItem> }>;
+}
+
+export interface DurableCheckpointItemSummary {
+  item_id: string;
+  status: "completed" | "failed";
+  input_hash: string;
+  artifact_paths: string[];
+  updated_at: string;
+}
+
+export interface DurableCheckpointStageSummary {
+  stage_id: string;
+  completed_count: number;
+  items: DurableCheckpointItemSummary[];
+}
+
+export interface DurableCheckpointsResponse {
+  campaign_id?: string;
+  stages: DurableCheckpointStageSummary[];
+  total_completed: number;
+  [key: string]: unknown;
+}
+
+export interface DurableCheckpointsClearResponse {
+  ok: true;
+  cleared: number;
+  stages: DurableCheckpointStageSummary[];
+  total_completed: number;
 }

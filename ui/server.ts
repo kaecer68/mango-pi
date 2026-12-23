@@ -24,6 +24,7 @@ import { registerHarnessRoutes } from "./api/harness-routes";
 import { registerSetupRoutes } from "./api/setup-routes";
 import { registerAlwaysOnRoutes } from "./api/always-on-routes";
 import { registerProviderRoutes } from "./api/provider-routes";
+import { registerHarnessAssemblyRoutes } from "./api/harness-assembly-routes";
 import { sanitizeErrorMessage } from "./api/utils";
 import type { ApiDeps, HarnessResponder } from "./api/deps";
 import type { SiteProbeFetcher } from "../core/adapters/site-probe";
@@ -477,6 +478,7 @@ export function createUiApp(options: UiServerOptions = {}): Hono {
   registerSetupRoutes(app, apiDeps);
   registerAlwaysOnRoutes(app, apiDeps);
   registerProviderRoutes(app, apiDeps);
+  registerHarnessAssemblyRoutes(app, apiDeps);
 
   const renderLegacyHome = (c: Context) => {
     const tenantIds = workspace.listTenantIds();

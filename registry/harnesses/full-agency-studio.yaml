@@ -1,0 +1,31 @@
+id: full-agency-studio
+name: 全能行銷公司模式
+description: 全能力開啟：雙層品檢、VLM 視覺品檢、斷點續接與完整工具鏈。
+params:
+  vlm_min_score: 60
+  vlm_mode: blocking
+  max_auto_revisions: 2
+  default_risk_appetite: bold
+  max_turns_override: null
+  max_cost_usd_override: null
+capabilities:
+  pi_agent_core: true
+  sandbox_fs: true
+  contract_validator: true
+  reviewer_tool_lock: true
+  brand_non_negotiables: true
+  persuasion_engine: true
+  story_master_tree: true
+  anti_fatigue_memory: true
+  gate1a_deterministic: true
+  checker_dual_review: true
+  vlm_visual_qa: true
+  ogilvy_3tier_risk: true
+  site_probe: true
+  image_generation: true
+  playwright_layout: true
+  video_flow_bridge: true
+  always_on_newsjack: true
+  durable_checkpoints: true
+  step_budget_guard: true
+  single_item_resilience: true

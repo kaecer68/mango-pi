@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   ArtBriefItemDto,
   CampaignDetail,
+  DurableCheckpointsResponse,
   RunInfo,
   StageDetail,
 } from "../../../shared/types";
@@ -168,6 +169,10 @@ export function VerifyPage() {
   const [rejectReason, setRejectReason] = useState("");
   const [rejectError, setRejectError] = useState<string | null>(null);
   const [rejecting, setRejecting] = useState(false);
+  const [checkpoints, setCheckpoints] = useState<DurableCheckpointsResponse | null>(null);
+  const [checkpointBusy, setCheckpointBusy] = useState(false);
+  const [checkpointNotice, setCheckpointNotice] = useState<string | null>(null);
+  const [checkpointError, setCheckpointError] = useState<string | null>(null);
 
   // S3 copy editor
   const [draftPath, setDraftPath] = useState("");
@@ -265,6 +270,63 @@ export function VerifyPage() {
       setSelectedStageId(first);
     }
   }, [selectedCampaign, selectedTenantId, selectedBrandId, selectedCampaignId, selectedStageId, setSelectedStageId]);
+
+  useEffect(() => {
+    if (
+      activeStageId !== "S5_PRODUCTION" ||
+      !selectedTenantId ||
+      !selectedBrandId ||
+      !selectedCampaign
+    ) {
+      setCheckpoints(null);
+      return;
+    }
+    let cancelled = false;
+    setCheckpointError(null);
+    api
+      .getCampaignCheckpoints(
+        selectedTenantId,
+        selectedBrandId,
+        selectedCampaign.campaign_id,
+      )
+      .then((res) => {
+        if (!cancelled) setCheckpoints(res);
+      })
+      .catch((caught) => {
+        if (!cancelled) {
+          setCheckpoints(null);
+          setCheckpointError(caught instanceof Error ? caught.message : String(caught));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeStageId, selectedTenantId, selectedBrandId, selectedCampaignId, selectedCampaign, dataVersion]);
+
+  const clearS5Checkpoints = async (): Promise<void> => {
+    if (!selectedTenantId || !selectedBrandId || !selectedCampaign || checkpointBusy) return;
+    setCheckpointBusy(true);
+    setCheckpointError(null);
+    setCheckpointNotice(null);
+    try {
+      const res = await api.clearCampaignCheckpoints(
+        selectedTenantId,
+        selectedBrandId,
+        selectedCampaign.campaign_id,
+        "S5_PRODUCTION",
+      );
+      setCheckpoints({
+        campaign_id: selectedCampaign.campaign_id,
+        stages: res.stages,
+        total_completed: res.total_completed,
+      });
+      setCheckpointNotice(`已清除 ${res.cleared} 項 S5 斷點快取，下次續跑將重新生成。`);
+    } catch (caught) {
+      setCheckpointError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setCheckpointBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (!selectedTenantId || !selectedBrandId || !selectedCampaign) {
@@ -1305,6 +1367,28 @@ export function VerifyPage() {
           {activeStageId === "S5_PRODUCTION" && stageDetail && (
             <div className="stack">
               <div className="block-tag">成品預覽與 VLM 品檢</div>
+              {checkpointNotice && <div className="banner banner-green"><span>{checkpointNotice}</span></div>}
+              {checkpointError && <div className="banner banner-red"><span>{checkpointError}</span></div>}
+              {(() => {
+                const s5 = checkpoints?.stages?.find((stage) => stage.stage_id === "S5_PRODUCTION");
+                const count = s5?.completed_count ?? 0;
+                if (count <= 0) return null;
+                return (
+                  <div className="banner banner-amber">
+                    <span>
+                      斷點快取：已保存 {count} 項完成品（續跑自動跳過不重費）
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-amber btn-sm"
+                      onClick={() => void clearS5Checkpoints()}
+                      disabled={checkpointBusy}
+                    >
+                      {checkpointBusy ? "清除中…" : "清除快取重跑"}
+                    </button>
+                  </div>
+                );
+              })()}
               {briefNotice && <div className="banner banner-green"><span>{briefNotice}</span></div>}
               {briefError && <div className="banner banner-red"><span>{briefError}</span></div>}
               {productionItems.length === 0 ? (

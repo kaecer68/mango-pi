@@ -1,0 +1,31 @@
+id: copy-master-only
+name: 純故事母本與文案工坊
+description: 專注故事母本與多載體文案，關閉生圖、排版、VLM 與影音橋接（零生圖費）。
+params:
+  vlm_min_score: 60
+  vlm_mode: warn_only
+  max_auto_revisions: 2
+  default_risk_appetite: safe
+  max_turns_override: null
+  max_cost_usd_override: null
+capabilities:
+  pi_agent_core: true
+  sandbox_fs: true
+  contract_validator: true
+  reviewer_tool_lock: true
+  brand_non_negotiables: true
+  persuasion_engine: true
+  story_master_tree: true
+  anti_fatigue_memory: true
+  gate1a_deterministic: true
+  checker_dual_review: true
+  vlm_visual_qa: false
+  ogilvy_3tier_risk: true
+  site_probe: true
+  image_generation: false
+  playwright_layout: false
+  video_flow_bridge: false
+  always_on_newsjack: true
+  durable_checkpoints: true
+  step_budget_guard: true
+  single_item_resilience: true

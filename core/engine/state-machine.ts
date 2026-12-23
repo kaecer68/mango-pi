@@ -47,6 +47,7 @@ import {
 import { CatalogDb } from "../db/catalog-db";
 import { indexAsset } from "../db/asset-indexer";
 import { runVisualProduction } from "./visual-production";
+import { resolveEffectiveHarness } from "../runtime/harness-assembler";
 import { antiFatiguePromptBlock } from "./anti-fatigue";
 import type { RenderAdapter } from "../../adapters/base";
 import type { LayoutRenderer } from "../../adapters/layout/layout-playwright";
@@ -1077,6 +1078,8 @@ export class CampaignEngine {
     const inputHashes = this.collectStageInputHashes(state, sandbox, sources);
     const trace = new TraceLogger(path.join(campaignDir, "trace.jsonl"));
     const tenantDir = this.workspace.tenantDir(state.tenant_id);
+    const brandDir = this.workspace.brandDir(state.tenant_id, state.brand_id);
+    const harness = resolveEffectiveHarness(this.registryDir, tenantDir, brandDir);
     const abortSignal = control?.abortSignal ?? this.abortSignal;
     const onEvent = this.makeStageEventSink(stageDef.id, control?.onEvent);
 
@@ -1133,24 +1136,36 @@ export class CampaignEngine {
       names: skillsToLoad,
     });
     const maxRevisions =
-      stageDef.max_auto_revisions ??
-      pipeline.max_auto_revisions ??
-      this.mktConfig.defaults?.max_auto_revisions ??
-      2;
+      harness.source_scope !== "engine"
+        ? harness.params.max_auto_revisions
+        : stageDef.max_auto_revisions ??
+          pipeline.max_auto_revisions ??
+          this.mktConfig.defaults?.max_auto_revisions ??
+          harness.params.max_auto_revisions ??
+          2;
     const maxGate1aRetries = 2;
     const maxTotalAttempts = maxRevisions + maxGate1aRetries + 1;
     let gate1aBlocks = 0;
     let checkerRevisions = 0;
+    const maxTurnsOverride = harness.capabilities.step_budget_guard
+      ? harness.params.max_turns_override ?? undefined
+      : undefined;
+    const maxCostOverride = harness.capabilities.step_budget_guard
+      ? harness.params.max_cost_usd_override ?? undefined
+      : undefined;
     const breakerConfig = {
       maxTurns:
-        stageDef.max_turns ?? tenant.default_budget?.max_turns ?? DEFAULT_MAKER_MAX_TURNS,
+        maxTurnsOverride ??
+        stageDef.max_turns ??
+        tenant.default_budget?.max_turns ??
+        DEFAULT_MAKER_MAX_TURNS,
       maxTokens: tenant.default_budget?.max_tokens,
-      maxCostUsd: tenant.default_budget?.max_cost_usd,
+      maxCostUsd: maxCostOverride ?? tenant.default_budget?.max_cost_usd,
     };
     const checkerBreakerConfig = {
-      maxTurns: stageDef.checker_max_turns ?? DEFAULT_CHECKER_MAX_TURNS,
+      maxTurns: maxTurnsOverride ?? stageDef.checker_max_turns ?? DEFAULT_CHECKER_MAX_TURNS,
       maxTokens: tenant.default_budget?.max_tokens,
-      maxCostUsd: tenant.default_budget?.max_cost_usd,
+      maxCostUsd: maxCostOverride ?? tenant.default_budget?.max_cost_usd,
     };
 
     const localFeedback: RevisionNote[] = [...stageState.revision_notes];
@@ -1307,7 +1322,16 @@ export class CampaignEngine {
 
       // Gate 1A（0-token 機械檢查）
       let gate1a: GateResult | undefined;
-      if (stageDef.deterministic_gate) {
+      if (stageDef.deterministic_gate && !harness.capabilities.gate1a_deterministic) {
+        stageState.gate_history.push({
+          at: nowIso(),
+          action: "gate1a_skipped_by_harness",
+          source: "engine",
+          verdict: "SKIPPED",
+          note: "已依目前 Pi 底座設定跳過 Gate 1A 機械阻擋（仍保留結構化 schema 驗證）。",
+        });
+      }
+      if (stageDef.deterministic_gate && harness.capabilities.gate1a_deterministic) {
         const documents: Array<{
           path: string;
           content: string;
@@ -1400,7 +1424,15 @@ export class CampaignEngine {
       }
 
       // Gate 1B（獨立 Checker 子會話）
-      if (stageDef.checker_role) {
+      if (stageDef.checker_role && !harness.capabilities.checker_dual_review) {
+        stageState.gate_history.push({
+          at: nowIso(),
+          action: "checker_skipped_by_harness",
+          source: "engine",
+          verdict: "SKIPPED",
+          note: "已依目前 Pi 底座設定跳過 Checker 自動審查，直接進入人工審批。",
+        });
+      } else if (stageDef.checker_role) {
         const checkerProfile = this.resolveRoleProfile(stageDef.checker_role, tenantDir);
         const checkerSkills = stageDef.checker_skills?.length
           ? stageDef.checker_skills
@@ -1605,13 +1637,21 @@ export class CampaignEngine {
     const stageState = state.stages[stageDef.id]!;
     stageState.attempts += 1;
     const brandNonNegotiables = buildBrandNonNegotiables(brand, rules);
+    const tenantDir = this.workspace.tenantDir(state.tenant_id);
+    const brandDir = this.workspace.brandDir(state.tenant_id, state.brand_id);
+    const harness = resolveEffectiveHarness(this.registryDir, tenantDir, brandDir);
+    const maxTurnsOverride = harness.capabilities.step_budget_guard
+      ? harness.params.max_turns_override ?? undefined
+      : undefined;
+    const maxCostOverride = harness.capabilities.step_budget_guard
+      ? harness.params.max_cost_usd_override ?? undefined
+      : undefined;
     const breakerConfig = {
-      maxTurns: tenant.default_budget?.max_turns,
+      maxTurns: maxTurnsOverride ?? tenant.default_budget?.max_turns,
       maxTokens: tenant.default_budget?.max_tokens,
-      maxCostUsd: tenant.default_budget?.max_cost_usd,
+      maxCostUsd: maxCostOverride ?? tenant.default_budget?.max_cost_usd,
     };
     const stageSpecial = this.resolveStageModel(stageDef, pipeline);
-    const tenantDir = this.workspace.tenantDir(state.tenant_id);
 
     if (stageDef.executor === "visual-production") {
       const brief = sources.byName["art_brief"]?.json as Record<string, unknown> | undefined;
@@ -1640,6 +1680,10 @@ export class CampaignEngine {
         recordToCatalog: this.recordToCatalog,
         onEvent,
         abortSignal,
+        enableCheckpoints: harness.capabilities.durable_checkpoints !== false,
+        skipVlm: harness.capabilities.vlm_visual_qa === false,
+        vlmMode: harness.params.vlm_mode,
+        singleItemResilience: harness.capabilities.single_item_resilience !== false,
       });
       const manifest = visualResult.manifest as unknown as Record<string, unknown>;
       const artifactRel = `artifacts/${stageDef.artifact}`;

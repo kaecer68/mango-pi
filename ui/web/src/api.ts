@@ -62,6 +62,11 @@ import type {
   ProviderTestResponse,
   ModelSlotsUpdatePayload,
   ModelSlotsUpdateResponse,
+  HarnessAssemblySnapshot,
+  HarnessAssemblyUpdatePayload,
+  HarnessAssemblyUpdateResponse,
+  DurableCheckpointsResponse,
+  DurableCheckpointsClearResponse,
 } from "../../../shared/types";
 
 export interface AssetDto {
@@ -544,6 +549,65 @@ export const api = {
         : {}),
       body: JSON.stringify(payload),
     });
+  },
+
+  async getHarnessAssembly(
+    tenant?: string,
+    brand?: string,
+  ): Promise<HarnessAssemblySnapshot> {
+    return request<HarnessAssemblySnapshot>(
+      `/api/setup/harness${qs({ tenant, brand })}`,
+    );
+  },
+
+  async updateHarnessAssembly(
+    payload: HarnessAssemblyUpdatePayload,
+  ): Promise<HarnessAssemblyUpdateResponse> {
+    return request<HarnessAssemblyUpdateResponse>("/api/setup/harness", {
+      method: "PUT",
+      ...(payload.expected_sha256
+        ? { headers: { "If-Match": payload.expected_sha256 } }
+        : {}),
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async resetHarnessAssembly(payload: {
+    tenant: string;
+    brand?: string;
+    scope: "tenant" | "brand";
+    expected_sha256?: string;
+  }): Promise<HarnessAssemblyUpdateResponse> {
+    return request<HarnessAssemblyUpdateResponse>("/api/setup/harness/reset", {
+      method: "POST",
+      ...(payload.expected_sha256
+        ? { headers: { "If-Match": payload.expected_sha256 } }
+        : {}),
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async getCampaignCheckpoints(
+    tenant: string,
+    brand: string,
+    campaign: string,
+  ): Promise<DurableCheckpointsResponse> {
+    return request<DurableCheckpointsResponse>(
+      `/api/campaigns/${seg(tenant)}/${seg(brand)}/${seg(campaign)}/checkpoints`,
+    );
+  },
+
+  async clearCampaignCheckpoints(
+    tenant: string,
+    brand: string,
+    campaign: string,
+    stageId: string,
+    itemId?: string,
+  ): Promise<DurableCheckpointsClearResponse> {
+    return request<DurableCheckpointsClearResponse>(
+      `/api/campaigns/${seg(tenant)}/${seg(brand)}/${seg(campaign)}/checkpoints/${seg(stageId)}${qs({ item_id: itemId })}`,
+      { method: "DELETE" },
+    );
   },
 
   async getWorkflows(tenant?: string): Promise<WorkflowsResponse> {

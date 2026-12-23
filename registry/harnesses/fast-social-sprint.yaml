@@ -1,0 +1,31 @@
+id: fast-social-sprint
+name: 極速社群貼文模式
+description: 高速低成本：關閉雙審自動重試，VLM 改為 warn_only 不阻擋。
+params:
+  vlm_min_score: 50
+  vlm_mode: warn_only
+  max_auto_revisions: 1
+  default_risk_appetite: bold
+  max_turns_override: null
+  max_cost_usd_override: null
+capabilities:
+  pi_agent_core: true
+  sandbox_fs: true
+  contract_validator: true
+  reviewer_tool_lock: true
+  brand_non_negotiables: true
+  persuasion_engine: true
+  story_master_tree: true
+  anti_fatigue_memory: true
+  gate1a_deterministic: true
+  checker_dual_review: false
+  vlm_visual_qa: true
+  ogilvy_3tier_risk: true
+  site_probe: true
+  image_generation: true
+  playwright_layout: true
+  video_flow_bridge: true
+  always_on_newsjack: true
+  durable_checkpoints: true
+  step_budget_guard: true
+  single_item_resilience: true

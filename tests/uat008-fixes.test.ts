@@ -359,6 +359,7 @@ describe("UAT-008D 修復：comic_4panel_grid 高對比白字＋純繁中節拍�
         brandNonNegotiables: "品牌：Nordic Roast",
         registryDir: path.join(repoRoot(), "registry"),
         layoutRenderer: { async render() { throw new Error("noop"); } },
+        enableCheckpoints: false,
       }),
     ).rejects.toThrow(/401/);
   });

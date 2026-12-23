@@ -23,6 +23,7 @@ import {
   resolveRolePaths,
 } from "../../core/engine/override-resolver";
 import { ConflictError, updateYamlPreservingComments } from "../../core/runtime/yaml-guard";
+import { resolveEffectiveHarness } from "../../core/runtime/harness-assembler";
 import { runDeterministicGate, type GateResult } from "../../core/gates/deterministic-gate";
 import type { CampaignState } from "../../core/engine/state-machine";
 import type {
@@ -111,7 +112,7 @@ function resolveHarnessRole(
   return "strategist";
 }
 
-function assembleHarnessSnapshot(
+export function assembleHarnessSnapshot(
   deps: ApiDeps,
   input: {
     tenant: string;
@@ -233,6 +234,19 @@ function assembleHarnessSnapshot(
   const forbiddenTools = stringArray(outputRules.forbidden_tools);
   if (forbiddenTools.length > 0) hardBoundaries.push(`禁止工具：${forbiddenTools.join("、")}`);
   if (hardBoundaries.length === 0) hardBoundaries.push("不得捏造未查證事實或對外承諾");
+  let activeHarnessPreset = "full-agency-studio";
+  let harnessScope: "engine" | "tenant" | "brand" = "engine";
+  let enabledCapabilities: string[] = [];
+  try {
+    const effective = resolveEffectiveHarness(deps.registryDir, tenantDir, brandDir);
+    activeHarnessPreset = effective.preset_id;
+    harnessScope = effective.source_scope;
+    enabledCapabilities = Object.entries(effective.capabilities)
+      .filter(([, enabled]) => enabled === true)
+      .map(([id]) => id);
+  } catch {
+    // harness 設定無效時不阻擋既有 harness 快照
+  }
   return {
     role_id: roleId,
     role_name: roleName,
@@ -240,6 +254,9 @@ function assembleHarnessSnapshot(
     locked_truths: lockedTruths,
     active_skills: activeSkills,
     hard_boundaries: hardBoundaries,
+    active_harness_preset: activeHarnessPreset,
+    harness_scope: harnessScope,
+    enabled_capabilities: enabledCapabilities,
   };
 }
 

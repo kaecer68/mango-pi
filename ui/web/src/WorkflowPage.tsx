@@ -5,6 +5,7 @@ import type {
   EditorialPlanResponse,
   NewsjackEvaluateResponse,
   WorkflowsResponse,
+  HarnessAssemblySnapshot,
 } from "../../../shared/types";
 import { api } from "./api";
 import { useWorkspace } from "./WorkspaceContext";
@@ -116,6 +117,7 @@ export function WorkflowPage() {
     dataVersion,
   } = useWorkspace();
   const [data, setData] = useState<WorkflowsResponse | null>(null);
+  const [harnessInfo, setHarnessInfo] = useState<HarnessAssemblySnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<"pipeline" | "loops">("pipeline");
@@ -159,6 +161,25 @@ export function WorkflowPage() {
       cancelled = true;
     };
   }, [selectedTenantId, dataVersion]);
+
+  useEffect(() => {
+    if (!selectedTenantId) {
+      setHarnessInfo(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .getHarnessAssembly(selectedTenantId, selectedBrandId || undefined)
+      .then((res) => {
+        if (!cancelled) setHarnessInfo(res);
+      })
+      .catch(() => {
+        if (!cancelled) setHarnessInfo(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedTenantId, selectedBrandId, dataVersion]);
 
   useEffect(() => {
     if (tab !== "loops" || !selectedTenantId || !selectedBrandId) return;
@@ -320,6 +341,20 @@ export function WorkflowPage() {
       <div className="page-bar">
         <h1>Workflow（商業價值轉譯 {stages.length} 關）</h1>
         <div className="row">
+          {harnessInfo && (
+            <span className="pill">
+              {`Pi 底座：${harnessInfo.effective.preset_name}（${
+                harnessInfo.effective.source_scope === "brand"
+                  ? "品牌覆寫"
+                  : harnessInfo.effective.source_scope === "tenant"
+                    ? "客戶覆寫"
+                    : "引擎預設"
+              }）`}
+            </span>
+          )}
+          <button type="button" className="btn btn-sm" onClick={() => navigate("/setup?tab=harness")}>
+            調整底座
+          </button>
           <button type="button" className="btn btn-grad btn-sm" onClick={() => navigate("/verify")}>
             前往執行與驗收 →
           </button>

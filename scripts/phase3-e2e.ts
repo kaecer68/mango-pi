@@ -583,6 +583,31 @@ async function main(): Promise<void> {
       throw new Error("Team 缺少前往 Setup 設定供應商與模型按鈕");
     }
 
+    // M10B Pi 底座裝配
+    await page.goto(`${handle.url}/setup?tab=harness`, { waitUntil: "networkidle" });
+    await page.waitForSelector("text=Pi 底座裝配", { timeout: 10000 });
+    await page.waitForSelector("text=一鍵底座範本（4）", { timeout: 10000 });
+    for (const layerLabel of ["Core（不可關閉）", "Context（情境與記憶）", "Gates（品檢與閘門）", "Tools（工具鏈）", "Resilience（韌性）"]) {
+      if ((await page.getByText(layerLabel, { exact: true }).count()) < 1) {
+        throw new Error(`Pi 底座裝配缺少能力層：${layerLabel}`);
+      }
+    }
+    await page.getByRole("button", { name: /極速社群貼文模式/ }).click();
+    await page.getByRole("button", { name: "儲存裝配", exact: true }).click();
+    await page.waitForSelector("text=已儲存 Pi 底座裝配", { timeout: 5000 });
+    const harnessFile = path.join(tenantsRoot, "demo-tenant", "overrides", "harness.yaml");
+    if (!fs.existsSync(harnessFile)) throw new Error("M10B 未寫入租戶 harness.yaml");
+    const harnessRaw = fs.readFileSync(harnessFile, "utf8");
+    if (!harnessRaw.includes("fast-social-sprint")) throw new Error("M10B harness.yaml 未套用所選範本");
+    await page.screenshot({ path: path.join(shotsDir, "09-setup-harness-assembly.png") });
+
+    await page.goto(`${handle.url}/workflow`, { waitUntil: "networkidle" });
+    await page.waitForSelector("text=Pi 底座：極速社群貼文模式（客戶覆寫）", { timeout: 10000 });
+    if ((await page.getByRole("button", { name: "調整底座" }).count()) < 1) {
+      throw new Error("Workflow 缺少調整底座按鈕");
+    }
+    await overflow("Workflow harness pill");
+
     // Reload SPA routes directly
     for (const route of ["/team", "/target", "/workflow", "/verify", "/assets", "/setup"]) {
       const resp = await page.goto(`${handle.url}${route}`, { waitUntil: "networkidle" });
@@ -604,7 +629,7 @@ async function main(): Promise<void> {
     if (errors.length > 0) {
       throw new Error(`E2E 出現 console/page error：\n${errors.join("\n")}`);
     }
-    console.log("PHASE3_E2E_PASS", JSON.stringify({ shotsDir, screenshots: ["01-home.png", "02-target-boundary.png", "03-verify-s7.png", "04-verify-s3-m7a.png", "05-assets-tree.png", "06-verify-s5-visual.png", "07-workflow-always-on.png", "08-setup-provider-center.png"], backupFiles: backupFiles.length }));
+    console.log("PHASE3_E2E_PASS", JSON.stringify({ shotsDir, screenshots: ["01-home.png", "02-target-boundary.png", "03-verify-s7.png", "04-verify-s3-m7a.png", "05-assets-tree.png", "06-verify-s5-visual.png", "07-workflow-always-on.png", "08-setup-provider-center.png", "09-setup-harness-assembly.png"], backupFiles: backupFiles.length }));
   } finally {
     await browser.close();
     await handle.close();

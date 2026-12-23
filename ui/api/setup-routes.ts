@@ -95,6 +95,7 @@ function collectTenantFiles(tenantDir: string): string[] {
       for (const rel of [
         "brand.yaml",
         "gate-rules.yaml",
+        "harness.yaml",
         "design-tokens.json",
         "strategy_weights.json",
         "product-marketing.md",
