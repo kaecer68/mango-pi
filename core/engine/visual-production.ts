@@ -428,7 +428,7 @@ export async function runVisualProduction(
       db,
       sandbox: new SandboxFs(campaignDir),
       trace: new TraceLogger(tracePath),
-      imageAdapter: options.imageAdapter ?? new MockImageAdapter(),
+      imageAdapter: options.imageAdapter ?? new MockImageAdapter({ unitCostUsd: 0 }),
       layoutRenderer: options.layoutRenderer ?? new PlaywrightLayoutRenderer(),
       campaignDir,
       outputDir,

@@ -90,6 +90,13 @@ export interface PlaywrightLayoutOptions {
   launchArgs?: string[];
 }
 
+/** 將純文字跳脫 HTML，並把換行或中文分行斜線「／」轉為 <br />，避免斜線直接印在海報上。 */
+export function formatMultilineHtml(raw: unknown): string {
+  return escapeHtml(raw)
+    .replace(/\r?\n/g, "<br />")
+    .replace(/\s*／\s*/g, "<br />");
+}
+
 export function escapeHtml(value: unknown): string {
   return String(value ?? "").replace(/[&<>"']/g, (char) => {
     switch (char) {
@@ -275,10 +282,10 @@ export function buildLayoutHtml(input: LayoutRenderInput): BuiltLayoutHtml {
     typeof input.designTokens?.brand_name === "string" ? input.designTokens.brand_name : "品牌",
   );
   const overlay = item.typography_overlay ?? {};
-  const headline = escapeHtml(
+  const headline = formatMultilineHtml(
     overlay.headline ?? item.visual_concept?.subject ?? "以可驗證的證據，說清楚品牌價值",
   );
-  const subheadline = escapeHtml(overlay.subheadline ?? "");
+  const subheadline = formatMultilineHtml(overlay.subheadline ?? "");
   const ctaBadge = escapeHtml(overlay.cta_badge ?? "");
   const showLogo = overlay.show_logo !== false;
   const topPct = Math.min(40, Math.max(0, item.visual_concept?.safe_zone_top_pct ?? 8));
@@ -327,11 +334,14 @@ export function buildLayoutHtml(input: LayoutRenderInput): BuiltLayoutHtml {
         : alignment === "right"
           ? `linear-gradient(270deg, rgba(0,0,0,0.82) 0%, rgba(0,0,0,0.42) 52%, rgba(0,0,0,0.08) 100%)`
           : `linear-gradient(180deg, rgba(0,0,0,0.35) 0%, rgba(0,0,0,0.76) 100%)`;
+    const scrimLogoHtml = showLogo
+      ? `<div class="brand-logo" style="font-size:${Math.max(18, Math.round(width * 0.022))}px; font-weight:700; letter-spacing:0.04em; color:#f8fafc; text-shadow:0 2px 12px rgba(0,0,0,0.45);">${brandName}</div>`
+      : "";
     body = `
       <div class="fb-bg" style="position:absolute; inset:0; ${bgCss}"></div>
       <div class="fb-scrim" style="position:absolute; inset:0; background:${gradient};"></div>
-      ${logoHtml}
-      <div class="content fb-content" style="padding:${topPx}px ${sidePx}px ${bottomPx}px; ${alignCss}">
+      ${scrimLogoHtml}
+      <div class="content fb-content" style="padding:${topPx}px ${sidePx}px ${bottomPx}px; ${alignCss} color:#f8fafc; text-shadow:0 2px 12px rgba(0,0,0,0.45);">
         <h1 class="headline">${headline}</h1>
         ${subheadline ? `<p class="subheadline">${subheadline}</p>` : ""}
       </div>

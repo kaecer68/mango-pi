@@ -147,6 +147,27 @@ export interface CampaignState {
   stages: Record<string, StageState>;
 }
 
+const CARRIER_TYPE_NAMES = new Set([
+  "social_post",
+  "poster_copy",
+  "carousel_script",
+  "short_video_script",
+  "comic_4panel",
+  "story_master",
+]);
+
+/** 解析 Gate 1A 實際渠道名稱：優先採用 platform，避免模型誤把載體名填入 channel 繞過字數檢查。 */
+export function resolveCopyItemChannel(item: Record<string, unknown>): string | undefined {
+  if (typeof item.platform === "string" && item.platform.trim()) {
+    return item.platform.trim().toLowerCase();
+  }
+  if (typeof item.channel === "string" && item.channel.trim()) {
+    const ch = item.channel.trim().toLowerCase();
+    return CARRIER_TYPE_NAMES.has(ch) ? ch : ch;
+  }
+  return undefined;
+}
+
 export interface CampaignEngineOptions {
   workspace?: Workspace;
   tenantsRoot?: string;
@@ -1308,7 +1329,7 @@ export class CampaignEngine {
             documents.push({
               path: contentPath,
               content: sandbox.readText(contentPath),
-              channel: typeof obj.channel === "string" ? obj.channel : undefined,
+              channel: resolveCopyItemChannel(obj),
               ...(skipChannelLength ? { skipChannelLength: true } : {}),
               ...(carrierType ? { carrierKind: carrierType } : {}),
             });
@@ -2014,7 +2035,7 @@ export class CampaignEngine {
                 : "";
             return contentPath === normalized;
           });
-          if (found && typeof found.channel === "string") channel = found.channel;
+          if (found) channel = resolveCopyItemChannel(found);
           if (found && typeof found.carrier_type === "string") {
             carrierKind = found.carrier_type;
             skipChannelLength =

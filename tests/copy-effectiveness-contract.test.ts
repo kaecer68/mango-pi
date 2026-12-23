@@ -188,7 +188,7 @@ describe("M5 四個 Overlay 與兩條 Pipeline 對齊", () => {
         stages?: Array<{ id?: string; max_turns?: number }>;
       };
       const s3 = (pipeline.stages ?? []).find((s) => s.id === "S3_COPY");
-      expect(s3?.max_turns, `${file} S3_COPY max_turns`).toBe(20);
+      expect(s3?.max_turns, `${file} S3_COPY max_turns`).toBe(28);
     }
 
     const copywriter = readText("registry", "roles", "copywriter", "overlay.md");

@@ -101,7 +101,7 @@ stages:
     deterministic_gate: true
     human_gate: true
     model_alias: creative-copy
-    max_turns: 20
+    max_turns: 28
     instructions: |
       請完成 S3（文案設計）：優先吸收 S1/S2 匯入的正向傳播彈藥（人群、主賣法、證據點、抗拒點、切角與載體指令），再依載體分流撰寫文案。
       1. 每個 copy item 標明 carrier_type（social_post / poster_copy / carousel_script / short_video_script）與渠道，使用 write_draft 寫入 drafts/copy_<item_id>.md，再以 submit_contract 提交索引；每個 copy_items[] 必須填 platform、awareness_stage、single_goal、cold_category_statement、cta_count。
