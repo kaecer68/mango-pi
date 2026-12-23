@@ -43,6 +43,7 @@
             "type": "string",
             "enum": [
               "social_post",
+              "comic_4panel",
               "poster_copy",
               "carousel_script",
               "short_video_script"
@@ -84,6 +85,49 @@
           "variant_group": {
             "type": "string",
             "minLength": 1
+          },
+          "derived_from_master_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "panels": {
+            "type": "array",
+            "minItems": 4,
+            "maxItems": 4,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "panel_no",
+                "beat",
+                "scene_visual",
+                "caption",
+                "dialogue_or_vo"
+              ],
+              "properties": {
+                "panel_no": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 4
+                },
+                "beat": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "scene_visual": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "caption": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "dialogue_or_vo": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
           }
         }
       }
@@ -92,10 +136,88 @@
       "type": "string",
       "enum": [
         "social_post",
+        "comic_4panel",
         "poster_copy",
         "carousel_script",
         "short_video_script"
       ]
+    },
+    "story_masters": {
+      "type": "array",
+      "description": "故事母本：完整場景痛點與損失代價敘事（約 400–600 字），供多載體派生",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "master_id",
+          "content_path"
+        ],
+        "properties": {
+          "master_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "variant_group": {
+            "type": "string",
+            "minLength": 1
+          },
+          "spice_tier": {
+            "type": "string",
+            "enum": [
+              "safe",
+              "bold",
+              "wild"
+            ]
+          },
+          "content_path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "selling_axis": {
+            "type": "string"
+          },
+          "target_scene_id": {
+            "type": "string"
+          },
+          "recommended_derivatives": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "social_post",
+                "comic_4panel",
+                "poster_copy",
+                "short_video_script"
+              ]
+            }
+          },
+          "pillar": {
+            "type": "string"
+          },
+          "perspective_lens": {
+            "type": "string",
+            "enum": [
+              "contrarian",
+              "practitioner",
+              "futurist",
+              "empathy",
+              "simplifier"
+            ]
+          },
+          "source_trigger": {
+            "type": "string",
+            "enum": [
+              "evergreen_scene",
+              "newsjack",
+              "audience_qa",
+              "product_launch"
+            ]
+          },
+          "topic_fingerprint": {
+            "type": "string"
+          }
+        }
+      }
     }
   }
 }

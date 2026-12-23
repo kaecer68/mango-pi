@@ -1018,6 +1018,13 @@ export class CampaignEngine {
       }
     }
     const pointers = collectFilesFromPointers(contract, stageDef.pointer_fields);
+    const storyMasters = Array.isArray(contract.story_masters)
+      ? (contract.story_masters as Array<Record<string, unknown>>)
+      : [];
+    for (const master of storyMasters) {
+      const contentPath = typeof master.content_path === "string" ? master.content_path : "";
+      if (contentPath) paths.push(contentPath);
+    }
     return [...new Set([...paths, ...pointers])];
   }
 
@@ -1206,6 +1213,39 @@ export class CampaignEngine {
       }
 
       const contract = run.contract.data as Record<string, unknown>;
+      const masterList = Array.isArray(contract.story_masters)
+        ? (contract.story_masters as Array<Record<string, unknown>>)
+        : [];
+      for (const master of masterList) {
+        const contentPath = typeof master.content_path === "string" ? master.content_path : "";
+        let invalid = false;
+        let reason = "";
+        try {
+          if (!contentPath || !sandbox.exists(contentPath)) {
+            invalid = true;
+            reason = `故事母本檔案不存在：${contentPath || "(missing)"}`;
+          } else if (!sandbox.readText(contentPath).trim()) {
+            invalid = true;
+            reason = `故事母本檔案為空：${contentPath}`;
+          }
+        } catch {
+          invalid = true;
+          reason = `故事母本檔案無法讀取：${contentPath || "(missing)"}`;
+        }
+        if (invalid) {
+          stageState.status = "halted";
+          stageState.last_error = reason;
+          stageState.gate_history.push({
+            at: nowIso(),
+            action: "run_failed",
+            source: "engine",
+            verdict: "invalid_story_master",
+            note: reason,
+          });
+          this.saveCampaignState(sandbox, state);
+          return;
+        }
+      }
       const artifactRel = `artifacts/${stageDef.artifact}`;
       sandbox.writeJson(artifactRel, contract);
       for (const extra of stageDef.extra_artifacts ?? []) {
@@ -1234,20 +1274,46 @@ export class CampaignEngine {
       // Gate 1A（0-token 機械檢查）
       let gate1a: GateResult | undefined;
       if (stageDef.deterministic_gate) {
-        const documents: Array<{ path: string; content: string; channel?: string }> = [];
+        const documents: Array<{
+          path: string;
+          content: string;
+          channel?: string;
+          skipChannelLength?: boolean;
+          carrierKind?: string;
+        }> = [];
+        const storyMastersForGate = Array.isArray(contract.story_masters)
+          ? (contract.story_masters as Array<Record<string, unknown>>)
+          : [];
+        for (const master of storyMastersForGate) {
+          const contentPath = typeof master.content_path === "string" ? master.content_path : undefined;
+          if (!contentPath) continue;
+          documents.push({
+            path: contentPath,
+            content: sandbox.readText(contentPath),
+            skipChannelLength: true,
+            carrierKind: "story_master",
+          });
+        }
         const copyItems = Array.isArray(contract.copy_items) ? contract.copy_items : [];
         if (copyItems.length > 0) {
           for (const item of copyItems) {
             const obj = item as Record<string, unknown>;
             const contentPath = typeof obj.content_path === "string" ? obj.content_path : undefined;
             if (!contentPath) continue;
+            const carrierType = typeof obj.carrier_type === "string" ? obj.carrier_type : undefined;
+            const skipChannelLength =
+              carrierType === "comic_4panel" ||
+              carrierType === "poster_copy" ||
+              carrierType === "short_video_script";
             documents.push({
               path: contentPath,
               content: sandbox.readText(contentPath),
               channel: typeof obj.channel === "string" ? obj.channel : undefined,
+              ...(skipChannelLength ? { skipChannelLength: true } : {}),
+              ...(carrierType ? { carrierKind: carrierType } : {}),
             });
           }
-        } else {
+        } else if (storyMastersForGate.length === 0) {
           for (const pointer of collectFilesFromPointers(contract, stageDef.pointer_fields)) {
             documents.push({ path: pointer, content: sandbox.readText(pointer) });
           }
@@ -1904,20 +1970,44 @@ export class CampaignEngine {
     assertExpectedSha256(currentContent, expectedSha256, normalized);
 
     let channel: string | undefined;
+    let carrierKind: string | undefined;
+    let skipChannelLength = false;
     if (sandbox.exists("artifacts/04_copy_bundle.json")) {
       try {
         const bundle = sandbox.readJson<Record<string, unknown>>("artifacts/04_copy_bundle.json");
-        const items = Array.isArray(bundle.copy_items)
-          ? (bundle.copy_items as Array<Record<string, unknown>>)
+        const masters = Array.isArray(bundle.story_masters)
+          ? (bundle.story_masters as Array<Record<string, unknown>>)
           : [];
-        const found = items.find((item) => {
+        const isStoryMaster = masters.some((master) => {
           const contentPath =
-            typeof item.content_path === "string"
-              ? item.content_path.replace(/^\.\//, "")
+            typeof master.content_path === "string"
+              ? master.content_path.replace(/^\.\//, "")
               : "";
           return contentPath === normalized;
         });
-        if (found && typeof found.channel === "string") channel = found.channel;
+        if (isStoryMaster) {
+          skipChannelLength = true;
+          carrierKind = "story_master";
+        } else {
+          const items = Array.isArray(bundle.copy_items)
+            ? (bundle.copy_items as Array<Record<string, unknown>>)
+            : [];
+          const found = items.find((item) => {
+            const contentPath =
+              typeof item.content_path === "string"
+                ? item.content_path.replace(/^\.\//, "")
+                : "";
+            return contentPath === normalized;
+          });
+          if (found && typeof found.channel === "string") channel = found.channel;
+          if (found && typeof found.carrier_type === "string") {
+            carrierKind = found.carrier_type;
+            skipChannelLength =
+              carrierKind === "comic_4panel" ||
+              carrierKind === "poster_copy" ||
+              carrierKind === "short_video_script";
+          }
+        }
       } catch {
         // 索引檔無法解析時仍執行無 channel 的 Gate 1A
       }
@@ -1929,7 +2019,15 @@ export class CampaignEngine {
     const gate1a = await runDeterministicGate({
       rules,
       brand,
-      documents: [{ path: normalized, content, channel }],
+      documents: [
+        {
+          path: normalized,
+          content,
+          channel,
+          ...(skipChannelLength ? { skipChannelLength: true } : {}),
+          ...(carrierKind ? { carrierKind } : {}),
+        },
+      ],
       fetcher: this.fetcher,
     });
     if (gate1a.verdict === "BLOCK") {

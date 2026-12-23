@@ -22,6 +22,8 @@ function seedFixture(tenantsRoot: string): void {
   fs.mkdirSync(path.join(campDir, "artifacts"), { recursive: true });
   fs.writeFileSync(path.join(campDir, "inputs", "01_human_intel.json"), JSON.stringify({ target_audience: "小家庭" }, null, 2), "utf8");
   fs.writeFileSync(path.join(campDir, "drafts", "copy_main.md"), "原本安全文案 https://nordic-roast.example/box", "utf8");
+  fs.writeFileSync(path.join(campDir, "drafts", "master_hero_safe.md"), "故事母本 Safe：北歐烘焙體驗盒，把不同產區風味整理成可在家比較的體驗。", "utf8");
+  fs.writeFileSync(path.join(campDir, "drafts", "copy_comic.md"), "四格漫畫：起承轉合。", "utf8");
   fs.writeFileSync(
     path.join(campDir, "artifacts", "02b_positioning.json"),
     JSON.stringify({ product_id: "prod_starter_box", target_segment: "小家庭", positioning_statement: "清楚可核對", top_objections: [] }, null, 2),
@@ -39,7 +41,52 @@ function seedFixture(tenantsRoot: string): void {
   );
   fs.writeFileSync(
     path.join(campDir, "artifacts", "04_copy_bundle.json"),
-    JSON.stringify({ copy_items: [{ content_path: "drafts/copy_main.md", channel: "threads", carrier_type: "social_post" }] }, null, 2),
+    JSON.stringify(
+      {
+        product_id: "prod_starter_box",
+        story_masters: [
+          {
+            master_id: "master_hero_safe",
+            variant_group: "hero_story",
+            spice_tier: "safe",
+            content_path: "drafts/master_hero_safe.md",
+            selling_axis: "use_case",
+            target_scene_id: "S1",
+            recommended_derivatives: ["social_post", "comic_4panel"],
+            pillar: "實用",
+            perspective_lens: "practitioner",
+            source_trigger: "evergreen_scene",
+            topic_fingerprint: "nordic-box-safe",
+          },
+        ],
+        copy_items: [
+          {
+            item_id: "social_1",
+            channel: "threads",
+            carrier_type: "social_post",
+            content_path: "drafts/copy_main.md",
+            derived_from_master_id: "master_hero_safe",
+            spice_tier: "safe",
+            variant_group: "hero_post",
+          },
+          {
+            item_id: "comic_1",
+            channel: "instagram",
+            carrier_type: "comic_4panel",
+            content_path: "drafts/copy_comic.md",
+            derived_from_master_id: "master_hero_safe",
+            panels: [
+              { panel_no: 1, beat: "起", scene_visual: "展會後飯店桌面", caption: "一疊名片", dialogue_or_vo: "今晚先整理" },
+              { panel_no: 2, beat: "承", scene_visual: "手機通訊錄", caption: "名字想不起來", dialogue_or_vo: "我記得他懂風味" },
+              { panel_no: 3, beat: "轉", scene_visual: "抽屜堆滿名片", caption: "機會流失", dialogue_or_vo: "那條線被別人先用掉" },
+              { panel_no: 4, beat: "合", scene_visual: "體驗盒頁面", caption: "用一句話找回", dialogue_or_vo: "現在就試" },
+            ],
+          },
+        ],
+      },
+      null,
+      2,
+    ),
     "utf8",
   );
   const stages: Record<string, unknown> = {
@@ -47,7 +94,7 @@ function seedFixture(tenantsRoot: string): void {
     S1A_PM_MACRO: { status: "approved", role: "pm-macro", attempts: 1, revision_count: 0, input_hashes: {}, output_hashes: {}, output_paths: [], gate_history: [], revision_notes: [] },
     S1B_PM_PRODUCT: { status: "approved", role: "pm-product", attempts: 1, revision_count: 0, input_hashes: {}, output_hashes: {}, output_paths: [], gate_history: [], revision_notes: [] },
     S2_STRATEGY: { status: "approved", role: "strategist", attempts: 1, revision_count: 0, input_hashes: {}, output_hashes: {}, output_paths: [], gate_history: [], revision_notes: [] },
-    S3_COPY: { status: "waiting_gate", role: "copywriter", attempts: 1, revision_count: 0, input_hashes: {}, output_hashes: { "drafts/copy_main.md": "x" }, output_paths: ["drafts/copy_main.md"], gate_history: [], revision_notes: [] },
+    S3_COPY: { status: "waiting_gate", role: "copywriter", artifact: "04_copy_bundle.json", attempts: 1, revision_count: 0, input_hashes: {}, output_hashes: { "drafts/copy_main.md": "x" }, output_paths: ["drafts/copy_main.md"], gate_history: [], revision_notes: [] },
     S4_CREATIVE: { status: "pending", role: "art-director", attempts: 0, revision_count: 0, input_hashes: {}, output_hashes: {}, output_paths: [], gate_history: [], revision_notes: [] },
     S5_PRODUCTION: { status: "pending", role: "visual-production", attempts: 0, revision_count: 0, input_hashes: {}, output_hashes: {}, output_paths: [], gate_history: [], revision_notes: [] },
     S6_VAULT: { status: "pending", role: "asset-indexer", attempts: 0, revision_count: 0, input_hashes: {}, output_hashes: {}, output_paths: [], gate_history: [], revision_notes: [] },
@@ -154,8 +201,19 @@ async function main(): Promise<void> {
       throw new Error("Harness 回填未寫入 intel_bank.json");
     }
 
-    // Verify S7 funnel diagnose
+    // Verify S3 M7A story master / derived grouping
     await page.getByRole("link", { name: "Verify", exact: true }).click();
+    await page.waitForSelector('[data-verify-node="S3_COPY"]');
+    await page.locator('[data-verify-node="S3_COPY"]').click();
+    await page.waitForSelector("text=故事母本（Safe / Bold / Wild）", { timeout: 10000 });
+    await page.waitForSelector("text=多載體派生資產", { timeout: 10000 });
+    const s3GroupText = await page.locator("main").innerText();
+    if (!s3GroupText.includes("master_hero_safe") || !s3GroupText.includes("四格漫畫兼分鏡")) {
+      throw new Error("Verify S3 未顯示故事母本或四格漫畫派生");
+    }
+    await page.screenshot({ path: path.join(shotsDir, "04-verify-s3-m7a.png") });
+
+    // Verify S7 funnel diagnose
     await page.waitForSelector('[data-verify-node="S7"]');
     if ((await page.locator('[data-verify-node="S0_CATALOG"]').count()) < 1) {
       throw new Error("Verify 進度軌缺少 S0_CATALOG 節點");
@@ -171,6 +229,17 @@ async function main(): Promise<void> {
     if (!state.stages.S3_COPY?.needs_attention) throw new Error("S7 診斷未寫入 S3 待處理標記");
     await overflow("Verify S7");
     await page.screenshot({ path: path.join(shotsDir, "03-verify-s7.png") });
+
+    // Assets Story Master Tree
+    await page.getByRole("link", { name: "Assets", exact: true }).click();
+    await page.waitForSelector("text=資產血緣樹（Story Master Tree）", { timeout: 10000 });
+    await page.getByRole("button", { name: "資產血緣樹（Story Master Tree）" }).click();
+    await page.waitForSelector("text=master_hero_safe", { timeout: 10000 });
+    const treeText = await page.locator("main").innerText();
+    if (!treeText.includes("四格漫畫兼分鏡") || !treeText.includes("視角：實戰派")) {
+      throw new Error("Assets 血緣樹未顯示派生載體或視角標籤");
+    }
+    await page.screenshot({ path: path.join(shotsDir, "05-assets-tree.png") });
 
     // Setup sidebar dim + real backup
     await page.getByRole("button", { name: "系統設定與備份" }).click();
@@ -206,7 +275,7 @@ async function main(): Promise<void> {
     if (errors.length > 0) {
       throw new Error(`E2E 出現 console/page error：\n${errors.join("\n")}`);
     }
-    console.log("PHASE3_E2E_PASS", JSON.stringify({ shotsDir, screenshots: ["01-home.png", "02-target-boundary.png", "03-verify-s7.png"], backupFiles: backupFiles.length }));
+    console.log("PHASE3_E2E_PASS", JSON.stringify({ shotsDir, screenshots: ["01-home.png", "02-target-boundary.png", "03-verify-s7.png", "04-verify-s3-m7a.png", "05-assets-tree.png"], backupFiles: backupFiles.length }));
   } finally {
     await browser.close();
     await handle.close();

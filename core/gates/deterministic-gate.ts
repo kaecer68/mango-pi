@@ -7,6 +7,9 @@ export interface GateDocument {
   path?: string;
   content: string;
   channel?: string;
+  /** 故事母本／非社群派生載體：不套用 social_post 的 channel_max_length / hashtag_limit */
+  skipChannelLength?: boolean;
+  carrierKind?: string;
 }
 
 export interface GateCheck {
@@ -216,6 +219,13 @@ export async function runDeterministicGate(options: DeterministicGateOptions): P
     const pathLabel = doc.path;
     const channel = doc.channel ?? options.channel;
     const content = doc.content;
+    const carrierKind = doc.carrierKind;
+    const skipChannelLength =
+      doc.skipChannelLength === true ||
+      carrierKind === "story_master" ||
+      carrierKind === "comic_4panel" ||
+      carrierKind === "poster_copy" ||
+      carrierKind === "short_video_script";
 
     // 1) 零容忍詞（停用舊名）：無否定豁免
     for (const term of zeroToleranceTerms) {
@@ -347,7 +357,7 @@ export async function runDeterministicGate(options: DeterministicGateOptions): P
           channel,
           message: `渠道「${channel}」被 gate-rules 標記為本季禁發`,
         });
-      } else {
+      } else if (!skipChannelLength) {
         const limit = rules.channel_limits?.[channel];
         const length = Array.from(content).length;
         if (limit?.max !== undefined && length > limit.max) {
@@ -372,7 +382,7 @@ export async function runDeterministicGate(options: DeterministicGateOptions): P
         }
       }
       const hashtagLimit = rules.hashtag_limit;
-      if (hashtagLimit !== undefined) {
+      if (hashtagLimit !== undefined && !skipChannelLength) {
         const hashtags = content.match(/(?:^|\s)#[\p{L}\p{N}_]+/gu) ?? [];
         if (hashtags.length > hashtagLimit) {
           add({

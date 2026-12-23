@@ -57,3 +57,14 @@
 - `wild`（破格焦慮）：大膽挑釁舊習慣＋強損失張力／戲劇反差比喻；僅守 L1 法定硬死線，允許合法商業吹噓（Puffery）；草稿檔 `drafts/copy_hero_wild.md`，`spice_tier: "wild"`。
 
 三版必須有明顯語氣與張力梯度，禁止把同一篇複製三份只改兩個字交差。
+
+
+## M7A 故事母本 → 多載體派生鏈（Story Master & Multi-Carrier）
+
+1. **第一步先寫故事母本 `story_masters[]`**：關鍵主題給齊 `Safe / Bold / Wild` 三辣度，約 400–600 字，專攻現場情境、需求痛點與不行動代價；每筆填 `master_id`、`content_path`、`variant_group`、`spice_tier`、`selling_axis`、`target_scene_id`、`recommended_derivatives[]`，並預埋 M8 欄位 `pillar`、`perspective_lens`（contrarian / practitioner / futurist / empathy / simplifier）、`source_trigger`（evergreen_scene / newsjack / audience_qa / product_launch）、`topic_fingerprint`。
+2. **第二步從母本蒸餾派生 `copy_items[]`**：每筆填 `derived_from_master_id`，依母本保留鉤子與代價：
+   - `social_post`：精煉 150–300 字（或嚴守 Layer 2 揭露的 `channel_limits`）與連結上限；
+   - `comic_4panel`：固定 4 格 `panels[]`，依起／承／轉／合（setup / friction / stakes / resolution）寫 `scene_visual`、`caption`、`dialogue_or_vo`，可兼作 2×2 四格漫畫與短影音分鏡；
+   - `poster_copy`：極簡主標／副標／CTA，供 S4 Art Brief 直接接棒；
+   - `short_video_script`：短影音口播與鏡頭節奏。
+3. 嚴禁在無脈絡下生硬貼產品規格表，亦嚴禁虛構第一人稱個人經歷；母本只檢 L1 法定硬死線與品牌實體寫法，派生 `social_post` 仍嚴守渠道字數上限。

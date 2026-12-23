@@ -1,10 +1,50 @@
 import { useEffect, useMemo, useState } from "react";
 import type { AssetDto } from "./api";
+import type { AssetTreeResponse, StoryMasterTreeDto } from "../../../shared/types";
 import { api } from "./api";
 import { useWorkspace } from "./WorkspaceContext";
 import { useRouter } from "./router";
 import { roleLabel } from "./roleMeta";
 import { formatDate, formatUsd } from "./stageMeta";
+
+const CARRIER_LABELS: Record<string, string> = {
+  social_post: "社群短貼文",
+  comic_4panel: "四格漫畫兼分鏡",
+  poster_copy: "海報字案",
+  short_video_script: "短影音口播",
+  carousel_script: "輪播腳本",
+};
+
+const SPICE_LABELS: Record<string, string> = {
+  safe: "穩健 Safe",
+  bold: "進攻 Bold",
+  wild: "破格 Wild",
+};
+
+const LENS_LABELS: Record<string, string> = {
+  contrarian: "反直覺",
+  practitioner: "實戰派",
+  futurist: "趨勢派",
+  empathy: "共情故事",
+  simplifier: "極簡拆解",
+};
+
+const TRIGGER_LABELS: Record<string, string> = {
+  evergreen_scene: "長青場景",
+  newsjack: "時事借勢",
+  audience_qa: "受眾提問",
+  product_launch: "新品推廣",
+};
+
+const AXIS_LABELS: Record<string, string> = {
+  product_feature: "產品功能",
+  use_case: "應用場景",
+  pain_anxiety: "痛點代價",
+  ideology: "品牌理念",
+};
+
+const LENS_OPTIONS = ["all", "contrarian", "practitioner", "futurist", "empathy", "simplifier"];
+const CARRIER_OPTIONS = ["all", "social_post", "comic_4panel", "poster_copy", "short_video_script", "carousel_script"];
 
 function stageIdsFromLineage(asset: AssetDto): string[] {
   const found = new Set<string>();
@@ -43,6 +83,12 @@ export function AssetsPage() {
   const [commercialOnly, setCommercialOnly] = useState(false);
   const [roleFallbackNote, setRoleFallbackNote] = useState<string | null>(null);
   const [ratingAssetId, setRatingAssetId] = useState<number | null>(null);
+  const [view, setView] = useState<"gallery" | "tree">("gallery");
+  const [tree, setTree] = useState<AssetTreeResponse | null>(null);
+  const [treeLoading, setTreeLoading] = useState(false);
+  const [treeError, setTreeError] = useState<string | null>(null);
+  const [treeCarrierFilter, setTreeCarrierFilter] = useState("all");
+  const [treeLensFilter, setTreeLensFilter] = useState("all");
 
   useEffect(() => {
     if (!selectedTenantId) {
@@ -67,6 +113,44 @@ export function AssetsPage() {
       cancelled = true;
     };
   }, [selectedTenantId, dataVersion]);
+
+  useEffect(() => {
+    if (!selectedTenantId) {
+      setTree(null);
+      return;
+    }
+    let cancelled = false;
+    setTreeLoading(true);
+    setTreeError(null);
+    api
+      .getAssetTree(selectedTenantId)
+      .then((data) => {
+        if (!cancelled) setTree(data);
+      })
+      .catch((caught) => {
+        if (!cancelled) setTreeError(caught instanceof Error ? caught.message : String(caught));
+      })
+      .finally(() => {
+        if (!cancelled) setTreeLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedTenantId, dataVersion]);
+
+  const treeMasters = useMemo<StoryMasterTreeDto[]>(() => {
+    const list = tree?.trees ?? tree?.masters ?? [];
+    return list
+      .filter((master) => treeLensFilter === "all" || master.perspective_lens === treeLensFilter)
+      .map((master) => ({
+        ...master,
+        derivatives: (master.derivatives ?? []).filter(
+          (derivative) =>
+            treeCarrierFilter === "all" || derivative.carrier_type === treeCarrierFilter,
+        ),
+      }))
+      .filter((master) => treeCarrierFilter === "all" || (master.derivatives ?? []).length > 0);
+  }, [tree, treeCarrierFilter, treeLensFilter]);
 
   const types = useMemo(() => {
     const set = new Set<string>();
@@ -129,11 +213,179 @@ export function AssetsPage() {
     navigate("/verify");
   };
 
+  const viewToggle = (
+    <div className="tabs" style={{ margin: 0 }}>
+      <button
+        type="button"
+        className={`tab-btn ${view === "gallery" ? "active" : ""}`}
+        onClick={() => setView("gallery")}
+      >
+        畫廊
+      </button>
+      <button
+        type="button"
+        className={`tab-btn ${view === "tree" ? "active" : ""}`}
+        onClick={() => setView("tree")}
+      >
+        資產血緣樹（Story Master Tree）
+      </button>
+    </div>
+  );
+
+  if (view === "tree") {
+    return (
+      <div className="stack">
+        <div className="page-bar">
+          <h1>{selectedRole ? `Assets ・ ${roleLabel(selectedRole)}` : "Assets"}</h1>
+          <div className="row">
+            {viewToggle}
+            <span className="tiny">故事母本 → 派生文案 → 視覺成品</span>
+          </div>
+        </div>
+        {treeError && <div className="banner banner-red"><span>{treeError}</span></div>}
+        {treeLoading && !tree && <div className="card sub">正在載入資產血緣樹…</div>}
+        <div className="between">
+          <div className="tabs" style={{ margin: 0 }}>
+            {CARRIER_OPTIONS.map((kind) => (
+              <button
+                type="button"
+                key={kind}
+                className={`tab-btn ${treeCarrierFilter === kind ? "active" : ""}`}
+                onClick={() => setTreeCarrierFilter(kind)}
+              >
+                {kind === "all" ? "全部載體" : CARRIER_LABELS[kind] ?? kind}
+              </button>
+            ))}
+          </div>
+          <div className="row">
+            <span className="tiny">視角</span>
+            <select
+              aria-label="篩選 perspective_lens"
+              value={treeLensFilter}
+              onChange={(e) => setTreeLensFilter(e.target.value)}
+              style={{ width: "auto" }}
+            >
+              {LENS_OPTIONS.map((lens) => (
+                <option key={lens} value={lens}>
+                  {lens === "all" ? "全部視角" : (LENS_LABELS[lens] ?? lens)}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+        <div className="stack">
+          {treeMasters.map((master) => {
+            const key = `${String(master.campaign_id ?? "")}:${master.master_id}`;
+            const derivatives = master.derivatives ?? [];
+            return (
+              <div className="card stack" key={key}>
+                <div className="between">
+                  <div className="row">
+                    <strong>{master.master_id}</strong>
+                    {master.spice_tier && (
+                      <span className="pill">{SPICE_LABELS[master.spice_tier] ?? master.spice_tier}</span>
+                    )}
+                    {master.pillar && (
+                      <span className="pill" title={master.topic_fingerprint ? `去重指紋：${master.topic_fingerprint}` : undefined}>
+                        支柱：{master.pillar}
+                      </span>
+                    )}
+                    {master.perspective_lens && (
+                      <span className="pill">
+                        視角：{LENS_LABELS[master.perspective_lens] ?? master.perspective_lens}
+                      </span>
+                    )}
+                    {master.source_trigger && (
+                      <span className="pill">
+                        來源：{TRIGGER_LABELS[master.source_trigger] ?? master.source_trigger}
+                      </span>
+                    )}
+                  </div>
+                  <span className="tiny">{String(master.campaign_id ?? "")} ｜ {String(master.brand_id ?? "")}</span>
+                </div>
+                <div className="tiny" title={master.topic_fingerprint ? `去重指紋：${master.topic_fingerprint}` : undefined}>
+                  賣法軸：{AXIS_LABELS[String(master.selling_axis ?? "")] ?? String(master.selling_axis ?? "—")} ｜ 觸發情境：{String(master.target_scene_id ?? "—")}
+                  {master.variant_group ? ` ｜ 主題組：${String(master.variant_group)}` : ""}
+                  {master.topic_fingerprint ? ` ｜ 指紋：${String(master.topic_fingerprint)}` : ""}
+                </div>
+                {master.content && (
+                  <div className="sub" style={{ whiteSpace: "pre-wrap", maxHeight: 150, overflowY: "auto" }}>
+                    {String(master.content).slice(0, 280)}
+                  </div>
+                )}
+                <div className="grid-2">
+                  {derivatives.map((derivative, idx) => {
+                    const carrier = String(derivative.carrier_type ?? "");
+                    const panels = Array.isArray(derivative.panels)
+                      ? (derivative.panels as Array<Record<string, unknown>>)
+                      : [];
+                    return (
+                      <div className="card card-sm stack" key={`${String(derivative.item_id ?? idx)}-${idx}`} style={{ gap: 5 }}>
+                        <div className="between">
+                          <strong>{String(derivative.item_id ?? derivative.content_path ?? "derivative")}</strong>
+                          <span className="pill">{CARRIER_LABELS[carrier] ?? (carrier || "文案")}</span>
+                        </div>
+                        <div className="tiny">
+                          來源母本：{String(derivative.derived_from_master_id ?? master.master_id)} ｜ 平台：{String(derivative.platform ?? derivative.channel ?? "—")}
+                          {derivative.spice_tier ? ` ｜ ${SPICE_LABELS[String(derivative.spice_tier)] ?? String(derivative.spice_tier)}` : ""}
+                        </div>
+                        {carrier === "comic_4panel" && panels.length === 4 && (
+                          <div className="grid-2">
+                            {panels.map((panel, panelIdx) => (
+                              <div className="card card-sm stack" key={panelIdx} style={{ gap: 2 }}>
+                                <div className="tiny">
+                                  第 {String(panel.panel_no ?? panelIdx + 1)} 格 ｜ {String(panel.beat ?? "")}
+                                </div>
+                                <strong>{String(panel.caption ?? "")}</strong>
+                                <div className="tiny">{String(panel.scene_visual ?? "")}</div>
+                                <div className="sub">{String(panel.dialogue_or_vo ?? "")}</div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {derivative.content && (
+                          <div className="sub" style={{ whiteSpace: "pre-wrap", maxHeight: 120, overflowY: "auto" }}>
+                            {String(derivative.content).slice(0, 220)}
+                          </div>
+                        )}
+                        <div className="tiny inline-code">{String(derivative.content_path ?? "")}</div>
+                      </div>
+                    );
+                  })}
+                  {derivatives.length === 0 && (
+                    <div className="sub">此母本尚無符合篩選條件的派生資產。</div>
+                  )}
+                </div>
+                {Array.isArray(master.visual_assets) && master.visual_assets.length > 0 && (
+                  <div className="stack-sm">
+                    <span className="block-tag">視覺成品</span>
+                    {master.visual_assets.map((asset, idx) => (
+                      <div className="tiny inline-code" key={`${String(asset.id ?? idx)}-${idx}`}>
+                        {String(asset.file_path ?? "")} ｜ {String(asset.status ?? "")} ｜ 分數 {String(asset.human_score ?? "—")}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          {!treeLoading && treeMasters.length === 0 && (
+            <div className="card empty-card">
+              <div>目前尚無故事母本或符合篩選條件的派生資產。</div>
+              <div className="sub">S3 產出 story_masters 與派生文案後，血緣樹會自動出現在這裡。</div>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="stack">
       <div className="page-bar">
         <h1>{selectedRole ? `Assets ・ ${roleLabel(selectedRole)}` : "Assets"}</h1>
         <div className="row">
+          {viewToggle}
           <span className="tiny">真實素材庫（catalog.db）</span>
         </div>
       </div>

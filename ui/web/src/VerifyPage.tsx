@@ -13,6 +13,42 @@ import { roleStageId } from "./roleMeta";
 import { funnelMetricLabel, humanizeFunnelText, stagePlainLabel } from "./stageMeta";
 import { ICheck, IPlay, IRefresh, IStop } from "./icons3";
 
+const CARRIER_LABELS: Record<string, string> = {
+  social_post: "社群短貼文",
+  comic_4panel: "四格漫畫兼分鏡",
+  poster_copy: "海報字案",
+  short_video_script: "短影音口播",
+  carousel_script: "輪播腳本",
+};
+
+const SPICE_LABELS: Record<string, string> = {
+  safe: "穩健 Safe",
+  bold: "進攻 Bold",
+  wild: "破格 Wild",
+};
+
+const LENS_LABELS: Record<string, string> = {
+  contrarian: "反直覺",
+  practitioner: "實戰派",
+  futurist: "趨勢派",
+  empathy: "共情故事",
+  simplifier: "極簡拆解",
+};
+
+const TRIGGER_LABELS: Record<string, string> = {
+  evergreen_scene: "長青場景",
+  newsjack: "時事借勢",
+  audience_qa: "受眾提問",
+  product_launch: "新品推廣",
+};
+
+const AXIS_LABELS: Record<string, string> = {
+  product_feature: "產品功能",
+  use_case: "應用場景",
+  pain_anxiety: "痛點代價",
+  ideology: "品牌理念",
+};
+
 const TRACK = [
   { code: "S0", short: "盤點", stageId: "S0_CATALOG", label: "網站與商品結構盤點" },
   { code: "S1", short: "方向", stageId: "S1A_PM_MACRO", label: "市場方向與戰場邊界" },
@@ -452,11 +488,34 @@ export function VerifyPage() {
       const current = (stageDetail?.drafts ?? []).find((d) => d.path === draftPath);
       const res = await api.updateCopyDraft(ten, brand, campId, draftPath, draftContent, current?.sha256);
       const verdict = String((res.gate1a as { verdict?: string } | undefined)?.verdict ?? "PASS");
-      setDraftNotice(
-        verdict === "BLOCK"
-          ? "已儲存，但 Gate 1A 回報 BLOCK，請立即修正。"
-          : `已儲存並通過 Gate 1A（${verdict}）`,
+      const artifact = (stageDetail?.artifact ?? {}) as Record<string, unknown>;
+      const masters = Array.isArray(artifact.story_masters)
+        ? (artifact.story_masters as Array<Record<string, unknown>>)
+        : [];
+      const items = Array.isArray(artifact.copy_items)
+        ? (artifact.copy_items as Array<Record<string, unknown>>)
+        : [];
+      const selectedMaster = masters.find(
+        (master) =>
+          String(master.content_path ?? "").replace(/^\.\//, "") === draftPath.replace(/^\.\//, ""),
       );
+      if (selectedMaster) {
+        const masterId = String(selectedMaster.master_id ?? "");
+        const affected = items
+          .filter((item) => String(item.derived_from_master_id ?? "") === masterId)
+          .map((item) => String(item.item_id ?? ""));
+        setDraftNotice(
+          verdict === "BLOCK"
+            ? "已儲存母本，但 Gate 1A 回報 BLOCK，請立即修正。"
+            : `已儲存故事母本；受影響派生項需同步重新檢核：${affected.join("、") || "（尚無派生）"}`,
+        );
+      } else {
+        setDraftNotice(
+          verdict === "BLOCK"
+            ? "已儲存，但 Gate 1A 回報 BLOCK，請立即修正。"
+            : `已儲存並通過 Gate 1A（${verdict}）`,
+        );
+      }
       await refreshEverything();
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 422) {
@@ -475,6 +534,11 @@ export function VerifyPage() {
   const copyItems = Array.isArray(artifactObj.copy_items)
     ? (artifactObj.copy_items as Array<Record<string, unknown>>)
     : [];
+  const storyMasters = Array.isArray(artifactObj.story_masters)
+    ? (artifactObj.story_masters as Array<Record<string, unknown>>)
+    : [];
+  const draftByPath = (path: string) =>
+    (stageDetail?.drafts ?? []).find((d) => d.path === path)?.content ?? "";
   const briefItems = Array.isArray(artifactObj.brief_items)
     ? (artifactObj.brief_items as ArtBriefItemDto[])
     : [];
@@ -854,6 +918,135 @@ export function VerifyPage() {
               </div>
               {draftNotice && <div className="banner banner-green"><span>{draftNotice}</span></div>}
               {draftError && <div className="banner banner-red"><span>{draftError}</span></div>}
+              {storyMasters.length > 0 && (
+                <div className="card card-sm stack">
+                  <div className="between">
+                    <span className="block-tag">故事母本（Safe / Bold / Wild）</span>
+                    <span className="tiny">共 {storyMasters.length} 份</span>
+                  </div>
+                  <div className="grid-3">
+                    {storyMasters.map((master) => {
+                      const masterId = String(master.master_id ?? "");
+                      const path = String(master.content_path ?? "").replace(/^\.\//, "");
+                      const spiceTier = String(master.spice_tier ?? "");
+                      const selected = draftPath === path;
+                      const recommended = Array.isArray(master.recommended_derivatives)
+                        ? (master.recommended_derivatives as unknown[]).map(String)
+                        : [];
+                      const affected = copyItems
+                        .filter((item) => String(item.derived_from_master_id ?? "") === masterId)
+                        .map((item) => String(item.item_id ?? ""));
+                      return (
+                        <div
+                          className="card card-sm stack"
+                          key={masterId}
+                          style={{
+                            gap: 6,
+                            ...(selected ? { borderColor: "var(--accent, #52f0be)" } : {}),
+                          }}
+                        >
+                          <div className="between">
+                            <strong>{masterId}</strong>
+                            <span className="pill">{SPICE_LABELS[spiceTier] ?? (spiceTier || "母本")}</span>
+                          </div>
+                          <div className="tiny">
+                            賣法軸：{AXIS_LABELS[String(master.selling_axis ?? "")] ?? String(master.selling_axis ?? "—")} ｜ 觸發情境：{String(master.target_scene_id ?? "—")}
+                          </div>
+                          {recommended.length > 0 && (
+                            <div className="row">
+                              {recommended.map((kind) => (
+                                <span className="pill" key={kind}>{CARRIER_LABELS[kind] ?? kind}</span>
+                              ))}
+                            </div>
+                          )}
+                          {Boolean(master.pillar || master.perspective_lens || master.source_trigger || master.topic_fingerprint) && (
+                            <div className="row">
+                              {Boolean(master.pillar) && (
+                                <span className="pill" title={master.topic_fingerprint ? `去重指紋：${String(master.topic_fingerprint)}` : undefined}>
+                                  支柱：{String(master.pillar)}
+                                </span>
+                              )}
+                              {Boolean(master.perspective_lens) && (
+                                <span className="pill">
+                                  視角：{LENS_LABELS[String(master.perspective_lens)] ?? String(master.perspective_lens)}
+                                </span>
+                              )}
+                              {Boolean(master.source_trigger) && (
+                                <span className="pill">
+                                  來源：{TRIGGER_LABELS[String(master.source_trigger)] ?? String(master.source_trigger)}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                          {Boolean(master.topic_fingerprint) && (
+                            <div className="tiny" style={{ opacity: 0.65 }} title={`去重指紋：${String(master.topic_fingerprint)}`}>
+                              指紋：{String(master.topic_fingerprint)}
+                            </div>
+                          )}
+                          <div className="sub" style={{ whiteSpace: "pre-wrap", maxHeight: 110, overflowY: "auto" }}>
+                            {draftByPath(path).slice(0, 220) || "（母本內容尚未載入）"}
+                          </div>
+                          <div className="between">
+                            <span className="tiny">派生：{affected.join("、") || "—"}</span>
+                            <button type="button" className="btn btn-sm" onClick={() => selectDraft(path)}>
+                              {selected ? "編輯中" : "微調母本"}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+              {copyItems.length > 0 && (
+                <div className="card card-sm stack">
+                  <div className="between">
+                    <span className="block-tag">多載體派生資產</span>
+                    <span className="tiny">共 {copyItems.length} 項</span>
+                  </div>
+                  <div className="grid-2">
+                    {copyItems.map((item, idx) => {
+                      const path = String(item.content_path ?? "").replace(/^\.\//, "");
+                      const carrier = String(item.carrier_type ?? "");
+                      const panels = Array.isArray(item.panels)
+                        ? (item.panels as Array<Record<string, unknown>>)
+                        : [];
+                      return (
+                        <div className="card card-sm stack" key={`${String(item.item_id ?? idx)}-${path}`} style={{ gap: 6 }}>
+                          <div className="between">
+                            <strong>{String(item.item_id ?? path)}</strong>
+                            <span className="pill">{CARRIER_LABELS[carrier] ?? (carrier || "文案")}</span>
+                          </div>
+                          <div className="tiny">
+                            來源母本：{String(item.derived_from_master_id ?? "—")} ｜ 平台：{String(item.platform ?? item.channel ?? "—")}
+                            {item.spice_tier ? ` ｜ 辣度：${SPICE_LABELS[String(item.spice_tier)] ?? String(item.spice_tier)}` : ""}
+                          </div>
+                          {carrier === "comic_4panel" && panels.length === 4 && (
+                            <div className="grid-2">
+                              {panels.map((panel, panelIdx) => (
+                                <div className="card card-sm stack" key={panelIdx} style={{ gap: 3 }}>
+                                  <div className="tiny">
+                                    第 {String(panel.panel_no ?? panelIdx + 1)} 格 ｜ {String(panel.beat ?? "")}
+                                  </div>
+                                  <strong>{String(panel.caption ?? "")}</strong>
+                                  <div className="tiny">{String(panel.scene_visual ?? "")}</div>
+                                  <div className="sub">{String(panel.dialogue_or_vo ?? "")}</div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                          <div className="between">
+                            <span className="tiny inline-code">{path}</span>
+                            <button type="button" className="btn btn-sm" onClick={() => selectDraft(path)}>
+                              開啟派生草稿
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
               {(stageDetail.drafts ?? []).length > 0 ? (
                 <>
                   <div className="tabs">

@@ -1043,6 +1043,170 @@ export function createUiApp(options: UiServerOptions = {}): Hono {
     return c.json({ ok: true, tenant, filters, assets });
   });
 
+  app.get("/api/assets/:tenant/tree", (c) => {
+    const tenant = requireParam(c, "tenant", "tenant");
+    const tenantDir = path.join(tenantsRoot, tenant);
+    if (!fs.existsSync(path.join(tenantDir, "tenant.yaml"))) {
+      return c.json({ ok: false, error: `找不到租戶：${tenant}` }, 404);
+    }
+    const allAssets = queryAssets(tenant, {}).assets;
+    const trees: Array<Record<string, unknown>> = [];
+    const campaigns: Array<Record<string, unknown>> = [];
+    const campaignsRoot = path.join(tenantDir, "campaigns");
+    const readDraftText = (campDir: string, rel: unknown): string | undefined => {
+      if (typeof rel !== "string" || !rel.trim()) return undefined;
+      const normalized = rel.replace(/^\.\//, "");
+      if (path.isAbsolute(normalized) || normalized.includes("\0")) return undefined;
+      const abs = path.resolve(campDir, normalized);
+      const root = path.resolve(campDir);
+      if (!abs.startsWith(root + path.sep)) return undefined;
+      try {
+        return fs.existsSync(abs) && fs.statSync(abs).isFile()
+          ? fs.readFileSync(abs, "utf8")
+          : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+    if (fs.existsSync(campaignsRoot)) {
+      for (const brandEntry of fs.readdirSync(campaignsRoot, { withFileTypes: true })) {
+        if (!brandEntry.isDirectory() || brandEntry.name.startsWith(".")) continue;
+        const brandId = brandEntry.name;
+        const brandCampaignsDir = path.join(campaignsRoot, brandId);
+        for (const campEntry of fs.readdirSync(brandCampaignsDir, { withFileTypes: true })) {
+          if (!campEntry.isDirectory() || campEntry.name.startsWith(".")) continue;
+          const campaignId = campEntry.name;
+          const campDir = path.join(brandCampaignsDir, campaignId);
+          const bundlePath = path.join(campDir, "artifacts", "04_copy_bundle.json");
+          if (!fs.existsSync(bundlePath)) continue;
+          let bundle: Record<string, unknown> = {};
+          try {
+            const parsed = JSON.parse(fs.readFileSync(bundlePath, "utf8")) as unknown;
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              bundle = parsed as Record<string, unknown>;
+            }
+          } catch {
+            bundle = {};
+          }
+          let campaignName: string | undefined;
+          try {
+            const statePath = path.join(campDir, "campaign_state.json");
+            if (fs.existsSync(statePath)) {
+              const state = JSON.parse(fs.readFileSync(statePath, "utf8")) as Record<string, unknown>;
+              if (typeof state.name === "string") campaignName = state.name;
+            }
+          } catch {
+            // campaign name is optional
+          }
+          const mastersRaw = Array.isArray(bundle.story_masters)
+            ? (bundle.story_masters as Array<Record<string, unknown>>)
+            : [];
+          const copyItemsRaw = Array.isArray(bundle.copy_items)
+            ? (bundle.copy_items as Array<Record<string, unknown>>)
+            : [];
+          const campAssets = allAssets.filter(
+            (asset) => asset.campaign_id === campaignId && asset.brand_id === brandId,
+          );
+          const assetMatchesItem = (asset: AssetRecord, itemId: string): boolean => {
+            const lineage = (asset.lineage ?? {}) as Record<string, unknown>;
+            return (
+              lineage.item_id === itemId ||
+              lineage.copy_item_id === itemId ||
+              asset.brief_id === itemId
+            );
+          };
+          const assetMatchesMaster = (asset: AssetRecord, masterId: string): boolean => {
+            const lineage = (asset.lineage ?? {}) as Record<string, unknown>;
+            return (
+              lineage.master_id === masterId ||
+              lineage.derived_from_master_id === masterId ||
+              lineage.story_master_id === masterId
+            );
+          };
+          const buildDerivative = (item: Record<string, unknown>) => {
+            const itemId = typeof item.item_id === "string" ? item.item_id : "";
+            const itemAssets = itemId
+              ? campAssets.filter((asset) => assetMatchesItem(asset, itemId))
+              : [];
+            return {
+              ...item,
+              ...(readDraftText(campDir, item.content_path) !== undefined
+                ? { content: readDraftText(campDir, item.content_path) }
+                : {}),
+              tenant_id: tenant,
+              brand_id: brandId,
+              campaign_id: campaignId,
+              visual_assets: itemAssets,
+              assets: itemAssets,
+            };
+          };
+          const masterIds = new Set(
+            mastersRaw
+              .map((master) => (typeof master.master_id === "string" ? master.master_id : ""))
+              .filter(Boolean),
+          );
+          const masterTrees = mastersRaw.map((master) => {
+            const masterId = typeof master.master_id === "string" ? master.master_id : "";
+            const derivatives = copyItemsRaw
+              .filter((item) => item.derived_from_master_id === masterId)
+              .map((item) => buildDerivative(item));
+            const derivativeIds = new Set(
+              copyItemsRaw
+                .filter((item) => item.derived_from_master_id === masterId)
+                .map((item) => (typeof item.item_id === "string" ? item.item_id : ""))
+                .filter(Boolean),
+            );
+            const masterAssets = campAssets.filter(
+              (asset) =>
+                assetMatchesMaster(asset, masterId) ||
+                [...derivativeIds].some((itemId) => assetMatchesItem(asset, itemId)),
+            );
+            return {
+              ...master,
+              ...(readDraftText(campDir, master.content_path) !== undefined
+                ? { content: readDraftText(campDir, master.content_path) }
+                : {}),
+              tenant_id: tenant,
+              brand_id: brandId,
+              campaign_id: campaignId,
+              ...(campaignName ? { campaign_name: campaignName } : {}),
+              derivatives,
+              visual_assets: masterAssets,
+              assets: masterAssets,
+            };
+          });
+          const unlinked = copyItemsRaw
+            .filter((item) => {
+              const linked = typeof item.derived_from_master_id === "string" ? item.derived_from_master_id : "";
+              return !linked || !masterIds.has(linked);
+            })
+            .map((item) => buildDerivative(item));
+          trees.push(...masterTrees);
+          campaigns.push({
+            campaign_id: campaignId,
+            brand_id: brandId,
+            ...(campaignName ? { campaign_name: campaignName } : {}),
+            masters: masterTrees,
+            unlinked_copy_items: unlinked,
+            visual_assets: campAssets,
+            assets: campAssets,
+          });
+        }
+      }
+    }
+    return c.json({
+      ok: true,
+      tenant,
+      trees,
+      tree: trees,
+      masters: trees,
+      story_masters: trees,
+      campaigns,
+      visual_assets: allAssets,
+      assets: allAssets,
+    });
+  });
+
   app.post("/api/assets/:tenant/:assetId/rate", async (c) => {
     const tenant = requireParam(c, "tenant", "tenant");
     const assetIdRaw = c.req.param("assetId") ?? "";

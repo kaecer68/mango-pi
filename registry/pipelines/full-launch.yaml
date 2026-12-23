@@ -111,6 +111,8 @@ stages:
       5. 依 marketing-psychology 與四維賣法寫作切換器（Axis-Specific Persuasion Formula）決定每篇敘事：product_feature / ideology / use_case / pain_anxiety；把產品講清楚只是 60 分底線，依 post_briefs 的 selling_axis、stakes_if_ignored、emotional_shift 寫出場景觸感與真實代價。
       6. 明確切開「真實損失代價（Real Stakes / Cost of Inaction，鼓勵）」與「虛假威脅恐嚇（Fear-Mongering，禁止）」；不捏造災難、假倒數、假名額或誇大威脅。文案將由 copy-auditor 以 persuasion_scorecard 四軸檢核，任一軸 < 4 會強制 REVISE。
       7. 一題三辣度（Safe / Bold / Wild）平行提案：當品牌 risk_appetite 為 bold 或 wild 時，最核心第 1 則主打社群貼文（variant_group: hero_post）要產出 safe（drafts/copy_hero_safe.md）、bold（drafts/copy_hero_bold.md）、wild（drafts/copy_hero_wild.md）三個獨立版本並標記 spice_tier；wild 版允許 Puffery 與高張力，只守 L1 法定硬死線。
+      8. M7A 故事母本 → 多載體派生鏈：先產出 story_masters[]（400–600 字，關鍵主題 Safe / Bold / Wild，填 master_id、content_path、variant_group、spice_tier、selling_axis、target_scene_id、recommended_derivatives[] 與 M8 預埋 pillar / perspective_lens / source_trigger / topic_fingerprint），再從母本蒸餾 copy_items[] 並填 derived_from_master_id：social_post（150–300 字或嚴守 channel_limits）、comic_4panel（固定 4 格 panels[] 起／承／轉／合，兼短影音分鏡）、poster_copy（極簡主副標＋CTA）、short_video_script。母本不套 social_post 短文上限，派生 social_post 仍嚴守渠道字數。
+      9. copy-auditor 需同時檢核母本 4 軸 persuasion_scorecard 與派生一致性（derived_from_master_id、panels 4 格節拍、載體差異）。
   - id: S4_CREATIVE
     name: 視覺構想與 Art Brief
     role: art-director

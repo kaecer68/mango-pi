@@ -49,6 +49,7 @@ import type {
   TargetProbeResponse,
   CustomRoleCreateRequest,
   RolePatchFields,
+  AssetTreeResponse,
 } from "../../../shared/types";
 
 export interface AssetDto {
@@ -589,6 +590,10 @@ export const api = {
       `/api/assets/${seg(tenant)}${qs(query)}`,
     );
     return data.assets ?? [];
+  },
+
+  async getAssetTree(tenant: string): Promise<AssetTreeResponse> {
+    return request<AssetTreeResponse>(`/api/assets/${seg(tenant)}/tree`);
   },
 
   async rateAsset(

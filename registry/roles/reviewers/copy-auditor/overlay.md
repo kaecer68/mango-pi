@@ -40,3 +40,10 @@
 - 確認三版確有明顯語氣與張力梯度（Safe 零爭議、Bold 強場景＋真實損失代價、Wild 大膽挑釁舊習慣＋戲劇反差比喻），不可把同一篇複製三份只改兩個字交差。
 - `wild` 版不得因「張力強、驚嘆號或合法商業吹噓（Puffery）」被誤判為恐嚇而退回；只抓 L1 法定硬死線（假事實、假數據、假經歷、違法宣稱）與真實證據缺口。
 - 仍需遵守 L1 法定硬死線與 `persuasion_scorecard` 四軸 1–5 分門檻；任一軸 < 4 一律 `REVISE`。
+
+
+## M7A 故事母本與派生一致性審查
+
+- 同時檢核 `story_masters[]` 母本的 4 軸說服力（`clarity` / `scene_immersion` / `stakes_tension` / `action_drive`，以 `persuasion_scorecard` 記錄，任一軸 < 4 一律 `REVISE`）與派生一致性。
+- 每筆派生 `copy_items[]` 必須有 `derived_from_master_id` 指向存在的母本，且母本 `recommended_derivatives` 與實際派生載體相符；檢核 `social_post` 是否忠實保留母本鉤子與代價、是否嚴守渠道字數與最多 1 條連結，不得又退回功能說明書。
+- 檢核 `comic_4panel` 的 `panels[]` 固定 4 格且具起／承／轉／合節拍（setup / friction / stakes / resolution）、`poster_copy` 極簡主副標＋CTA、`short_video_script` 口播節奏；並檢核 M8 預埋欄位（`pillar` / `perspective_lens` / `source_trigger` / `topic_fingerprint`）是否合理。

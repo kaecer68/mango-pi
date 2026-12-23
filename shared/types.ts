@@ -895,3 +895,90 @@ export interface RestoreBackupResponse {
   restored_files: number;
   skipped_files: number;
 }
+
+
+export type StoryMasterPerspectiveLens =
+  | "contrarian"
+  | "practitioner"
+  | "futurist"
+  | "empathy"
+  | "simplifier";
+
+export type StoryMasterSourceTrigger =
+  | "evergreen_scene"
+  | "newsjack"
+  | "audience_qa"
+  | "product_launch";
+
+export interface StoryMasterDerivativeDto {
+  item_id?: string;
+  channel?: string;
+  platform?: string;
+  carrier_type?: string;
+  content_path?: string;
+  content?: string;
+  derived_from_master_id?: string;
+  spice_tier?: "safe" | "bold" | "wild" | string;
+  variant_group?: string;
+  panels?: Array<Record<string, unknown>>;
+  visual_assets?: StoryMasterTreeVisualAssetDto[];
+  [key: string]: unknown;
+}
+
+export interface StoryMasterTreeVisualAssetDto {
+  id?: number;
+  file_path?: string;
+  media_type?: string;
+  asset_type?: string | null;
+  status?: string;
+  human_score?: number | null;
+  commercial_cleared?: boolean;
+  campaign_id?: string | null;
+  brand_id?: string;
+  lineage?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export interface StoryMasterTreeDto {
+  master_id: string;
+  content_path: string;
+  content?: string;
+  variant_group?: string;
+  spice_tier?: "safe" | "bold" | "wild" | string;
+  selling_axis?: string;
+  target_scene_id?: string;
+  recommended_derivatives?: string[];
+  pillar?: string;
+  perspective_lens?: StoryMasterPerspectiveLens | string;
+  source_trigger?: StoryMasterSourceTrigger | string;
+  topic_fingerprint?: string;
+  tenant_id?: string;
+  brand_id?: string;
+  campaign_id?: string;
+  campaign_name?: string;
+  derivatives: StoryMasterDerivativeDto[];
+  visual_assets?: StoryMasterTreeVisualAssetDto[];
+  [key: string]: unknown;
+}
+
+export interface StoryMasterTreeCampaignDto {
+  campaign_id: string;
+  brand_id: string;
+  campaign_name?: string;
+  masters: StoryMasterTreeDto[];
+  unlinked_copy_items: StoryMasterDerivativeDto[];
+  visual_assets?: StoryMasterTreeVisualAssetDto[];
+  [key: string]: unknown;
+}
+
+export interface AssetTreeResponse {
+  ok: true;
+  tenant: string;
+  trees: StoryMasterTreeDto[];
+  tree?: StoryMasterTreeDto[];
+  masters: StoryMasterTreeDto[];
+  story_masters: StoryMasterTreeDto[];
+  campaigns: StoryMasterTreeCampaignDto[];
+  visual_assets: StoryMasterTreeVisualAssetDto[];
+  [key: string]: unknown;
+}
