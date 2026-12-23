@@ -1,6 +1,6 @@
 # M7 實作規劃：故事母本 → 多載體派生資產鏈 ＆ 視覺出圖端到端（M7A / M7B）
 
-> 對應憲法：[CONSTITUTION-SSOT.md](./CONSTITUTION-SSOT.md) 第三節 S4、第八節 8.5。
+> 對應憲法：[CONSTITUTION-SSOT.md](./CONSTITUTION-SSOT.md) 第三節 S4、第八節 8.5 與 8.6。
 > 零污染原則：本規格僅定義開源引擎通用契約與範例（以虛構品牌 `nordic-roast` / `sample-brand` 為示意），不夾雜任何特定客戶或單一專案資訊。
 
 ---
@@ -31,6 +31,11 @@ M7 將把交付架構切分為兩段可獨立驗收的里程碑：
    - `selling_axis`（可選，string，對應 S1B/S2 四維賣法）
    - `target_scene_id`（可選，string，對應 S1B `trigger_scenes[].scene_id`）
    - `recommended_derivatives`（可選，string[]，enum：`social_post` | `comic_4panel` | `poster_copy` | `short_video_script`）
+   - **M8 反重複與常態週期預埋欄位（4 個皆可選，零破壞性，供未來 M8 直接消費、零返工）**：
+     - `pillar`（可選，string，對應品牌內容支柱）
+     - `perspective_lens`（可選，enum：`contrarian` | `practitioner` | `futurist` | `empathy` | `simplifier`）
+     - `source_trigger`（可選，enum：`evergreen_scene` | `newsjack` | `audience_qa` | `product_launch`）
+     - `topic_fingerprint`（可選，string，簡短去重指紋，供 M8 反重複記憶庫冷卻比對）
 2. 擴充 `copy_items[]`：
    - `carrier_type` 枚舉新增 `"comic_4panel"`（同步更新頂層 `carrier_type` 枚舉）。
    - 新增可選 `derived_from_master_id`（string，指向 `story_masters[].master_id`）。
@@ -81,19 +86,20 @@ M7 將把交付架構切分為兩段可獨立驗收的里程碑：
 
 1. **`VerifyPage.tsx`（S3 區塊）**：
    - 分組顯示：
-     - **上方區塊：「故事母本（Safe / Bold / Wild）」** — 卡片並列切換三辣度，標示 `selling_axis`、`target_scene_id`、推薦派生載體，並支援線上直接微調母本文字。
+     - **上方區塊：「故事母本（Safe / Bold / Wild）」** — 卡片並列切換三辣度，標示 `selling_axis`、`target_scene_id`、推薦派生載體，若填有 `pillar`、`perspective_lens`、`source_trigger` 亦以精簡標籤呈現，並支援線上直接微調母本文字。
      - **母本修改提示**：儲存母本修改後，清楚提示哪些掛載該 `master_id` 的派生資產（短貼文／四格漫畫／海報字案）建議同步重新蒸餾或檢核。
      - **下方區塊：「多載體派生資產」** — 依 `derived_from_master_id` 標示來源母本與載體標籤（社群短貼文／四格漫畫兼分鏡／海報字案／短影音口播），`comic_4panel` 以 2×2 四格預覽卡呈現起承轉合。
 2. **`AssetsPage.tsx` ＋ `ui/api/`（母本與派生資產樹）**：
-   - 新增「**資產血緣樹（Story Master Tree）**」視圖切換：將已核准的 S3 故事母本作為樹根，底下展開對應的 `social_post`、`comic_4panel`（四格分鏡）、`poster_copy` 與後續 S5/S6 視覺渲染成品。
-   - 支援依載體類型篩選、人類評分與標記狀態，讓「故事母本 → 派生文案／分鏡 → 圖片成品」在同一個 Assets 庫中一目了然、可跨檔期複用。
+   - 新增「**資產血緣樹（Story Master Tree）**」視圖切換：將已核准的 S3 故事母本作為樹根（若有填 `pillar`、`perspective_lens`、`source_trigger` 同步顯示標籤），底下展開對應的 `social_post`、`comic_4panel`（四格分鏡）、`poster_copy` 與後續 S5/S6 視覺渲染成品。
+   - 支援依載體類型與 `perspective_lens`（5 視角）篩選、人類評分與標記狀態，讓「故事母本 → 派生文案／分鏡 → 圖片成品」在同一個 Assets 庫中一目了然、可跨檔期複用。
    - API 保持唯讀掃描與既有 `catalog.db` 向後相容，不破壞既有資產清單。
 
 ### 5. M7A 驗收標準
 - 新增 `tests/m7a-asset-derivation.test.ts`，覆蓋：
   1. `copy_bundle.schema.json` 向後相容（舊格式 PASS、新 `story_masters` + `comic_4panel` PASS、缺格或無效 `spice_tier` FAIL）。
-  2. Gate 1A 分流：500 字 `story_master` 不被 `channel_max_length: 300` 阻擋；同長度的 `social_post` 仍被 `BLOCK`；`story_master` 命中 L1 `banned_words` 仍被 `BLOCK`。
-  3. API 回傳母本與派生血緣關聯，前端 `ui/web` build 與 `tsc` 通過。
+  2. M8 預埋欄位驗證：合法 `pillar` / `perspective_lens` / `source_trigger` / `topic_fingerprint` PASS；非法 `perspective_lens` 或 `source_trigger` FAIL。
+  3. Gate 1A 分流：500 字 `story_master` 不被 `channel_max_length: 300` 阻擋；同長度的 `social_post` 仍被 `BLOCK`；`story_master` 命中 L1 `banned_words` 仍被 `BLOCK`。
+  4. API 回傳母本與派生血緣關聯，前端 `ui/web` build 與 `tsc` 通過。
 - 零污染檢查輸出 `ZERO_POLLUTION_OK`。
 - `npm run typecheck && npm run build && npm test` 全數通過。
 - `phase3-e2e` 腳本驗證 Verify S3 母本／派生分組與 Assets 血緣樹視圖正常渲染且無 console error。
@@ -127,3 +133,12 @@ M7 將把交付架構切分為兩段可獨立驗收的里程碑：
 - 新增對應 `comic_4panel_grid` Playwright 渲染測試與 `art_brief` Schema 測試。
 - `npm run typecheck && npm run build && npm test` 全綠。
 - 真實端到端產物（短貼文、海報 PNG、四格漫畫 PNG）經業主親眼確認可用後，才宣告 M7 結案。
+
+---
+
+## 後續銜接：M8（Always-On 常態週期內容與借勢引擎）定位摘要
+
+M8 將直接建構在 M7A 的 **4 個預埋欄位** 與 **Assets 資產血緣樹** 之上（無需破壞性重構）：
+1. **編輯日曆與內容支柱排班（Editorial Cadence）**：定義品牌 3–5 個內容支柱與週一至週日的 3H／70-20-10 配比，強制輪換 `perspective_lens`。
+2. **14 天反重複記憶庫（Anti-Fatigue Ledger）**：於每次週期生成前自動查詢 Assets 血緣樹近 14 天的 `pillar`、`target_scene_id`、`selling_axis`、`perspective_lens` 與 `topic_fingerprint`，組裝成 Exclude List 注入 Prompt。
+3. **每日／每週時事借勢雷達（`registry/loops/daily-trend-newsjack.yaml`）**：擷取產業與關鍵字熱點訊號，經相關度與危機禁蹭過濾後，指定單一 `perspective_lens` 產出「借勢版故事母本」（`source_trigger: "newsjack"`），無縫交給既有 S3→S5 派生管線。
