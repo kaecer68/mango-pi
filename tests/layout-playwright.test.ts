@@ -255,4 +255,52 @@ describe("UAT-009-FIX layout：JPEG 存成 .png 的 magic bytes 與單引號 dat
     expect(hashRed).not.toBe(hashBlue);
     expect(parseImageDimensions(fs.readFileSync(redOut))).toEqual({ width: 540, height: 675 });
   }, 40000);
+
+  it("淺色品牌渲染 floating_card dark_glass 保持白字；typographic_hero 防重疊且淺色 kicker 自動切深色", () => {
+    const lightTokens = {
+      brand_name: "Light Brand",
+      theme: {
+        bg: "#f5f5f5",
+        surface: "#ffffff",
+        surface2: "#f5f5f5",
+        fg: "#0f172a",
+        muted: "#64748b",
+        accent: "#0d9488",
+        accent_fg: "#ffffff",
+        gold: "#d97706",
+      },
+    };
+    const floating = buildLayoutHtml({
+      item: {
+        brief_id: "AB-DARK-GLASS",
+        layout_grammar: { family: "floating_card", surface_style: "dark_glass" },
+        typography_overlay: { headline: "高對比測試", subheadline: "深色玻璃卡應為白字", show_logo: true },
+      },
+      designTokens: lightTokens,
+      outputPath: "/tmp/unused-fc.png",
+      width: 1080,
+      height: 1350,
+    });
+    const fcCardMatch = floating.html.match(/class="fc-card" style="([^"]+)"/)?.[1] ?? "";
+    expect(fcCardMatch).toContain("color: #f8fafc");
+    expect(fcCardMatch).not.toContain("color: #0f172a");
+    expect(floating.html).toContain('class="brand-logo" style="font-size:24px; font-weight:700; letter-spacing:0.04em; color:#f8fafc;');
+
+    const hero = buildLayoutHtml({
+      item: {
+        brief_id: "AB-HERO",
+        layout_grammar: { family: "typographic_hero", alignment: "left", accent_variant: "secondary" },
+        typography_overlay: { headline: "不重疊標題", subheadline: "副標題不該壓到右圖", show_logo: true },
+      },
+      designTokens: lightTokens,
+      outputPath: "/tmp/unused-hero.png",
+      width: 1200,
+      height: 1200,
+    });
+    const heroContent = hero.html.match(/class="content th-content" style="([^"]+)"/)?.[1] ?? "";
+    expect(heroContent).toContain("max-width:56%");
+    expect(heroContent).not.toContain("max-width:72%");
+    const kicker = hero.html.match(/class="th-kicker" style="([^"]+)"/)?.[1] ?? "";
+    expect(kicker).toContain("color:#0f172a");
+  });
 });

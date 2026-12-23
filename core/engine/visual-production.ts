@@ -117,7 +117,8 @@ function safeId(value: unknown): string {
   return cleaned.length > 0 ? cleaned : "brief";
 }
 
-const PROMPT_TRIGGER_RE = /四格漫畫|漫畫|分鏡|對話氣泡|字幕|看板|文字|字母|漢字|海報/g;
+const PROMPT_TRIGGER_RE =
+  /[2２]\s*[×xX]\s*[2２]|四格漫畫|四格|多格|九宮格|圖組|敘事圖組|敘事圖|連環畫|條漫|漫畫|分鏡|格線|框線|對話氣泡|氣泡|字幕|看板|文字|字元|字母|漢字|海報/g;
 
 function sanitizePromptFragment(value: unknown): string {
   return String(value ?? "")
@@ -134,7 +135,7 @@ function resolveImagePrompt(briefItem: Record<string, any>, mode: "direct" | "hy
   const baseParts = [`主體：${subject}`, `氛圍：${mood}`];
   if (palette) baseParts.push(`色票：${palette}`);
   if (mode === "hybrid_bg" || mode === "direct") {
-    return `單一完整視覺畫面，${baseParts.join("；")}。構圖純淨，主體清楚，四周保留乾淨留白安全區；柔和自然光影、乾淨背景、高品質攝影質感。全幅僅有純視覺圖像，不要任何字元、符號、標記、浮水印或介面元素。`;
+    return `單一完整視覺畫面，${baseParts.join("；")}。構圖純淨，主體清楚，四周保留乾淨留白安全區；柔和自然光影、乾淨背景、高品質攝影質感。全幅僅有純視覺攝影畫面，背景純淨素雅，無任何雜訊與額外裝飾。`;
   }
   const overlay = briefItem.typography_overlay ?? {};
   return `完整主視覺構圖，${baseParts.join("；")}。主標題：「${String(overlay.headline ?? concept.subject ?? "品牌主視覺")}」，副標題：「${String(overlay.subheadline ?? "")}」。構圖純淨，主體清楚，四周保留乾淨留白安全區；柔和自然光影、乾淨背景、高品質攝影質感。`;
@@ -150,7 +151,7 @@ export function resolveComicPanelPrompt(
   const mood = sanitizePromptFragment(concept.mood) || "溫暖、真實、克制";
   const palette = Array.isArray(concept.color_palette) ? concept.color_palette.join(", ") : "";
   const scene = sanitizePromptFragment(panel.scene_visual) || `第 ${index + 1} 個情境畫面`;
-  return `單一完整插畫畫面，全幅無邊框純視覺敘事，乾淨單一場景。統一畫風與主角一致性錨點：主體：${subject}；氛圍：${mood}${palette ? `；色票：${palette}` : ""}。本格情境：${scene}。構圖：角色與關鍵主體置於畫面中央，四周保留乾淨留白；柔和自然光影、乾淨背景、細膩質感。嚴格無字：全幅僅有純視覺圖像，不要任何字元、符號、格線、框線、標記、浮水印或介面元素。`;
+  return `單一完整插畫畫面，全幅無邊框純視覺敘事，乾淨單一獨立場景。統一畫風與主角一致性錨點：主體：${subject}；氛圍：${mood}${palette ? `；色票：${palette}` : ""}。單一情境：${scene}。構圖：人物與關鍵主體置於畫面中央，四周保留乾淨留白；柔和自然光影、乾淨背景、細膩插畫質感。全幅僅呈現這一個獨立場景，表面素淨無多餘標記。`;
 }
 
 interface VisualProductionRuntime {

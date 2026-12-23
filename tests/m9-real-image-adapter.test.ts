@@ -508,7 +508,8 @@ describe("M9 模組 3：四格逐格獨立插畫與 layout", () => {
       "AB-COMIC_panel_3.png",
       "AB-COMIC_panel_4.png",
     ]);
-    expect(adapter.requests[0]?.prompt).toContain("嚴格無字");
+    expect(adapter.requests[0]?.prompt).toContain("單一獨立場景");
+    expect(adapter.requests[0]?.prompt).toContain("表面素淨無多餘標記");
     expect(adapter.requests[0]?.prompt).toContain("車內看名片");
     expect(adapter.requests[3]?.prompt).toContain("手機語音記下脈絡");
     const item = manifest.items[0]!;

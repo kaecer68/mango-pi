@@ -282,7 +282,7 @@ describe("三層視覺分流 visual-production", () => {
       });
       expect(layoutCalls).toBe(1);
       expect(spyImage.requests).toHaveLength(1);
-      expect(spyImage.requests[0]?.prompt).toContain("全幅僅有純視覺圖像");
+      expect(spyImage.requests[0]?.prompt).toContain("全幅僅有純視覺攝影畫面");
       expect(spyImage.requests[0]?.prompt).toContain("留白安全區");
       expect(manifest.items[0]?.initial_strategy).toBe("hybrid_bg_plus_layout");
       expect(manifest.items[0]?.final_strategy).toBe("hybrid_bg_plus_layout");
@@ -1023,7 +1023,7 @@ describe("UAT-009B-FIX visual-production：VLM prompt、halted_tokens 與單卡�
     const prompt = resolveComicPanelPrompt(
       {
         visual_concept: {
-          subject: "北歐咖啡主角",
+          subject: "北歐咖啡主角 2×2 四格敘事圖組",
           mood: "溫暖自然",
           color_palette: ["#0E1B2C"],
           negative_constraints: ["不可出現文字"],
@@ -1032,11 +1032,30 @@ describe("UAT-009B-FIX visual-production：VLM prompt、halted_tokens 與單卡�
       { scene_visual: "車內看著名片" },
       0,
     );
-    for (const forbidden of ["四格漫畫", "漫畫", "分鏡", "對話氣泡", "字幕", "看板", "文字", "字母", "漢字", "海報"]) {
+    for (const forbidden of [
+      "2×2",
+      "2x2",
+      "四格漫畫",
+      "四格",
+      "圖組",
+      "敘事圖",
+      "漫畫",
+      "分鏡",
+      "格線",
+      "框線",
+      "對話氣泡",
+      "字幕",
+      "看板",
+      "文字",
+      "字元",
+      "字母",
+      "漢字",
+      "海報",
+    ]) {
       expect(prompt).not.toContain(forbidden);
     }
     expect(prompt).toContain("單一完整插畫畫面");
-    expect(prompt).toContain("嚴格無字");
+    expect(prompt).toContain("北歐咖啡主角");
     expect(prompt).toContain("車內看著名片");
   });
 });

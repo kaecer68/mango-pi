@@ -307,6 +307,23 @@ function dataUriForFile(filePath?: string): string | undefined {
   return `data:${mime};base64,${base64}`;
 }
 
+function isLightHexColor(color: string): boolean {
+  const match = color.trim().match(/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/);
+  if (!match) return false;
+  let hex = match[1]!;
+  if (hex.length === 3) {
+    hex = hex
+      .split("")
+      .map((ch) => ch + ch)
+      .join("");
+  }
+  const r = Number.parseInt(hex.slice(0, 2), 16);
+  const g = Number.parseInt(hex.slice(2, 4), 16);
+  const b = Number.parseInt(hex.slice(4, 6), 16);
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return luminance > 0.65;
+}
+
 function surfaceCss(surface: SurfaceStyle, palette: Palette): string {
   switch (surface) {
     case "light_clean":
@@ -314,10 +331,10 @@ function surfaceCss(surface: SurfaceStyle, palette: Palette): string {
     case "solid_brand":
       return `background: ${palette.accent}; color: ${palette.accentFg}; border: 1px solid ${palette.accent};`;
     case "minimal_border":
-      return `background: rgba(9,10,14,0.38); color: ${palette.fg}; border: 1px solid rgba(255,255,255,0.42); backdrop-filter: blur(4px);`;
+      return `background: rgba(9,10,14,0.38); color: #f8fafc; border: 1px solid rgba(255,255,255,0.42); backdrop-filter: blur(4px);`;
     case "dark_glass":
     default:
-      return `background: rgba(16,18,22,0.72); color: ${palette.fg}; border: 1px solid rgba(255,255,255,0.18); backdrop-filter: blur(18px);`;
+      return `background: rgba(16,18,22,0.72); color: #f8fafc; border: 1px solid rgba(255,255,255,0.18); backdrop-filter: blur(18px);`;
   }
 }
 
@@ -370,8 +387,17 @@ export function buildLayoutHtml(input: LayoutRenderInput): BuiltLayoutHtml {
     alignment === "center" ? "text-align: center; align-items: center;" : alignment === "right" ? "text-align: right; align-items: flex-end;" : "text-align: left; align-items: flex-start;";
 
   const isLightCanvas = surfaceStyle === "light_clean";
-  const heroTextColor = isLightCanvas ? "#0f172a" : palette.fg;
-  const heroKickerColor = isLightCanvas ? "#0f172a" : accent;
+  const heroBg = isLightCanvas ? "#f8fafc" : palette.bg;
+  const heroIsLightBg = isLightCanvas || isLightHexColor(heroBg);
+  const heroTextColor = heroIsLightBg ? "#0f172a" : palette.fg;
+  const heroKickerColor =
+    heroIsLightBg && (isLightCanvas || isLightHexColor(accent)) ? "#0f172a" : accent;
+  const panelTextColor =
+    surfaceStyle === "light_clean"
+      ? "#0f172a"
+      : surfaceStyle === "solid_brand"
+        ? palette.accentFg
+        : "#f8fafc";
   const previewFrameBorder = isLightCanvas
     ? "2px solid rgba(15,23,42,0.32)"
     : `2px solid ${accent}`;
@@ -428,11 +454,12 @@ export function buildLayoutHtml(input: LayoutRenderInput): BuiltLayoutHtml {
     const layoutCss = vertical
       ? `grid-template-columns: 1fr; grid-template-rows: 56% 44%;`
       : `grid-template-columns: 46% 54%; grid-template-rows: 1fr;`;
+    const edLogoColor = panelTextColor;
     body = `
       <div class="ed-container" style="display:grid; width:100%; height:100%; ${layoutCss}">
         <div class="ed-image" style="${bgCss} border:${previewFrameBorder}; box-shadow:${previewFrameShadow}; border-radius:18px;"></div>
-        <div class="ed-panel" style="${surfaceStyleCss} color:${isLightCanvas ? "#0f172a" : "inherit"}; padding:${topPx}px ${sidePx}px ${bottomPx}px; display:flex; flex-direction:column; justify-content:center; ${alignCss}">
-          ${showLogo ? `<div class="brand-logo-inline" style="font-size:${Math.max(16, Math.round(width * 0.02))}px; font-weight:700; margin-bottom:20px; color:${isLightCanvas ? "#0f172a" : palette.fg};">${brandName}</div>` : ""}
+        <div class="ed-panel" style="${surfaceStyleCss} color:${panelTextColor}; padding:${topPx}px ${sidePx}px ${bottomPx}px; display:flex; flex-direction:column; justify-content:center; ${alignCss}">
+          ${showLogo ? `<div class="brand-logo-inline" style="font-size:${Math.max(16, Math.round(width * 0.02))}px; font-weight:700; margin-bottom:20px; color:${edLogoColor};">${brandName}</div>` : ""}
           <h1 class="headline">${headline}</h1>
           ${subheadline ? `<p class="subheadline">${subheadline}</p>` : ""}
         </div>
@@ -440,10 +467,13 @@ export function buildLayoutHtml(input: LayoutRenderInput): BuiltLayoutHtml {
       ${ctaHtml}
     `;
   } else if (family === "floating_card") {
+    const fcLogoHtml = showLogo
+      ? `<div class="brand-logo" style="font-size:${Math.max(18, Math.round(width * 0.022))}px; font-weight:700; letter-spacing:0.04em; color:#f8fafc; text-shadow:0 2px 12px rgba(0,0,0,0.45);">${brandName}</div>`
+      : "";
     body = `
       <div class="fc-bg" style="position:absolute; inset:0; ${bgCss}"></div>
       <div class="fc-dim" style="position:absolute; inset:0; background:rgba(0,0,0,0.28);"></div>
-      ${logoHtml}
+      ${fcLogoHtml}
       <div class="content" style="padding:${topPx}px ${sidePx}px ${bottomPx}px; ${alignCss}">
         <div class="fc-card" style="${surfaceStyleCss} border-radius:28px; padding:${Math.round(height * 0.065)}px ${Math.round(width * 0.055)}px; width:${Math.round(width * 0.76)}px; box-shadow:0 24px 70px rgba(0,0,0,0.32); ${alignCss}">
           <h1 class="headline">${headline}</h1>
@@ -455,11 +485,12 @@ export function buildLayoutHtml(input: LayoutRenderInput): BuiltLayoutHtml {
   } else {
     // typographic_hero
     const visualSide = alignment === "right" ? "left" : "right";
+    const heroMarginCss = alignment === "right" ? "margin-left:auto;" : "";
     body = `
-      <div class="th-bg" style="position:absolute; inset:0; background:${isLightCanvas ? "#f8fafc" : palette.bg};"></div>
+      <div class="th-bg" style="position:absolute; inset:0; background:${heroBg};"></div>
       <div class="th-accent" style="position:absolute; top:0; left:0; width:100%; height:${Math.max(10, Math.round(height * 0.018))}px; background:${accent};"></div>
       <div class="th-visual" style="position:absolute; ${visualSide}:${sidePx}px; bottom:${bottomPx}px; width:${Math.round(width * 0.32)}px; height:${Math.round(height * 0.46)}px; border:${previewFrameBorder}; border-radius:20px; ${bgCss}; box-shadow:${previewFrameShadow};"></div>
-      <div class="content th-content" style="padding:${topPx}px ${sidePx}px ${bottomPx}px; max-width:72%; ${alignCss} color:${heroTextColor};">
+      <div class="content th-content" style="padding:${topPx}px ${sidePx}px ${bottomPx}px; max-width:56%; ${heroMarginCss} ${alignCss} color:${heroTextColor};">
         <div class="th-kicker" style="color:${heroKickerColor}; font-size:${Math.max(16, Math.round(width * 0.018))}px; font-weight:700; letter-spacing:0.18em; text-transform:uppercase; margin-bottom:22px;">${brandName}</div>
         <h1 class="headline" style="font-size:${Math.round(Math.min(width, height) * 0.1)}px;">${headline}</h1>
         ${subheadline ? `<p class="subheadline">${subheadline}</p>` : ""}
