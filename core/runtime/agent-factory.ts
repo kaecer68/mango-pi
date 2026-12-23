@@ -20,6 +20,7 @@ import {
 } from "./circuit-breaker";
 import type { AcceptedContract, ContractState } from "./contract-tool";
 import { sanitizeErrorMessage } from "./error-sanitize";
+import { resolveProviderApiKey } from "./credentials-store";
 
 export const LAYER_MARKERS = {
   runtime: "[LAYER 1 — RUNTIME EXECUTION CONTRACT]",
@@ -86,8 +87,21 @@ export interface ModelAliasConfig {
   max_tokens?: number;
 }
 
+export interface ProviderUserConfig {
+  enabled?: boolean;
+  baseUrl?: string;
+  api?: Api | string;
+  region?: "cn" | "global" | string;
+  visible_models?: string[];
+  hidden_models?: string[];
+  custom_models?: Array<Record<string, unknown>>;
+  [key: string]: unknown;
+}
+
 export interface MktConfig {
   image_adapter?: string;
+  image_model?: string;
+  providers?: Record<string, ProviderUserConfig>;
   defaults?: {
     model_alias?: string;
     max_auto_revisions?: number;
@@ -159,6 +173,14 @@ function providerDefaults(provider: string): { api: Api; baseUrl: string } {
       return { api: "anthropic-messages", baseUrl: "https://api.kimi.com/coding" };
     case "minimax":
       return { api: "anthropic-messages", baseUrl: "https://api.minimax.io/anthropic" };
+    case "minimax-cn":
+      return { api: "anthropic-messages", baseUrl: "https://api.minimaxi.com/anthropic" };
+    case "moonshotai-cn":
+      return { api: "openai-completions", baseUrl: "https://api.moonshot.cn/v1" };
+    case "opencode-go":
+      return { api: "openai-completions", baseUrl: "https://opencode.ai/zen/go/v1" };
+    case "custom-openai":
+      return { api: "openai-completions", baseUrl: "http://127.0.0.1:8080/v1" };
     case "openai":
     default:
       return { api: "openai-completions", baseUrl: "https://api.openai.com/v1" };
@@ -246,17 +268,25 @@ export function resolveModelAlias(alias: string, config: MktConfig = loadMktConf
     console.warn(`[model-config] 模型別名 "${alias}" 不存在，已相容回退至 "${resolved.alias}"`);
   }
   const entry = resolved.entry;
-  const baseModel = entry.baseUrl || entry.api
-    ? fallbackModel(entry.provider, entry.model, entry)
+  const userProvider = config.providers?.[entry.provider];
+  const effectiveBaseUrl = entry.baseUrl ?? userProvider?.baseUrl;
+  const effectiveApi = entry.api ?? (userProvider?.api as Api | undefined);
+  const effectiveEntry: ModelAliasConfig = {
+    ...entry,
+    ...(effectiveBaseUrl ? { baseUrl: effectiveBaseUrl } : {}),
+    ...(effectiveApi ? { api: effectiveApi } : {}),
+  };
+  const baseModel = effectiveBaseUrl || effectiveApi
+    ? fallbackModel(effectiveEntry.provider, effectiveEntry.model, effectiveEntry)
     : (() => {
         try {
           // 注意：pi-ai 的 getModel 在找不到模型時會回傳 undefined（而非 throw）。
-          const found = getModel(entry.provider as any, entry.model as any) as unknown as Model<any> | undefined;
+          const found = getModel(effectiveEntry.provider as any, effectiveEntry.model as any) as unknown as Model<any> | undefined;
           if (found) return found;
         } catch {
           // fallback below
         }
-        return fallbackModel(entry.provider, entry.model, entry);
+        return fallbackModel(effectiveEntry.provider, effectiveEntry.model, effectiveEntry);
       })();
   if (typeof entry.max_tokens === "number" && Number.isFinite(entry.max_tokens) && entry.max_tokens > 0) {
     return { ...baseModel, maxTokens: Math.floor(entry.max_tokens) };
@@ -284,6 +314,7 @@ export interface RoleAgentConfig {
   streamFn?: StreamFn;
   thinkingLevel?: AgentThinkingLevel;
   sessionId?: string;
+  getApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
 }
 
 /** 每次都建立全新 Agent；不重用、不共享對話歷史。 */
@@ -296,6 +327,9 @@ export function createRoleAgent(config: RoleAgentConfig): Agent {
       thinkingLevel: config.thinkingLevel ?? "off",
     },
     streamFn: config.streamFn,
+    getApiKey:
+      config.getApiKey ??
+      ((provider: string) => resolveProviderApiKey(provider).apiKey),
     sessionId: config.sessionId,
   });
   agent.toolExecution = "sequential";

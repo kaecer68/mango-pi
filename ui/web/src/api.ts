@@ -55,6 +55,12 @@ import type {
   AntiFatigueResponse,
   NewsjackCandidateDto,
   NewsjackEvaluateResponse,
+  ProviderCenterSnapshot,
+  ProviderUpdatePayload,
+  ProviderUpdateResponse,
+  ProviderRefreshResponse,
+  ModelSlotsUpdatePayload,
+  ModelSlotsUpdateResponse,
 } from "../../../shared/types";
 
 export interface AssetDto {
@@ -429,6 +435,59 @@ export const api = {
         body: JSON.stringify({ candidates }),
       },
     );
+  },
+
+  async getSetupProviders(): Promise<ProviderCenterSnapshot> {
+    return request<ProviderCenterSnapshot>("/api/setup/providers");
+  },
+
+  async updateSetupProvider(
+    providerId: string,
+    payload: ProviderUpdatePayload,
+  ): Promise<ProviderUpdateResponse> {
+    return request<ProviderUpdateResponse>(
+      `/api/setup/providers/${seg(providerId)}`,
+      {
+        method: "PUT",
+        ...(payload.expected_sha256
+          ? { headers: { "If-Match": payload.expected_sha256 } }
+          : {}),
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+
+  async refreshSetupProvider(providerId: string): Promise<ProviderRefreshResponse> {
+    return request<ProviderRefreshResponse>(
+      `/api/setup/providers/${seg(providerId)}/refresh`,
+      { method: "POST", body: JSON.stringify({}) },
+    );
+  },
+
+  async resetSetupProvider(
+    providerId: string,
+    payload: { expected_sha256?: string; clear_api_key?: boolean } = {},
+  ): Promise<ProviderUpdateResponse> {
+    return request<ProviderUpdateResponse>(
+      `/api/setup/providers/${seg(providerId)}/reset`,
+      {
+        method: "POST",
+        ...(payload.expected_sha256
+          ? { headers: { "If-Match": payload.expected_sha256 } }
+          : {}),
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+
+  async updateModelSlots(payload: ModelSlotsUpdatePayload): Promise<ModelSlotsUpdateResponse> {
+    return request<ModelSlotsUpdateResponse>("/api/setup/model-slots", {
+      method: "PUT",
+      ...(payload.expected_sha256
+        ? { headers: { "If-Match": payload.expected_sha256 } }
+        : {}),
+      body: JSON.stringify(payload),
+    });
   },
 
   async getWorkflows(tenant?: string): Promise<WorkflowsResponse> {

@@ -1,0 +1,943 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { parse as parseYaml } from "yaml";
+import { getModel, getModels } from "@mariozechner/pi-ai";
+import type {
+  CredentialSource,
+  EnabledModelOption,
+  ImageSlotBinding,
+  ImageSlotUpdateItem,
+  ModelSlotBinding,
+  ModelSlotsUpdatePayload,
+  ProviderCenterSnapshot,
+  ProviderModelCapability,
+  ProviderModelView,
+  ProviderRefreshResponse,
+  ProviderSnapshotItem,
+  ProviderUpdatePayload,
+} from "../../shared/types";
+import {
+  BUILTIN_PROVIDERS,
+  getProviderDefinition,
+  listProviderDefinitions,
+  type ProviderDefinition,
+  type ProviderModelSeed,
+} from "./provider-registry";
+import {
+  resolveCredentialsPath,
+  resolveProviderApiKey,
+  toCredentialStatus,
+} from "./credentials-store";
+import {
+  assertExpectedSha256,
+  ConflictError,
+  sha256Text,
+  updateYamlPreservingComments,
+  ValidationError,
+} from "./yaml-guard";
+import { sanitizeErrorMessage } from "./error-sanitize";
+
+export interface ProviderCenterOptions {
+  configPath?: string;
+  credentialsPath?: string;
+  modelCatalogCachePath?: string;
+  env?: Record<string, string | undefined>;
+}
+
+export interface ProviderRefreshOptions extends ProviderCenterOptions {
+  providerModelFetcher?: typeof fetch;
+  now?: Date | string;
+}
+
+export interface ProviderModelSeedCache {
+  id: string;
+  name?: string;
+  source?: string;
+  vision?: boolean;
+  reasoning?: boolean;
+  image_gen?: boolean;
+  context_window?: number;
+  max_tokens?: number;
+}
+
+export interface ModelCatalogCacheProvider {
+  models: ProviderModelSeedCache[];
+  last_refreshed_at: string;
+}
+
+export interface ModelCatalogCache {
+  version: number;
+  providers: Record<string, ModelCatalogCacheProvider>;
+}
+
+export interface SlotDefinition {
+  slot: string;
+  label: string;
+  description: string;
+  compatible_aliases: string[];
+}
+
+export const MODEL_SLOT_DEFINITIONS: SlotDefinition[] = [
+  {
+    slot: "reasoning-high",
+    label: "策略推理主力",
+    description: "策略規劃、複雜推理與多步驟決策。",
+    compatible_aliases: ["reasoning-high"],
+  },
+  {
+    slot: "creative-copy",
+    label: "創意文案主力",
+    description: "長文文案、故事母本與創意切角。",
+    compatible_aliases: ["creative-copy"],
+  },
+  {
+    slot: "balanced",
+    label: "平衡通用",
+    description: "一般任務與平衡成本／品質。",
+    compatible_aliases: ["balanced", "general-balanced"],
+  },
+  {
+    slot: "fast-cheap",
+    label: "高速低價",
+    description: "快速盤點、摘要與低風險任務。",
+    compatible_aliases: ["fast-cheap", "fast-json"],
+  },
+  {
+    slot: "vision-qa",
+    label: "視覺品檢 (VLM)",
+    description: "需要看圖的多模態視覺品檢。",
+    compatible_aliases: ["vision-qa", "vlm-qa"],
+  },
+];
+
+function defaultMangoPiDir(): string {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  return path.resolve(here, "..", "..");
+}
+
+export function resolveModelCatalogCachePath(customPath?: string): string {
+  const explicit = customPath?.trim() || process.env.MKT_MODEL_CATALOG_CACHE_PATH?.trim();
+  if (explicit) return path.resolve(explicit);
+  return path.join(defaultMangoPiDir(), ".model-catalog.cache.json");
+}
+
+export function resolveCatalogConfigPath(customPath?: string): string {
+  const explicit = customPath?.trim() || process.env.MKT_CONFIG_PATH?.trim();
+  if (explicit) return path.resolve(explicit);
+  return path.join(defaultMangoPiDir(), "mkt.config.local.yaml");
+}
+
+function baselineConfigRaw(): string {
+  const file = path.join(defaultMangoPiDir(), "mkt.config.yaml");
+  if (fs.existsSync(file)) return fs.readFileSync(file, "utf8");
+  return "version: 1\n";
+}
+
+function readConfigRaw(options: ProviderCenterOptions): { raw: string; path: string; exists: boolean } {
+  const configFile = resolveCatalogConfigPath(options.configPath);
+  if (fs.existsSync(configFile)) {
+    return { raw: fs.readFileSync(configFile, "utf8"), path: configFile, exists: true };
+  }
+  return { raw: baselineConfigRaw(), path: configFile, exists: false };
+}
+
+function parseConfigObject(raw: string): Record<string, any> {
+  try {
+    const parsed = parseYaml(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, any>)
+      : {};
+  } catch (error) {
+    throw new ValidationError(
+      `設定檔 YAML 無法解析：${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
+function isPlainObject(value: unknown): value is Record<string, any> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function writeTextAtomic(filePath: string, content: string): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+  fs.writeFileSync(tmp, content, "utf8");
+  fs.renameSync(tmp, filePath);
+}
+
+function writeJsonAtomic(filePath: string, value: unknown): void {
+  writeTextAtomic(filePath, JSON.stringify(value, null, 2) + "\n");
+}
+
+export function loadModelCatalogCache(
+  customPath?: string,
+  env?: Record<string, string | undefined>,
+): ModelCatalogCache {
+  const file = resolveModelCatalogCachePath(customPath);
+  const effectivePath =
+    env?.MKT_MODEL_CATALOG_CACHE_PATH && !customPath ? env.MKT_MODEL_CATALOG_CACHE_PATH : file;
+  if (!fs.existsSync(effectivePath)) return { version: 1, providers: {} };
+  try {
+    const parsed = JSON.parse(fs.readFileSync(effectivePath, "utf8")) as Record<string, unknown>;
+    const providersRaw = isPlainObject(parsed.providers) ? parsed.providers : {};
+    const providers: Record<string, ModelCatalogCacheProvider> = {};
+    for (const [id, value] of Object.entries(providersRaw)) {
+      if (!isPlainObject(value)) continue;
+      const models = Array.isArray(value.models)
+        ? (value.models as unknown[])
+            .filter(isPlainObject)
+            .map((item) => ({
+              id: String(item.id ?? ""),
+              ...(typeof item.name === "string" ? { name: item.name } : {}),
+              ...(typeof item.source === "string" ? { source: item.source } : {}),
+              ...(typeof item.vision === "boolean" ? { vision: item.vision } : {}),
+              ...(typeof item.reasoning === "boolean" ? { reasoning: item.reasoning } : {}),
+              ...(typeof item.image_gen === "boolean" ? { image_gen: item.image_gen } : {}),
+              ...(typeof item.context_window === "number"
+                ? { context_window: item.context_window }
+                : {}),
+              ...(typeof item.max_tokens === "number" ? { max_tokens: item.max_tokens } : {}),
+            }))
+            .filter((item) => item.id)
+        : [];
+      providers[id] = {
+        models,
+        last_refreshed_at:
+          typeof value.last_refreshed_at === "string"
+            ? value.last_refreshed_at
+            : new Date(0).toISOString(),
+      };
+    }
+    return { version: 1, providers };
+  } catch {
+    return { version: 1, providers: {} };
+  }
+}
+
+export function saveModelCatalogCache(
+  cache: ModelCatalogCache,
+  customPath?: string,
+  env?: Record<string, string | undefined>,
+): void {
+  const explicit =
+    customPath?.trim() ||
+    env?.MKT_MODEL_CATALOG_CACHE_PATH?.trim() ||
+    process.env.MKT_MODEL_CATALOG_CACHE_PATH?.trim();
+  const file = explicit
+    ? path.resolve(explicit)
+    : resolveModelCatalogCachePath(customPath);
+  writeJsonAtomic(file, { version: 1, providers: cache.providers });
+}
+
+export function inferCapabilities(
+  providerId: string,
+  rawModel: Record<string, any>,
+): { text: boolean; reasoning: boolean; vision: boolean; image_gen: boolean } {
+  const kind = getProviderDefinition(providerId)?.kind ?? "llm";
+  const input = Array.isArray(rawModel?.input) ? rawModel.input.map(String) : [];
+  const hasExplicitVision = rawModel?.vision !== undefined || input.length > 0;
+  const hasExplicitReasoning = rawModel?.reasoning !== undefined;
+  const modelId = typeof rawModel?.id === "string" ? rawModel.id : "";
+  const inferredVision =
+    !hasExplicitVision &&
+    /vision|vlm|\bvl\b|4o|4\.1|gemini|claude-3|claude-sonnet|claude-opus|kimi-for-coding|kimi-k2\.[56]/i.test(
+      modelId,
+    );
+  const inferredReasoning =
+    !hasExplicitReasoning &&
+    /reason|r1|\bo[134]\b|thinking|v4|m2\.7|m3|k2/i.test(modelId);
+  const visionFlag = Boolean(rawModel?.vision) || input.includes("image") || inferredVision;
+  if (kind === "image") {
+    return {
+      text: false,
+      reasoning: false,
+      vision: false,
+      image_gen: rawModel?.image_gen === false ? false : true,
+    };
+  }
+  return {
+    text: input.length === 0 ? rawModel?.text !== false : input.includes("text"),
+    reasoning: Boolean(rawModel?.reasoning) || inferredReasoning,
+    vision: visionFlag,
+    image_gen: Boolean(rawModel?.image_gen),
+  };
+}
+
+function capabilitiesList(flags: {
+  text: boolean;
+  reasoning: boolean;
+  vision: boolean;
+  image_gen: boolean;
+}): ProviderModelCapability[] {
+  const out: ProviderModelCapability[] = [];
+  if (flags.text) out.push("text");
+  if (flags.reasoning) out.push("reasoning");
+  if (flags.vision) out.push("vision");
+  if (flags.image_gen) out.push("image_gen");
+  return out;
+}
+
+function builtinModelsFor(definition: ProviderDefinition): ProviderModelSeed[] {
+  if (definition.kind === "image") return definition.defaultModels ?? [];
+  try {
+    const rawModels = getModels(definition.id as any) as unknown as Array<Record<string, any>>;
+    if (!Array.isArray(rawModels)) return [];
+    return rawModels.map((model) => ({
+      id: String(model.id),
+      name: typeof model.name === "string" ? model.name : String(model.id),
+      ...(Array.isArray(model.input) ? { input: model.input } : {}),
+      ...(typeof model.reasoning === "boolean" ? { reasoning: model.reasoning } : {}),
+      ...(typeof model.contextWindow === "number" ? { context_window: model.contextWindow } : {}),
+      ...(typeof model.maxTokens === "number" ? { max_tokens: model.maxTokens } : {}),
+    })) as ProviderModelSeed[];
+  } catch {
+    return [];
+  }
+}
+
+function stringArray(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value
+    .filter((item): item is string => typeof item === "string")
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function normalizeCustomModels(value: unknown): ProviderModelSeedCache[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter(isPlainObject)
+    .map((item) => ({
+      id: String(item.id ?? "").trim(),
+      ...(typeof item.name === "string" && item.name.trim() ? { name: item.name.trim() } : {}),
+      ...(typeof item.vision === "boolean" ? { vision: item.vision } : {}),
+      ...(typeof item.reasoning === "boolean" ? { reasoning: item.reasoning } : {}),
+      ...(typeof item.image_gen === "boolean" ? { image_gen: item.image_gen } : {}),
+    }))
+    .filter((item) => item.id);
+}
+
+function readProviderUserConfig(parsed: Record<string, any>, providerId: string): Record<string, any> {
+  const providers = isPlainObject(parsed.providers) ? parsed.providers : {};
+  return isPlainObject(providers[providerId]) ? providers[providerId] : {};
+}
+
+function buildModelsForProvider(
+  definition: ProviderDefinition,
+  userConfig: Record<string, any>,
+  cacheEntry: ModelCatalogCacheProvider | undefined,
+): ProviderModelView[] {
+  const map = new Map<
+    string,
+    { raw: ProviderModelSeedCache; source: string }
+  >();
+  for (const model of builtinModelsFor(definition)) {
+    map.set(model.id, {
+      raw: {
+        id: model.id,
+        ...(model.name ? { name: model.name } : {}),
+        ...(model.vision !== undefined ? { vision: model.vision } : {}),
+        ...(model.reasoning !== undefined ? { reasoning: model.reasoning } : {}),
+        ...(model.image_gen !== undefined ? { image_gen: model.image_gen } : {}),
+        ...((model as any).input ? { input: (model as any).input } : {}),
+        ...((model as any).context_window ? { context_window: (model as any).context_window } : {}),
+        ...((model as any).max_tokens ? { max_tokens: (model as any).max_tokens } : {}),
+      } as ProviderModelSeedCache,
+      source: "builtin",
+    });
+  }
+  for (const model of cacheEntry?.models ?? []) {
+    const existing = map.get(model.id);
+    map.set(model.id, {
+      raw: {
+        ...(existing?.raw ?? {}),
+        ...model,
+        id: model.id,
+        name: model.name ?? existing?.raw.name ?? model.id,
+      },
+      source: model.source ?? "live",
+    });
+  }
+  for (const model of normalizeCustomModels(userConfig.custom_models)) {
+    const existing = map.get(model.id);
+    map.set(model.id, {
+      raw: {
+        ...(existing?.raw ?? {}),
+        ...model,
+        id: model.id,
+        name: model.name ?? existing?.raw.name ?? model.id,
+      },
+      source: "custom",
+    });
+  }
+  const visibleSet = Array.isArray(userConfig.visible_models)
+    ? new Set(stringArray(userConfig.visible_models) ?? [])
+    : undefined;
+  const hiddenSet = new Set(stringArray(userConfig.hidden_models) ?? []);
+  return [...map.values()].map(({ raw, source }) => {
+    const flags = inferCapabilities(definition.id, raw as unknown as Record<string, any>);
+    const visible = visibleSet
+      ? visibleSet.has(raw.id) && !hiddenSet.has(raw.id)
+      : !hiddenSet.has(raw.id);
+    return {
+      id: raw.id,
+      name: raw.name ?? raw.id,
+      source,
+      capabilities: capabilitiesList(flags),
+      visible,
+      ...(typeof raw.context_window === "number" ? { context_window: raw.context_window } : {}),
+      ...(typeof raw.max_tokens === "number" ? { max_tokens: raw.max_tokens } : {}),
+    };
+  });
+}
+
+function normalizeImageProviderId(adapter: unknown): string {
+  const value = typeof adapter === "string" ? adapter.trim().toLowerCase() : "";
+  if (value === "minimax" || value === "image-minimax" || value === "minimax-cn") return "image-minimax";
+  if (value === "nanobanana" || value === "image-nanobanana" || value === "gemini") return "image-nanobanana";
+  if (value === "comfyui" || value === "image-comfyui") return "image-comfyui";
+  if (value === "mock" || value === "image-mock") return "image-mock";
+  return value;
+}
+
+function findModelCapabilities(
+  providerItems: ProviderSnapshotItem[],
+  providerId: string,
+  modelId: string,
+): ProviderModelCapability[] {
+  const provider = providerItems.find((item) => item.id === providerId);
+  const model = provider?.models.find((item) => item.id === modelId);
+  if (model) return model.capabilities;
+  try {
+    const found = getModel(providerId as any, modelId as any) as unknown as
+      | Record<string, any>
+      | undefined;
+    if (found) return capabilitiesList(inferCapabilities(providerId, found));
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+function credentialReadyFor(
+  providerId: string,
+  options: ProviderCenterOptions,
+): { ready: boolean; status: ReturnType<typeof toCredentialStatus> } {
+  const resolved = resolveProviderApiKey(providerId, {
+    credentialsPath: options.credentialsPath,
+    ...(options.env ? { env: options.env } : {}),
+  });
+  const status = toCredentialStatus(resolved);
+  const definition = getProviderDefinition(providerId);
+  return {
+    ready: status.configured || definition?.requiresApiKey === false,
+    status,
+  };
+}
+
+export function buildProviderCenterSnapshot(
+  options: ProviderCenterOptions = {},
+): ProviderCenterSnapshot {
+  const configRead = readConfigRaw(options);
+  const parsed = parseConfigObject(configRead.raw);
+  const cache = loadModelCatalogCache(options.modelCatalogCachePath, options.env);
+  const providers: ProviderSnapshotItem[] = [];
+
+  for (const definition of listProviderDefinitions()) {
+    const userConfig = readProviderUserConfig(parsed, definition.id);
+    const cacheEntry = cache.providers[definition.id];
+    const models = buildModelsForProvider(definition, userConfig, cacheEntry);
+    const credentials = credentialReadyFor(definition.id, options);
+    const baseUrl =
+      typeof userConfig.baseUrl === "string" && userConfig.baseUrl.trim()
+        ? userConfig.baseUrl.trim()
+        : definition.baseUrl;
+    const api =
+      typeof userConfig.api === "string" && userConfig.api.trim()
+        ? userConfig.api.trim()
+        : definition.api;
+    const region =
+      typeof userConfig.region === "string" && userConfig.region.trim()
+        ? userConfig.region.trim()
+        : definition.region;
+    const enabled = userConfig.enabled === false ? false : true;
+    providers.push({
+      id: definition.id,
+      name: definition.name,
+      kind: definition.kind,
+      ...(api ? { api } : {}),
+      ...(baseUrl ? { base_url: baseUrl } : {}),
+      ...(region ? { region } : {}),
+      env_vars: [...definition.envVars],
+      enabled,
+      supports_refresh: definition.supportsRefresh,
+      refresh_strategy: definition.refreshStrategy,
+      models,
+      last_refreshed_at: cacheEntry?.last_refreshed_at ?? null,
+      enabled_count: models.filter((model) => model.visible).length,
+      total_count: models.length,
+      credential: credentials.status,
+      requires_api_key: definition.requiresApiKey,
+      ...(definition.notes ? { notes: definition.notes } : {}),
+    });
+  }
+
+  const modelAliases = isPlainObject(parsed.model_aliases) ? parsed.model_aliases : {};
+  const llmSlots: ModelSlotBinding[] = MODEL_SLOT_DEFINITIONS.map((slotDef) => {
+    let entry: Record<string, any> | undefined;
+    let matchedAlias = slotDef.slot;
+    for (const alias of slotDef.compatible_aliases) {
+      if (isPlainObject(modelAliases[alias])) {
+        entry = modelAliases[alias] as Record<string, any>;
+        matchedAlias = alias;
+        break;
+      }
+    }
+    const provider = typeof entry?.provider === "string" ? entry.provider : "";
+    const model = typeof entry?.model === "string" ? entry.model : "";
+    const thinking = typeof entry?.thinking === "string" ? entry.thinking : "off";
+    const maxTokens =
+      typeof entry?.max_tokens === "number" ? entry.max_tokens : undefined;
+    const credential = provider ? credentialReadyFor(provider, options) : { ready: false };
+    const capabilities = provider && model
+      ? findModelCapabilities(providers, provider, model)
+      : [];
+    return {
+      slot: slotDef.slot,
+      label: slotDef.label,
+      description: slotDef.description,
+      provider,
+      model,
+      thinking,
+      ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}),
+      compatible_aliases: slotDef.compatible_aliases,
+      credential_ready: credential.ready,
+      vision_ready: capabilities.includes("vision"),
+      ...(matchedAlias !== slotDef.slot ? { matched_alias: matchedAlias } : {}),
+    } as ModelSlotBinding;
+  });
+
+  const configuredAdapter =
+    typeof parsed.image_adapter === "string" && parsed.image_adapter.trim()
+      ? parsed.image_adapter.trim()
+      : "image-mock";
+  const imageProviderId = normalizeImageProviderId(configuredAdapter) || "image-mock";
+  const imageDefinition = getProviderDefinition(imageProviderId);
+  const configuredImageModel =
+    typeof parsed.image_model === "string" && parsed.image_model.trim()
+      ? parsed.image_model.trim()
+      : undefined;
+  const imageModel =
+    configuredImageModel ??
+    imageDefinition?.defaultModels?.[0]?.id ??
+    "mock-gradient";
+  const imageCredential = credentialReadyFor(imageProviderId, options);
+  const imageSlot: ImageSlotBinding = {
+    adapter: configuredAdapter,
+    model: imageModel,
+    provider_id: imageProviderId,
+    credential_ready: imageCredential.ready,
+  };
+
+  const enabledLlmModels: EnabledModelOption[] = [];
+  const enabledImageModels: EnabledModelOption[] = [];
+  for (const provider of providers) {
+    if (!provider.enabled) continue;
+    for (const model of provider.models) {
+      if (!model.visible) continue;
+      const option: EnabledModelOption = {
+        provider: provider.id,
+        model: model.id,
+        label: `${provider.name} / ${model.name}`,
+        capabilities: model.capabilities,
+        credential_ready: provider.credential.configured || !provider.requires_api_key,
+        ...(provider.region ? { region: provider.region } : {}),
+      };
+      if (provider.kind === "llm") enabledLlmModels.push(option);
+      else enabledImageModels.push(option);
+    }
+  }
+
+  return {
+    config_path: configRead.path,
+    config_sha256: sha256Text(configRead.raw),
+    credentials_path_hint: resolveCredentialsPath(options.credentialsPath),
+    providers,
+    llm_slots: llmSlots,
+    image_slot: imageSlot,
+    enabled_llm_models: enabledLlmModels,
+    enabled_image_models: enabledImageModels,
+  };
+}
+
+export function getProviderCenterSnapshot(options: ProviderCenterOptions = {}): ProviderCenterSnapshot {
+  return buildProviderCenterSnapshot(options);
+}
+
+function configResponseSnapshot(
+  options: ProviderCenterOptions,
+  afterRaw: string,
+): ProviderCenterSnapshot {
+  const snapshot = buildProviderCenterSnapshot(options);
+  return { ...snapshot, config_sha256: sha256Text(afterRaw) };
+}
+
+function mutateCatalogConfig(
+  options: ProviderCenterOptions,
+  expectedSha256: string | undefined,
+  mutate: (doc: Parameters<typeof updateYamlPreservingComments>[1] extends (doc: infer D) => void ? D : never) => void,
+): { rawBefore: string; rawAfter: string } {
+  const read = readConfigRaw(options);
+  if (expectedSha256 !== undefined) {
+    assertExpectedSha256(read.raw, expectedSha256, "mkt.config.local.yaml");
+  }
+  const rawAfter = updateYamlPreservingComments(read.raw, (doc) => mutate(doc as any));
+  const finalRaw = rawAfter.endsWith("\n") ? rawAfter : `${rawAfter}\n`;
+  writeTextAtomic(read.path, finalRaw);
+  return { rawBefore: read.raw, rawAfter: finalRaw };
+}
+
+export function updateProviderConfig(
+  providerId: string,
+  payload: ProviderUpdatePayload,
+  options: ProviderCenterOptions = {},
+): { config_sha256: string; snapshot: ProviderCenterSnapshot } {
+  const definition = getProviderDefinition(providerId);
+  if (!definition) throw new Error(`未知供應商：${providerId}`);
+  const read = readConfigRaw(options);
+  const parsed = parseConfigObject(read.raw);
+  const existing = readProviderUserConfig(parsed, providerId);
+  const next: Record<string, any> = { ...existing };
+  if (payload.enabled !== undefined) next.enabled = Boolean(payload.enabled);
+  if (payload.base_url !== undefined) {
+    if (payload.base_url === null || String(payload.base_url).trim() === "") delete next.baseUrl;
+    else next.baseUrl = String(payload.base_url).trim();
+  }
+  if (payload.api !== undefined) {
+    if (payload.api === null || String(payload.api).trim() === "") delete next.api;
+    else next.api = String(payload.api).trim();
+  }
+  if (payload.region !== undefined) {
+    const region = String(payload.region).trim();
+    if (!region) delete next.region;
+    else next.region = region;
+  }
+  if (payload.visible_models === null) {
+    delete next.visible_models;
+  } else if (payload.visible_models !== undefined) {
+    next.visible_models = stringArray(payload.visible_models) ?? [];
+  }
+  if (payload.hidden_models !== undefined) {
+    next.hidden_models = stringArray(payload.hidden_models) ?? [];
+  }
+  if (payload.custom_models !== undefined) {
+    const customModels = normalizeCustomModels(payload.custom_models);
+    next.custom_models = customModels;
+    const prevCustomIds = new Set(normalizeCustomModels(existing.custom_models).map((m) => m.id));
+    const addedCustomIds = customModels
+      .map((m) => m.id)
+      .filter((id) => !prevCustomIds.has(id));
+    if (addedCustomIds.length > 0) {
+      if (Array.isArray(next.hidden_models)) {
+        const addedSet = new Set(addedCustomIds);
+        next.hidden_models = (stringArray(next.hidden_models) ?? []).filter(
+          (id) => !addedSet.has(id),
+        );
+      }
+      if (Array.isArray(next.visible_models)) {
+        const visible = stringArray(next.visible_models) ?? [];
+        const visibleSet = new Set(visible);
+        for (const id of addedCustomIds) {
+          if (!visibleSet.has(id)) {
+            visible.push(id);
+            visibleSet.add(id);
+          }
+        }
+        next.visible_models = visible;
+      }
+    }
+  }
+  const { rawAfter } = mutateCatalogConfig(options, payload.expected_sha256, (doc) => {
+    if (Object.keys(next).length === 0) {
+      if (doc.hasIn(["providers", providerId])) doc.deleteIn(["providers", providerId]);
+    } else {
+      doc.setIn(["providers", providerId], next);
+    }
+  });
+  return {
+    config_sha256: sha256Text(rawAfter),
+    snapshot: configResponseSnapshot(options, rawAfter),
+  };
+}
+
+export function resetProviderConfig(
+  providerId: string,
+  payload: { expected_sha256?: string; clear_api_key?: boolean } = {},
+  options: ProviderCenterOptions = {},
+): { config_sha256: string; snapshot: ProviderCenterSnapshot } {
+  const definition = getProviderDefinition(providerId);
+  if (!definition) throw new Error(`未知供應商：${providerId}`);
+  const { rawAfter } = mutateCatalogConfig(options, payload.expected_sha256, (doc) => {
+    if (doc.hasIn(["providers", providerId])) doc.deleteIn(["providers", providerId]);
+  });
+  return {
+    config_sha256: sha256Text(rawAfter),
+    snapshot: configResponseSnapshot(options, rawAfter),
+  };
+}
+
+export function updateModelSlots(
+  payload: ModelSlotsUpdatePayload,
+  options: ProviderCenterOptions = {},
+): { config_sha256: string; snapshot: ProviderCenterSnapshot } {
+  const read = readConfigRaw(options);
+  const parsed = parseConfigObject(read.raw);
+  const existingAliases = isPlainObject(parsed.model_aliases) ? parsed.model_aliases : {};
+  const updates = new Map<string, Record<string, any>>();
+  const rawSlots = payload.llm_slots;
+  const entries: Array<{ slot: string; item: Record<string, any> }> = [];
+  if (Array.isArray(rawSlots)) {
+    rawSlots.forEach((item, index) => {
+      if (!isPlainObject(item)) return;
+      const slot = typeof item.slot === "string" ? item.slot : String(index);
+      entries.push({ slot, item });
+    });
+  } else if (isPlainObject(rawSlots)) {
+    for (const [slot, item] of Object.entries(rawSlots)) {
+      if (isPlainObject(item)) entries.push({ slot, item });
+    }
+  }
+  for (const { slot, item } of entries) {
+    const definition = MODEL_SLOT_DEFINITIONS.find(
+      (candidate) =>
+        candidate.slot === slot || candidate.compatible_aliases.includes(slot),
+    );
+    if (!definition) {
+      throw new ValidationError(`未知模型槽位：${slot}`);
+    }
+    const provider = typeof item.provider === "string" ? item.provider.trim() : "";
+    const model = typeof item.model === "string" ? item.model.trim() : "";
+    if (!provider || !model) {
+      throw new ValidationError(`槽位 ${definition.slot} 需要 provider 與 model`);
+    }
+    for (const alias of definition.compatible_aliases) {
+      const previous = isPlainObject(existingAliases[alias]) ? existingAliases[alias] : {};
+      updates.set(alias, {
+        ...previous,
+        provider,
+        model,
+        ...(typeof item.thinking === "string" ? { thinking: item.thinking } : {}),
+        ...(typeof item.max_tokens === "number" ? { max_tokens: item.max_tokens } : {}),
+      });
+    }
+  }
+  const imageSlot = isPlainObject(payload.image_slot)
+    ? (payload.image_slot as ImageSlotUpdateItem)
+    : undefined;
+  if (updates.size === 0 && !imageSlot) {
+    throw new ValidationError("沒有可更新的槽位");
+  }
+  const { rawAfter } = mutateCatalogConfig(options, payload.expected_sha256, (doc) => {
+    for (const [alias, value] of updates) {
+      doc.setIn(["model_aliases", alias], value);
+    }
+    if (imageSlot) {
+      const adapter = typeof imageSlot.adapter === "string" ? imageSlot.adapter.trim() : "";
+      if (adapter) doc.set("image_adapter", adapter);
+      if (typeof imageSlot.model === "string" && imageSlot.model.trim()) {
+        doc.set("image_model", imageSlot.model.trim());
+      }
+    }
+  });
+  return {
+    config_sha256: sha256Text(rawAfter),
+    snapshot: configResponseSnapshot(options, rawAfter),
+  };
+}
+
+function parseLiveModels(providerId: string, payload: unknown): ProviderModelSeedCache[] {
+  const out: ProviderModelSeedCache[] = [];
+  const seen = new Set<string>();
+  const push = (id: unknown, name?: unknown) => {
+    const cleanId = typeof id === "string" ? id.trim() : "";
+    if (!cleanId || seen.has(cleanId)) return;
+    seen.add(cleanId);
+    out.push({
+      id: cleanId,
+      name: typeof name === "string" && name.trim() ? name.trim() : cleanId,
+    });
+  };
+  if (!payload || typeof payload !== "object") return out;
+  const obj = payload as Record<string, any>;
+  const list = Array.isArray(obj.data)
+    ? obj.data
+    : Array.isArray(obj.models)
+      ? obj.models
+      : Array.isArray(payload)
+        ? payload
+        : [];
+  for (const item of list) {
+    if (typeof item === "string") {
+      push(item);
+      continue;
+    }
+    if (!isPlainObject(item)) continue;
+    let id = item.id ?? item.name ?? item.model;
+    if (typeof id === "string" && id.startsWith("models/")) id = id.slice("models/".length);
+    const name = item.display_name ?? item.displayName ?? item.name ?? item.id;
+    push(id, name);
+  }
+  return out;
+}
+
+function refreshUrlAndHeaders(
+  definition: ProviderDefinition,
+  baseUrl: string,
+  apiKey: string | undefined,
+): { url: string; headers: Record<string, string> } | undefined {
+  const trimmed = baseUrl.replace(/\/+$/, "");
+  if (definition.refreshStrategy === "openai_models") {
+    return {
+      url: `${trimmed}/models`,
+      headers: {
+        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+      },
+    };
+  }
+  if (definition.refreshStrategy === "anthropic_models") {
+    const url = trimmed.endsWith("/v1") ? `${trimmed}/models` : `${trimmed}/v1/models`;
+    return {
+      url,
+      headers: {
+        ...(apiKey ? { "x-api-key": apiKey } : {}),
+        "anthropic-version": "2023-06-01",
+      },
+    };
+  }
+  if (definition.refreshStrategy === "google_models") {
+    return {
+      url: `${trimmed}/models${apiKey ? `?key=${encodeURIComponent(apiKey)}` : ""}`,
+      headers: {},
+    };
+  }
+  return undefined;
+}
+
+export async function refreshProviderModels(
+  providerId: string,
+  options: ProviderRefreshOptions = {},
+): Promise<ProviderRefreshResponse> {
+  const definition = getProviderDefinition(providerId);
+  if (!definition) throw new Error(`未知供應商：${providerId}`);
+  const read = readConfigRaw(options);
+  const parsed = parseConfigObject(read.raw);
+  const userConfig = readProviderUserConfig(parsed, providerId);
+  const baseUrl =
+    typeof userConfig.baseUrl === "string" && userConfig.baseUrl.trim()
+      ? userConfig.baseUrl.trim()
+      : definition.baseUrl ?? "";
+  const resolved = resolveProviderApiKey(providerId, {
+    credentialsPath: options.credentialsPath,
+    ...(options.env ? { env: options.env } : {}),
+    ...(typeof userConfig.region === "string" ? { region: userConfig.region } : {}),
+  });
+  const apiKey = resolved.apiKey;
+  const credential = toCredentialStatus(resolved);
+  const fallback = (message: string): ProviderRefreshResponse => {
+    const snapshot = buildProviderCenterSnapshot(options);
+    const provider = snapshot.providers.find((item) => item.id === providerId);
+    return {
+      provider_id: providerId,
+      refresh_mode: "catalog_fallback",
+      message,
+      added_count: 0,
+      models: provider?.models ?? [],
+      snapshot,
+    };
+  };
+  const live = refreshUrlAndHeaders(definition, baseUrl, apiKey);
+  const requiresKey = definition.requiresApiKey;
+  if (!definition.supportsRefresh || !live) {
+    return fallback("此供應商不支援線上模型列表，已使用 pi-ai 內建目錄。");
+  }
+  if (requiresKey && !apiKey) {
+    return fallback("尚未設定 API 金鑰，已使用 pi-ai 內建目錄。");
+  }
+  const fetcher = options.providerModelFetcher ?? fetch;
+  let response: Response | undefined;
+  try {
+    response = await fetcher(live.url, { method: "GET", headers: live.headers });
+  } catch (error) {
+    return fallback(
+      sanitizeErrorMessage(
+        `線上模型列表連線失敗，已回退內建目錄：${error instanceof Error ? error.message : String(error)}`,
+      ),
+    );
+  }
+  const status = response.status;
+  if (status === 401 || status === 403) {
+    let detail = "";
+    try {
+      detail = await response.text();
+    } catch {
+      detail = "";
+    }
+    throw new Error(
+      sanitizeErrorMessage(
+        `刷新模型列表失敗：HTTP ${status}${detail ? `（${detail}）` : ""}`,
+      ),
+    );
+  }
+  if (status === 404 || status === 405) {
+    return fallback("此供應商沒有可用的 /models 端點，已優雅回退至 pi-ai 內建目錄。");
+  }
+  if (status < 200 || status >= 300) {
+    return fallback(`線上模型列表暫時不可用（HTTP ${status}），已回退內建目錄。`);
+  }
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    return fallback("線上模型列表回應無法解析，已回退內建目錄。");
+  }
+  const liveModels = parseLiveModels(providerId, payload);
+  if (liveModels.length === 0) {
+    return fallback("線上模型列表為空，已回退內建目錄。");
+  }
+
+  const cache = loadModelCatalogCache(options.modelCatalogCachePath, options.env);
+  const builtinIds = new Set(builtinModelsFor(definition).map((model) => model.id));
+  const previousIds = new Set((cache.providers[providerId]?.models ?? []).map((model) => model.id));
+  const customIds = new Set(normalizeCustomModels(userConfig.custom_models).map((model) => model.id));
+  const addedCount = liveModels.filter(
+    (model) => !builtinIds.has(model.id) && !previousIds.has(model.id) && !customIds.has(model.id),
+  ).length;
+  const nowIso =
+    (options.now instanceof Date
+      ? options.now.toISOString()
+      : typeof options.now === "string"
+        ? new Date(options.now).toISOString()
+        : new Date().toISOString());
+  const nextCache: ModelCatalogCache = {
+    version: 1,
+    providers: {
+      ...cache.providers,
+      [providerId]: {
+        models: liveModels,
+        last_refreshed_at: nowIso,
+      },
+    },
+  };
+  saveModelCatalogCache(nextCache, options.modelCatalogCachePath, options.env);
+  const snapshot = buildProviderCenterSnapshot(options);
+  const provider = snapshot.providers.find((item) => item.id === providerId);
+  return {
+    provider_id: providerId,
+    refresh_mode: "live_api",
+    message: `已刷新 ${providerId} 模型列表（新增 ${addedCount} 個模型）`,
+    added_count: addedCount,
+    models: provider?.models ?? [],
+    snapshot,
+  };
+}

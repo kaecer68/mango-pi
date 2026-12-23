@@ -7,6 +7,7 @@ import { NanoBananaImageAdapter } from "./image-nanobanana";
 import { ComfyUiImageAdapter } from "./image-comfyui";
 import { MockImageAdapter } from "./image-mock";
 import { loadMktConfig, type MktConfig } from "../../core/runtime/agent-factory";
+import { resolveProviderApiKey } from "../../core/runtime/credentials-store";
 
 export type ImageAdapterKind = "minimax" | "nanobanana" | "comfyui" | "mock";
 
@@ -14,6 +15,7 @@ export interface ResolveImageAdapterOptions {
   env?: Record<string, string | undefined>;
   config?: MktConfig;
   configPath?: string;
+  credentialsPath?: string;
   credentialNamespace?: string;
 }
 
@@ -60,27 +62,56 @@ function buildAdapter(
   kind: ImageAdapterKind,
   options: ResolveImageAdapterOptions,
   env: (name: string) => string | undefined,
+  config: MktConfig,
 ): RenderAdapter {
   if (kind === "minimax") {
+    const imageMinimaxConfig = config.providers?.["image-minimax"];
+    const configuredRegion =
+      typeof imageMinimaxConfig?.region === "string" && imageMinimaxConfig.region.trim()
+        ? imageMinimaxConfig.region.trim()
+        : undefined;
+    const configuredBaseUrl =
+      typeof imageMinimaxConfig?.baseUrl === "string" && imageMinimaxConfig.baseUrl.trim()
+        ? imageMinimaxConfig.baseUrl.trim()
+        : undefined;
+    const configuredModel =
+      typeof config.image_model === "string" && config.image_model.trim()
+        ? config.image_model.trim()
+        : undefined;
+    if (options.env) {
+      const cnKey = env("MINIMAX_CN_API_KEY");
+      const globalKey = env("MINIMAX_API_KEY");
+      return new MiniMaxImageAdapter({
+        ...(options.credentialNamespace ? { credentialNamespace: options.credentialNamespace } : {}),
+        ...(cnKey ? { apiKey: cnKey, region: "cn" as const } : globalKey ? { apiKey: globalKey } : {}),
+        ...(configuredRegion ? { region: configuredRegion } : {}),
+        ...(configuredBaseUrl ? { endpoint: configuredBaseUrl } : {}),
+        ...(configuredModel || env("MINIMAX_IMAGE_MODEL")
+          ? { model: configuredModel ?? env("MINIMAX_IMAGE_MODEL")! }
+          : {}),
+        ...(env("MINIMAX_IMAGE_ENDPOINT") ? { endpoint: env("MINIMAX_IMAGE_ENDPOINT")! } : {}),
+      });
+    }
+    const resolved = resolveProviderApiKey("image-minimax", {
+      ...(options.credentialsPath ? { credentialsPath: options.credentialsPath } : {}),
+      ...(configuredRegion ? { region: configuredRegion } : {}),
+    });
+    const region =
+      configuredRegion ??
+      (resolved.source === "credentials" || resolved.source === "mmx_config" || resolved.envVar === "MINIMAX_CN_API_KEY"
+        ? "cn"
+        : resolved.envVar === "MINIMAX_API_KEY"
+          ? "global"
+          : "cn");
     return new MiniMaxImageAdapter({
       ...(options.credentialNamespace ? { credentialNamespace: options.credentialNamespace } : {}),
-      ...(options.env
-        ? {
-            // 測試隔離：以 options.env 驅動 key/endpoint 解析時，透過 apiKey 與 endpoint 注入；
-            // 若未提供 apiKey，仍交給 adapter 的環境／config 解析。
-            ...(env("MINIMAX_CN_API_KEY")
-              ? { apiKey: env("MINIMAX_CN_API_KEY")!, region: "cn" as const }
-              : env("MINIMAX_API_KEY")
-                ? { apiKey: env("MINIMAX_API_KEY")! }
-                : {}),
-            ...(env("MINIMAX_IMAGE_ENDPOINT")
-              ? { endpoint: env("MINIMAX_IMAGE_ENDPOINT")! }
-              : {}),
-            ...(env("MINIMAX_IMAGE_MODEL")
-              ? { model: env("MINIMAX_IMAGE_MODEL")! }
-              : {}),
-          }
+      ...(resolved.apiKey ? { apiKey: resolved.apiKey } : {}),
+      region,
+      ...(configuredBaseUrl ? { endpoint: configuredBaseUrl } : {}),
+      ...(configuredModel || env("MINIMAX_IMAGE_MODEL")
+        ? { model: configuredModel ?? env("MINIMAX_IMAGE_MODEL")! }
         : {}),
+      ...(env("MINIMAX_IMAGE_ENDPOINT") ? { endpoint: env("MINIMAX_IMAGE_ENDPOINT")! } : {}),
     });
   }
   if (kind === "nanobanana") return new NanoBananaImageAdapter();
@@ -107,7 +138,7 @@ export function resolveImageAdapter(options: ResolveImageAdapterOptions = {}): R
     if (!explicitKind) {
       throw new Error(`不支援的 image_adapter：${explicitRaw}`);
     }
-    return buildAdapter(explicitKind, options, env);
+    return buildAdapter(explicitKind, options, env, config);
   }
 
   const ns = options.credentialNamespace?.trim();
@@ -116,8 +147,13 @@ export function resolveImageAdapter(options: ResolveImageAdapterOptions = {}): R
     (ns ? env(`${ns}_MINIMAX_API_KEY`) : undefined) ??
     env("MINIMAX_CN_API_KEY") ??
     env("MINIMAX_API_KEY") ??
-    (options.env ? undefined : readMmxConfigKey());
-  if (minimaxKey) return buildAdapter("minimax", options, env);
+    (options.env ? undefined : readMmxConfigKey()) ??
+    (options.env
+      ? undefined
+      : resolveProviderApiKey("image-minimax", {
+          ...(options.credentialsPath ? { credentialsPath: options.credentialsPath } : {}),
+        }).apiKey);
+  if (minimaxKey) return buildAdapter("minimax", options, env, config);
 
   if (env("GEMINI_API_KEY") && env("GEMINI_IMAGE_MODEL")) {
     return new NanoBananaImageAdapter();

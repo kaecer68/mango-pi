@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
-import type { BackupSnapshotMeta } from "../../../shared/types";
-import { api } from "./api";
+import type {
+  BackupSnapshotMeta,
+  ProviderCenterSnapshot,
+  ProviderModelCapability,
+  ProviderSnapshotItem,
+} from "../../../shared/types";
+import { ApiError, api } from "./api";
 import { useWorkspace } from "./WorkspaceContext";
 import { formatDate, formatUsd, formatNumber } from "./stageMeta";
 import { roleLabel } from "./roleMeta";
@@ -10,14 +15,106 @@ type SetupTab = "storage" | "models" | "isolation" | "ledger";
 
 const TABS: Array<{ id: SetupTab; label: string }> = [
   { id: "storage", label: "儲存與備份" },
-  { id: "models", label: "全域模型金鑰" },
+  { id: "models", label: "模型與供應商" },
   { id: "isolation", label: "客戶隔離與熔斷" },
   { id: "ledger", label: "費用帳本" },
 ];
 
+const CAPABILITY_LABELS: Record<ProviderModelCapability, string> = {
+  text: "文字",
+  reasoning: "推理",
+  vision: "視覺",
+  image_gen: "生圖",
+};
+
+const MODEL_SOURCE_LABELS: Record<string, string> = {
+  builtin: "內建",
+  live: "線上",
+  custom: "自訂",
+};
+
+const THINKING_OPTIONS = [
+  { value: "off", label: "關閉" },
+  { value: "minimal", label: "最低" },
+  { value: "low", label: "低" },
+  { value: "medium", label: "中" },
+  { value: "high", label: "高" },
+  { value: "xhigh", label: "最高" },
+];
+
+const API_PROTOCOL_OPTIONS = [
+  { value: "openai-completions", label: "OpenAI 相容（chat completions）" },
+  { value: "openai-responses", label: "OpenAI Responses" },
+  { value: "anthropic-messages", label: "Anthropic Messages" },
+  { value: "google-generative-ai", label: "Google Generative AI" },
+];
+
+interface ProviderDraft {
+  api_key: string;
+  base_url: string;
+  api: string;
+  region: string;
+  search: string;
+  newModelId: string;
+  newModelVision: boolean;
+  newModelReasoning: boolean;
+  newModelImageGen: boolean;
+}
+
+interface SlotDraft {
+  provider: string;
+  model: string;
+  thinking: string;
+}
+
+function makeProviderDraft(provider: ProviderSnapshotItem | undefined): ProviderDraft {
+  return {
+    api_key: "",
+    base_url: provider?.base_url ?? "",
+    api: provider?.api ?? "",
+    region: provider?.region ?? "",
+    search: "",
+    newModelId: "",
+    newModelVision: false,
+    newModelReasoning: false,
+    newModelImageGen: false,
+  };
+}
+
+function providerStatusMeta(provider: ProviderSnapshotItem): { label: string; cls: string } {
+  if (provider.credential.source === "credentials") {
+    return { label: "已存金鑰", cls: "pill-green" };
+  }
+  if (provider.credential.source === "env") {
+    return { label: "環境變數就緒", cls: "pill-green" };
+  }
+  if (provider.credential.source === "mmx_config") {
+    return { label: "本機預設", cls: "pill-green" };
+  }
+  if (!provider.requires_api_key) return { label: "免金鑰", cls: "" };
+  return { label: "未設定", cls: "pill-amber" };
+}
+
+function providerCredentialHint(provider: ProviderSnapshotItem): string {
+  if (provider.credential.masked_hint) return provider.credential.masked_hint;
+  if (provider.credential.env_var) return `環境變數 ${provider.credential.env_var}`;
+  if (!provider.requires_api_key) return "此供應商不需 API Key";
+  return "尚未設定金鑰";
+}
+
+function capabilityLabel(capability: ProviderModelCapability): string {
+  return CAPABILITY_LABELS[capability] ?? capability;
+}
+
 export function SetupPage() {
   const { tenants, roles, selectedTenantId, refreshAll } = useWorkspace();
-  const [tab, setTab] = useState<SetupTab>("storage");
+  const [tab, setTab] = useState<SetupTab>(() => {
+    if (typeof window === "undefined") return "storage";
+    const param = new URLSearchParams(window.location.search).get("tab");
+    return param === "storage" || param === "models" || param === "isolation" || param === "ledger"
+      ? param
+      : "storage";
+  });
   const [storageRoot, setStorageRoot] = useState("");
   const [storageExists, setStorageExists] = useState(false);
   const [storageError, setStorageError] = useState<string | null>(null);
@@ -26,6 +123,294 @@ export function SetupPage() {
   const [backupNote, setBackupNote] = useState("");
   const [backupBusy, setBackupBusy] = useState(false);
   const [restoringId, setRestoringId] = useState<string | null>(null);
+  const [providerSnapshot, setProviderSnapshot] = useState<ProviderCenterSnapshot | null>(null);
+  const [providerDrafts, setProviderDrafts] = useState<Record<string, ProviderDraft>>({});
+  const [expandedProvider, setExpandedProvider] = useState<string | null>(null);
+  const [providerLoading, setProviderLoading] = useState(false);
+  const [providerBusyId, setProviderBusyId] = useState<string | null>(null);
+  const [providerError, setProviderError] = useState<string | null>(null);
+  const [providerNotice, setProviderNotice] = useState<string | null>(null);
+  const [providerConflict, setProviderConflict] = useState<string | null>(null);
+  const [slotDraft, setSlotDraft] = useState<Record<string, SlotDraft>>({});
+  const [imageSlotDraft, setImageSlotDraft] = useState<{ adapter: string; model: string }>({
+    adapter: "",
+    model: "",
+  });
+  const [slotsBusy, setSlotsBusy] = useState(false);
+  const [slotsNotice, setSlotsNotice] = useState<string | null>(null);
+  const [slotsError, setSlotsError] = useState<string | null>(null);
+
+  const applyProviderSnapshot = (snapshot: ProviderCenterSnapshot): void => {
+    setProviderSnapshot(snapshot);
+    setProviderDrafts((prev) => {
+      const next: Record<string, ProviderDraft> = {};
+      for (const provider of snapshot.providers) {
+        const existing = prev[provider.id];
+        next[provider.id] = existing
+          ? {
+              ...existing,
+              base_url: provider.base_url ?? "",
+              api: provider.api ?? "",
+              region: provider.region ?? "",
+            }
+          : makeProviderDraft(provider);
+      }
+      return next;
+    });
+    const nextSlots: Record<string, SlotDraft> = {};
+    for (const slot of snapshot.llm_slots) {
+      nextSlots[slot.slot] = {
+        provider: slot.provider,
+        model: slot.model,
+        thinking: slot.thinking || "off",
+      };
+    }
+    setSlotDraft(nextSlots);
+    setImageSlotDraft({
+      adapter: snapshot.image_slot.provider_id || snapshot.image_slot.adapter || "image-mock",
+      model: snapshot.image_slot.model || "",
+    });
+  };
+
+  const loadProviderCenter = async (): Promise<void> => {
+    setProviderLoading(true);
+    setProviderError(null);
+    try {
+      const snapshot = await api.getSetupProviders();
+      applyProviderSnapshot(snapshot);
+    } catch (caught) {
+      setProviderError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setProviderLoading(false);
+    }
+  };
+
+  const handleProviderFailure = async (caught: unknown): Promise<void> => {
+    if (caught instanceof ApiError && caught.status === 409) {
+      setProviderConflict("設定已被其他操作修改（409 樂觀鎖衝突）；已重新載入最新設定，請再次確認後儲存。");
+      setProviderError(null);
+      await loadProviderCenter();
+      return;
+    }
+    setProviderError(caught instanceof Error ? caught.message : String(caught));
+  };
+
+  const updateProviderDraft = (providerId: string, patch: Partial<ProviderDraft>): void => {
+    setProviderDrafts((prev) => ({
+      ...prev,
+      [providerId]: { ...(prev[providerId] ?? makeProviderDraft(undefined)), ...patch },
+    }));
+  };
+
+  const saveProvider = async (provider: ProviderSnapshotItem): Promise<void> => {
+    if (!providerSnapshot || providerBusyId) return;
+    const draft = providerDrafts[provider.id] ?? makeProviderDraft(provider);
+    setProviderBusyId(provider.id);
+    setProviderError(null);
+    setProviderNotice(null);
+    setProviderConflict(null);
+    try {
+      const res = await api.updateSetupProvider(provider.id, {
+        expected_sha256: providerSnapshot.config_sha256,
+        ...(draft.api_key.trim() ? { api_key: draft.api_key.trim() } : {}),
+        base_url: draft.base_url.trim(),
+        ...(draft.api ? { api: draft.api } : {}),
+        ...(provider.kind === "image" ? { region: draft.region.trim() } : {}),
+      });
+      applyProviderSnapshot(res.snapshot);
+      updateProviderDraft(provider.id, { api_key: "" });
+      setProviderNotice(`已儲存 ${provider.name} 設定`);
+    } catch (caught) {
+      await handleProviderFailure(caught);
+    } finally {
+      setProviderBusyId(null);
+    }
+  };
+
+  const clearProviderKey = async (provider: ProviderSnapshotItem): Promise<void> => {
+    if (!providerSnapshot || providerBusyId) return;
+    setProviderBusyId(provider.id);
+    setProviderError(null);
+    setProviderNotice(null);
+    setProviderConflict(null);
+    try {
+      const res = await api.updateSetupProvider(provider.id, {
+        expected_sha256: providerSnapshot.config_sha256,
+        clear_api_key: true,
+      });
+      applyProviderSnapshot(res.snapshot);
+      updateProviderDraft(provider.id, { api_key: "" });
+      setProviderNotice(`已清除 ${provider.name} 的已存金鑰`);
+    } catch (caught) {
+      await handleProviderFailure(caught);
+    } finally {
+      setProviderBusyId(null);
+    }
+  };
+
+  const setProviderVisibleModels = async (
+    provider: ProviderSnapshotItem,
+    visibleIds: string[],
+  ): Promise<void> => {
+    if (!providerSnapshot || providerBusyId) return;
+    const visibleSet = new Set(visibleIds);
+    const hiddenIds = provider.models
+      .map((model) => model.id)
+      .filter((id) => !visibleSet.has(id));
+    setProviderBusyId(provider.id);
+    setProviderError(null);
+    setProviderConflict(null);
+    try {
+      const res = await api.updateSetupProvider(provider.id, {
+        expected_sha256: providerSnapshot.config_sha256,
+        visible_models: null,
+        hidden_models: hiddenIds,
+      });
+      applyProviderSnapshot(res.snapshot);
+    } catch (caught) {
+      await handleProviderFailure(caught);
+    } finally {
+      setProviderBusyId(null);
+    }
+  };
+
+  const toggleModelVisibility = async (
+    provider: ProviderSnapshotItem,
+    modelId: string,
+    nextVisible: boolean,
+  ): Promise<void> => {
+    const visibleIds = provider.models
+      .map((model) => model.id)
+      .filter((id) => (id === modelId ? nextVisible : provider.models.find((m) => m.id === id)?.visible));
+    await setProviderVisibleModels(provider, visibleIds);
+  };
+
+  const refreshProvider = async (provider: ProviderSnapshotItem): Promise<void> => {
+    if (providerBusyId) return;
+    setProviderBusyId(provider.id);
+    setProviderError(null);
+    setProviderNotice(null);
+    try {
+      const res = await api.refreshSetupProvider(provider.id);
+      applyProviderSnapshot(res.snapshot);
+      setProviderNotice(`${provider.name}：${res.message}`);
+    } catch (caught) {
+      await handleProviderFailure(caught);
+    } finally {
+      setProviderBusyId(null);
+    }
+  };
+
+  const resetProvider = async (provider: ProviderSnapshotItem): Promise<void> => {
+    if (!providerSnapshot || providerBusyId) return;
+    setProviderBusyId(provider.id);
+    setProviderError(null);
+    setProviderNotice(null);
+    setProviderConflict(null);
+    try {
+      const res = await api.resetSetupProvider(provider.id, {
+        expected_sha256: providerSnapshot.config_sha256,
+      });
+      applyProviderSnapshot(res.snapshot);
+      setProviderNotice(`已恢復 ${provider.name} 預設設定（已存金鑰保留）`);
+    } catch (caught) {
+      await handleProviderFailure(caught);
+    } finally {
+      setProviderBusyId(null);
+    }
+  };
+
+  const addCustomModel = async (provider: ProviderSnapshotItem): Promise<void> => {
+    if (!providerSnapshot || providerBusyId) return;
+    const draft = providerDrafts[provider.id] ?? makeProviderDraft(provider);
+    const id = draft.newModelId.trim();
+    if (!id) {
+      setProviderError("請輸入自訂模型 ID");
+      return;
+    }
+    const existingCustom = provider.models
+      .filter((model) => model.source === "custom")
+      .map((model) => ({
+        id: model.id,
+        name: model.name,
+        vision: model.capabilities.includes("vision"),
+        reasoning: model.capabilities.includes("reasoning"),
+        image_gen: model.capabilities.includes("image_gen"),
+      }));
+    const nextCustom = [
+      ...existingCustom.filter((model) => model.id !== id),
+      {
+        id,
+        name: id,
+        vision: draft.newModelVision,
+        reasoning: draft.newModelReasoning,
+        image_gen: provider.kind === "image" ? true : draft.newModelImageGen,
+      },
+    ];
+    setProviderBusyId(provider.id);
+    setProviderError(null);
+    setProviderConflict(null);
+    try {
+      const res = await api.updateSetupProvider(provider.id, {
+        expected_sha256: providerSnapshot.config_sha256,
+        custom_models: nextCustom,
+      });
+      applyProviderSnapshot(res.snapshot);
+      updateProviderDraft(provider.id, {
+        newModelId: "",
+        newModelVision: false,
+        newModelReasoning: false,
+        newModelImageGen: false,
+      });
+      setProviderNotice(`已新增自訂模型 ${id}`);
+    } catch (caught) {
+      await handleProviderFailure(caught);
+    } finally {
+      setProviderBusyId(null);
+    }
+  };
+
+  const saveSlots = async (): Promise<void> => {
+    if (!providerSnapshot || slotsBusy) return;
+    setSlotsBusy(true);
+    setSlotsError(null);
+    setSlotsNotice(null);
+    setProviderConflict(null);
+    try {
+      const llmSlots: Record<string, { provider: string; model: string; thinking: string }> = {};
+      for (const slot of providerSnapshot.llm_slots) {
+        const draft = slotDraft[slot.slot] ?? {
+          provider: slot.provider,
+          model: slot.model,
+          thinking: slot.thinking,
+        };
+        llmSlots[slot.slot] = {
+          provider: draft.provider,
+          model: draft.model,
+          thinking: draft.thinking,
+        };
+      }
+      const res = await api.updateModelSlots({
+        expected_sha256: providerSnapshot.config_sha256,
+        llm_slots: llmSlots,
+        image_slot: {
+          adapter: imageSlotDraft.adapter,
+          model: imageSlotDraft.model,
+        },
+      });
+      applyProviderSnapshot(res.snapshot);
+      setSlotsNotice("已儲存職能模型槽位與生圖引擎綁定");
+    } catch (caught) {
+      if (caught instanceof ApiError && caught.status === 409) {
+        setProviderConflict("模型槽位已被其他操作修改（409 樂觀鎖衝突）；已重新載入最新設定。");
+        await loadProviderCenter();
+      } else {
+        setSlotsError(caught instanceof Error ? caught.message : String(caught));
+      }
+    } finally {
+      setSlotsBusy(false);
+    }
+  };
 
   const loadStorage = async () => {
     try {
@@ -51,6 +436,12 @@ export function SetupPage() {
     void loadStorage();
     void loadBackups();
   }, []);
+
+  useEffect(() => {
+    if (tab === "models") {
+      void loadProviderCenter();
+    }
+  }, [tab]);
 
   const saveStorage = async () => {
     setStorageError(null);
@@ -133,7 +524,15 @@ export function SetupPage() {
     <div className="stack">
       <div className="page-bar">
         <h1>Setup（全域與客戶系統設定）</h1>
-        <button type="button" className="btn btn-sm" onClick={() => { void loadStorage(); void loadBackups(); }}>
+        <button
+          type="button"
+          className="btn btn-sm"
+          onClick={() => {
+            void loadStorage();
+            void loadBackups();
+            if (tab === "models") void loadProviderCenter();
+          }}
+        >
           <IRefresh width={13} height={13} /> 重新整理
         </button>
       </div>
@@ -202,28 +601,552 @@ export function SetupPage() {
 
       {tab === "models" && (
         <div className="stack">
-          <div className="card stack">
-            <h2>全域模型槽位與金鑰邊界</h2>
-            <div className="banner banner-amber">
-              <span>模型金鑰與 provider 憑證只從伺服器環境變數或客戶獨立憑證命名空間讀取；本頁不顯示任何 secret。</span>
-            </div>
-            <div className="grid-2">
-              {modelAliases.map(([alias, roleNames]) => (
-                <div className="card card-sm stack" key={alias}>
-                  <div className="between">
-                    <strong>{alias}</strong>
-                    <span className="pill pill-exec">{roleNames.length} 位角色</span>
+          {providerError && <div className="banner banner-red"><span>{providerError}</span></div>}
+          {providerNotice && <div className="banner banner-green"><span>{providerNotice}</span></div>}
+          {providerConflict && <div className="banner banner-amber"><span>{providerConflict}</span></div>}
+          {providerLoading && !providerSnapshot && <div className="card sub">正在載入供應商與模型目錄…</div>}
+
+          {providerSnapshot && (
+            <>
+              <div className="card stack">
+                <div className="between">
+                  <div>
+                    <h2>模型供應商與金鑰管理中心</h2>
+                    <div className="tiny">
+                      設定檔：<span className="inline-code">{providerSnapshot.config_path}</span>
+                      ｜ 樂觀鎖 sha256 {providerSnapshot.config_sha256.slice(0, 12)}…
+                    </div>
                   </div>
-                  <div className="chip-wrap">
-                    {roleNames.map((name) => (
-                      <span className="chip" key={name}>{name}</span>
-                    ))}
+                  <button type="button" className="btn btn-sm" onClick={() => void loadProviderCenter()}>
+                    <IRefresh width={13} height={13} /> 重新載入
+                  </button>
+                </div>
+                <div className="banner banner-amber">
+                  <span>API 金鑰為唯寫設計：只存於本機 gitignored 的 .credentials.yaml（0o600），任何 API 回應都不會回傳明文金鑰。</span>
+                </div>
+
+                <div className="stack-sm">
+                  <div className="block-tag">文字與視覺 LLM 供應商</div>
+                  {providerSnapshot.providers.filter((provider) => provider.kind === "llm").map((provider) => {
+                    const draft = providerDrafts[provider.id] ?? makeProviderDraft(provider);
+                    const status = providerStatusMeta(provider);
+                    const expanded = expandedProvider === provider.id;
+                    const models = provider.models.filter((model) => {
+                      const query = draft.search.trim().toLowerCase();
+                      return (
+                        !query ||
+                        model.id.toLowerCase().includes(query) ||
+                        model.name.toLowerCase().includes(query)
+                      );
+                    });
+                    return (
+                      <div className="card card-sm stack" key={provider.id} style={{ gap: 8 }}>
+                        <button
+                          type="button"
+                          className="between"
+                          aria-label={`展開 ${provider.name}`}
+                          onClick={() => setExpandedProvider(expanded ? null : provider.id)}
+                          style={{
+                            background: "transparent",
+                            border: 0,
+                            color: "inherit",
+                            padding: 0,
+                            cursor: "pointer",
+                            textAlign: "left",
+                            width: "100%",
+                          }}
+                        >
+                          <div>
+                            <div className="row">
+                              <strong>{provider.name}</strong>
+                              <span className={`pill ${status.cls}`}>{status.label}</span>
+                              {provider.credential.masked_hint && <span className="pill">{provider.credential.masked_hint}</span>}
+                            </div>
+                            <div className="tiny">
+                              {providerCredentialHint(provider)} ｜ 已啟用 {provider.enabled_count} / {provider.total_count} 個模型
+                              {provider.last_refreshed_at ? ` ｜ 上次刷新 ${formatDate(provider.last_refreshed_at)}` : ""}
+                            </div>
+                          </div>
+                          <span className="tiny">{expanded ? "收合 ▾" : "展開 ▸"}</span>
+                        </button>
+
+                        {expanded && (
+                          <div className="stack-sm">
+                            <div className="grid-2">
+                              <div className="field">
+                                <label>API 金鑰（唯寫）</label>
+                                <input
+                                  type="password"
+                                  autoComplete="off"
+                                  placeholder="貼上新金鑰（留空代表不變更）"
+                                  aria-label={`${provider.name} API 金鑰`}
+                                  value={draft.api_key}
+                                  onChange={(e) => updateProviderDraft(provider.id, { api_key: e.target.value })}
+                                />
+                              </div>
+                              <div className="field">
+                                <label>Base URL</label>
+                                <input
+                                  type="text"
+                                  value={draft.base_url}
+                                  onChange={(e) => updateProviderDraft(provider.id, { base_url: e.target.value })}
+                                />
+                              </div>
+                              <div className="field">
+                                <label>API 協定</label>
+                                <select
+                                  value={draft.api}
+                                  onChange={(e) => updateProviderDraft(provider.id, { api: e.target.value })}
+                                >
+                                  <option value="">使用供應商預設</option>
+                                  {API_PROTOCOL_OPTIONS.map((item) => (
+                                    <option key={item.value} value={item.value}>{item.label}</option>
+                                  ))}
+                                </select>
+                              </div>
+                              <div className="field">
+                                <label>金鑰來源提示</label>
+                                <div className="pill" style={{ height: 36, justifyContent: "flex-start" }}>
+                                  {providerCredentialHint(provider)}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="row">
+                              <button
+                                type="button"
+                                className="btn btn-green btn-sm"
+                                onClick={() => void saveProvider(provider)}
+                                disabled={providerBusyId === provider.id}
+                              >
+                                {providerBusyId === provider.id ? "處理中…" : "儲存設定"}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-amber btn-sm"
+                                onClick={() => void clearProviderKey(provider)}
+                                disabled={providerBusyId === provider.id || provider.credential.source === "none" && !provider.credential.configured}
+                              >
+                                清除已存金鑰
+                              </button>
+                              <span className="tiny">環境變數候選：{provider.env_vars.join("、") || "無"}</span>
+                            </div>
+
+                            <div className="row">
+                              <input
+                                type="text"
+                                placeholder="搜尋模型 ID 或名稱"
+                                aria-label={`搜尋 ${provider.name} 模型`}
+                                style={{ maxWidth: 260 }}
+                                value={draft.search}
+                                onChange={(e) => updateProviderDraft(provider.id, { search: e.target.value })}
+                              />
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => void refreshProvider(provider)}
+                                disabled={providerBusyId === provider.id}
+                              >
+                                {providerBusyId === provider.id ? "刷新中…" : "刷新模型列表"}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => void setProviderVisibleModels(provider, provider.models.map((m) => m.id))}
+                                disabled={providerBusyId === provider.id}
+                              >
+                                全部顯示
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => void setProviderVisibleModels(provider, [])}
+                                disabled={providerBusyId === provider.id}
+                              >
+                                全部隱藏
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-amber btn-sm"
+                                onClick={() => void resetProvider(provider)}
+                                disabled={providerBusyId === provider.id}
+                              >
+                                恢復預設
+                              </button>
+                            </div>
+
+                            <div className="stack-sm">
+                              {models.map((model) => (
+                                <div className="check-row" key={model.id}>
+                                  <div>
+                                    <strong>{model.id}</strong>
+                                    {model.name !== model.id && <span className="tiny">（{model.name}）</span>}
+                                    <div className="row" style={{ marginTop: 4 }}>
+                                      <span className="pill">{MODEL_SOURCE_LABELS[model.source] ?? model.source}</span>
+                                      {model.capabilities.map((capability) => (
+                                        <span className="pill" key={capability}>{capabilityLabel(capability)}</span>
+                                      ))}
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    className={`btn btn-sm ${model.visible ? "btn-green" : ""}`}
+                                    aria-label={`切換 ${model.id} 顯示`}
+                                    onClick={() => void toggleModelVisibility(provider, model.id, !model.visible)}
+                                    disabled={providerBusyId === provider.id}
+                                  >
+                                    {model.visible ? "顯示中" : "已隱藏"}
+                                  </button>
+                                </div>
+                              ))}
+                              {models.length === 0 && <div className="sub">沒有符合搜尋條件的模型。</div>}
+                            </div>
+
+                            <div className="card card-sm stack" style={{ gap: 6 }}>
+                              <strong>新增自訂模型</strong>
+                              <div className="row">
+                                <input
+                                  type="text"
+                                  placeholder="自訂模型 ID"
+                                  aria-label={`${provider.name} 自訂模型 ID`}
+                                  style={{ maxWidth: 260 }}
+                                  value={draft.newModelId}
+                                  onChange={(e) => updateProviderDraft(provider.id, { newModelId: e.target.value })}
+                                />
+                                <label className="row" style={{ gap: 4 }}>
+                                  <input
+                                    type="checkbox"
+                                    style={{ width: "auto" }}
+                                    checked={draft.newModelVision}
+                                    onChange={(e) => updateProviderDraft(provider.id, { newModelVision: e.target.checked })}
+                                  />
+                                  視覺
+                                </label>
+                                <label className="row" style={{ gap: 4 }}>
+                                  <input
+                                    type="checkbox"
+                                    style={{ width: "auto" }}
+                                    checked={draft.newModelReasoning}
+                                    onChange={(e) => updateProviderDraft(provider.id, { newModelReasoning: e.target.checked })}
+                                  />
+                                  推理
+                                </label>
+                                <label className="row" style={{ gap: 4 }}>
+                                  <input
+                                    type="checkbox"
+                                    style={{ width: "auto" }}
+                                    checked={draft.newModelImageGen}
+                                    onChange={(e) => updateProviderDraft(provider.id, { newModelImageGen: e.target.checked })}
+                                  />
+                                  生圖
+                                </label>
+                                <button
+                                  type="button"
+                                  className="btn btn-grad btn-sm"
+                                  onClick={() => void addCustomModel(provider)}
+                                  disabled={providerBusyId === provider.id}
+                                >
+                                  新增自訂模型
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="stack-sm">
+                  <div className="block-tag">生圖引擎供應商</div>
+                  {providerSnapshot.providers.filter((provider) => provider.kind === "image").map((provider) => {
+                    const draft = providerDrafts[provider.id] ?? makeProviderDraft(provider);
+                    const status = providerStatusMeta(provider);
+                    const expanded = expandedProvider === provider.id;
+                    const models = provider.models.filter((model) => {
+                      const query = draft.search.trim().toLowerCase();
+                      return (
+                        !query ||
+                        model.id.toLowerCase().includes(query) ||
+                        model.name.toLowerCase().includes(query)
+                      );
+                    });
+                    return (
+                      <div className="card card-sm stack" key={provider.id} style={{ gap: 8 }}>
+                        <button
+                          type="button"
+                          className="between"
+                          aria-label={`展開 ${provider.name}`}
+                          onClick={() => setExpandedProvider(expanded ? null : provider.id)}
+                          style={{
+                            background: "transparent",
+                            border: 0,
+                            color: "inherit",
+                            padding: 0,
+                            cursor: "pointer",
+                            textAlign: "left",
+                            width: "100%",
+                          }}
+                        >
+                          <div>
+                            <div className="row">
+                              <strong>{provider.name}</strong>
+                              <span className={`pill ${status.cls}`}>{status.label}</span>
+                              {provider.credential.masked_hint && <span className="pill">{provider.credential.masked_hint}</span>}
+                            </div>
+                            <div className="tiny">
+                              {providerCredentialHint(provider)} ｜ 已啟用 {provider.enabled_count} / {provider.total_count} 個模型
+                              {provider.region ? ` ｜ 區域 ${provider.region === "cn" ? "中國站" : provider.region === "global" ? "國際站" : provider.region}` : ""}
+                            </div>
+                          </div>
+                          <span className="tiny">{expanded ? "收合 ▾" : "展開 ▸"}</span>
+                        </button>
+
+                        {expanded && (
+                          <div className="stack-sm">
+                            <div className="grid-2">
+                              <div className="field">
+                                <label>API 金鑰（唯寫）</label>
+                                <input
+                                  type="password"
+                                  autoComplete="off"
+                                  placeholder="貼上新金鑰（留空代表不變更）"
+                                  aria-label={`${provider.name} API 金鑰`}
+                                  value={draft.api_key}
+                                  onChange={(e) => updateProviderDraft(provider.id, { api_key: e.target.value })}
+                                />
+                              </div>
+                              <div className="field">
+                                <label>Base URL／端點</label>
+                                <input
+                                  type="text"
+                                  value={draft.base_url}
+                                  onChange={(e) => updateProviderDraft(provider.id, { base_url: e.target.value })}
+                                />
+                              </div>
+                              <div className="field">
+                                <label>區域</label>
+                                <select
+                                  value={draft.region}
+                                  onChange={(e) => updateProviderDraft(provider.id, { region: e.target.value })}
+                                >
+                                  <option value="">使用供應商預設</option>
+                                  <option value="cn">中國站</option>
+                                  <option value="global">國際站</option>
+                                </select>
+                              </div>
+                              <div className="field">
+                                <label>金鑰來源提示</label>
+                                <div className="pill" style={{ height: 36, justifyContent: "flex-start" }}>
+                                  {providerCredentialHint(provider)}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="row">
+                              <button
+                                type="button"
+                                className="btn btn-green btn-sm"
+                                onClick={() => void saveProvider(provider)}
+                                disabled={providerBusyId === provider.id}
+                              >
+                                {providerBusyId === provider.id ? "處理中…" : "儲存設定"}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-amber btn-sm"
+                                onClick={() => void clearProviderKey(provider)}
+                                disabled={providerBusyId === provider.id}
+                              >
+                                清除已存金鑰
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => void refreshProvider(provider)}
+                                disabled={providerBusyId === provider.id}
+                              >
+                                刷新模型列表
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-amber btn-sm"
+                                onClick={() => void resetProvider(provider)}
+                                disabled={providerBusyId === provider.id}
+                              >
+                                恢復預設
+                              </button>
+                            </div>
+                            <div className="stack-sm">
+                              {models.map((model) => (
+                                <div className="check-row" key={model.id}>
+                                  <div>
+                                    <strong>{model.id}</strong>
+                                    {model.name !== model.id && <span className="tiny">（{model.name}）</span>}
+                                    <div className="row" style={{ marginTop: 4 }}>
+                                      <span className="pill">{MODEL_SOURCE_LABELS[model.source] ?? model.source}</span>
+                                      {model.capabilities.map((capability) => (
+                                        <span className="pill" key={capability}>{capabilityLabel(capability)}</span>
+                                      ))}
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    className={`btn btn-sm ${model.visible ? "btn-green" : ""}`}
+                                    onClick={() => void toggleModelVisibility(provider, model.id, !model.visible)}
+                                    disabled={providerBusyId === provider.id}
+                                  >
+                                    {model.visible ? "顯示中" : "已隱藏"}
+                                  </button>
+                                </div>
+                              ))}
+                              {models.length === 0 && <div className="sub">沒有符合搜尋條件的模型。</div>}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="card stack">
+                <div className="between">
+                  <h2>職能模型槽位綁定</h2>
+                  <span className="tiny">下拉選單只列出已啟用顯示的模型</span>
+                </div>
+                {slotsError && <div className="banner banner-red"><span>{slotsError}</span></div>}
+                {slotsNotice && <div className="banner banner-green"><span>{slotsNotice}</span></div>}
+                <div className="stack-sm">
+                  {providerSnapshot.llm_slots.map((slot) => {
+                    const draft = slotDraft[slot.slot] ?? {
+                      provider: slot.provider,
+                      model: slot.model,
+                      thinking: slot.thinking,
+                    };
+                    const value = `${draft.provider}::${draft.model}`;
+                    const optionExists = providerSnapshot.enabled_llm_models.some(
+                      (option) => option.provider === draft.provider && option.model === draft.model,
+                    );
+                    const selectedOption = providerSnapshot.enabled_llm_models.find(
+                      (option) => option.provider === draft.provider && option.model === draft.model,
+                    );
+                    const visionReady = selectedOption
+                      ? selectedOption.capabilities.includes("vision")
+                      : slot.vision_ready;
+                    return (
+                      <div className="card card-sm stack" key={slot.slot} style={{ gap: 6 }}>
+                        <div className="between">
+                          <div>
+                            <strong>{slot.label}</strong>{" "}
+                            <span className="tiny inline-code">{slot.slot}</span>
+                            {slot.description && <div className="tiny">{slot.description}</div>}
+                          </div>
+                          <span className={`pill ${slot.credential_ready ? "pill-green" : "pill-amber"}`}>
+                            {slot.credential_ready ? "金鑰就緒" : "金鑰未設定"}
+                          </span>
+                        </div>
+                        <div className="grid-2">
+                          <div className="field">
+                            <label>模型（供應商 / 模型）</label>
+                            <select
+                              value={value}
+                              onChange={(e) => {
+                                const [provider, model] = e.target.value.split("::");
+                                setSlotDraft((prev) => ({
+                                  ...prev,
+                                  [slot.slot]: { ...draft, provider: provider ?? "", model: model ?? "" },
+                                }));
+                              }}
+                            >
+                              {draft.provider && draft.model && !optionExists && (
+                                <option value={value}>{draft.provider} / {draft.model}（目前綁定）</option>
+                              )}
+                              {providerSnapshot.enabled_llm_models.map((option) => (
+                                <option
+                                  key={`${option.provider}::${option.model}`}
+                                  value={`${option.provider}::${option.model}`}
+                                >
+                                  {option.provider} / {option.model}
+                                  {option.capabilities.length
+                                    ? `（${option.capabilities.map(capabilityLabel).join("、")}）`
+                                    : ""}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="field">
+                            <label>思考強度</label>
+                            <select
+                              value={draft.thinking}
+                              onChange={(e) =>
+                                setSlotDraft((prev) => ({
+                                  ...prev,
+                                  [slot.slot]: { ...draft, thinking: e.target.value },
+                                }))
+                              }
+                            >
+                              {THINKING_OPTIONS.map((option) => (
+                                <option key={option.value} value={option.value}>{option.label}</option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+                        {slot.slot === "vision-qa" && (
+                          <div className="tiny">
+                            視覺能力：{visionReady ? "此模型支援視覺輸入" : "此模型未標示視覺輸入，請改用具視覺能力模型"}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="card card-sm stack" style={{ gap: 6 }}>
+                  <strong>生圖引擎槽位</strong>
+                  <div className="field">
+                    <label>生圖供應商 / 模型</label>
+                    <select
+                      value={`${imageSlotDraft.adapter}::${imageSlotDraft.model}`}
+                      onChange={(e) => {
+                        const [adapter, model] = e.target.value.split("::");
+                        setImageSlotDraft({ adapter: adapter ?? "", model: model ?? "" });
+                      }}
+                    >
+                      {imageSlotDraft.adapter &&
+                        imageSlotDraft.model &&
+                        !providerSnapshot.enabled_image_models.some(
+                          (option) =>
+                            option.provider === imageSlotDraft.adapter &&
+                            option.model === imageSlotDraft.model,
+                        ) && (
+                          <option value={`${imageSlotDraft.adapter}::${imageSlotDraft.model}`}>
+                            {imageSlotDraft.adapter} / {imageSlotDraft.model}（目前綁定）
+                          </option>
+                        )}
+                      {providerSnapshot.enabled_image_models.map((option) => (
+                        <option
+                          key={`${option.provider}::${option.model}`}
+                          value={`${option.provider}::${option.model}`}
+                        >
+                          {option.provider} / {option.model}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="tiny">
+                    目前生圖槽位：{imageSlotDraft.adapter || "—"} / {imageSlotDraft.model || "—"}
+                    {providerSnapshot.image_slot.credential_ready ? " ｜ 金鑰就緒" : " ｜ 金鑰未設定"}
                   </div>
                 </div>
-              ))}
-              {modelAliases.length === 0 && <div className="sub">尚未載入角色模型槽位。</div>}
-            </div>
-          </div>
+
+                <div className="row">
+                  <button type="button" className="btn btn-green" onClick={() => void saveSlots()} disabled={slotsBusy}>
+                    {slotsBusy ? "儲存中…" : "儲存槽位綁定"}
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+
           <div className="card stack">
             <h3>客戶獨立憑證命名空間</h3>
             <table className="hist-table">

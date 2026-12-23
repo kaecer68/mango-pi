@@ -1168,3 +1168,161 @@ export interface ProductionManifestItemDto {
   vlm_flags?: Record<string, unknown>;
   [key: string]: unknown;
 }
+
+
+// ── M10A Provider Settings Center DTOs ──────────────────────────────
+
+export type ProviderKind = "llm" | "image";
+export type CredentialSource = "credentials" | "env" | "mmx_config" | "none";
+export type ProviderModelCapability = "text" | "reasoning" | "vision" | "image_gen";
+export type ProviderRefreshStrategy =
+  | "openai_models"
+  | "anthropic_models"
+  | "google_models"
+  | "pi_catalog"
+  | "none";
+
+export interface ProviderCredentialStatus {
+  configured: boolean;
+  source: CredentialSource;
+  env_var?: string | null;
+  masked_hint?: string | null;
+}
+
+export interface ProviderModelView {
+  id: string;
+  name: string;
+  source: "builtin" | "live" | "custom" | string;
+  capabilities: ProviderModelCapability[];
+  visible: boolean;
+  context_window?: number;
+  max_tokens?: number;
+  [key: string]: unknown;
+}
+
+export interface ProviderCustomModelInput {
+  id: string;
+  name?: string;
+  vision?: boolean;
+  reasoning?: boolean;
+  image_gen?: boolean;
+  [key: string]: unknown;
+}
+
+export interface ProviderSnapshotItem {
+  id: string;
+  name: string;
+  kind: ProviderKind;
+  api?: string;
+  base_url?: string;
+  region?: "cn" | "global" | string;
+  env_vars: string[];
+  enabled: boolean;
+  supports_refresh: boolean;
+  refresh_strategy?: ProviderRefreshStrategy | string;
+  models: ProviderModelView[];
+  last_refreshed_at?: string | null;
+  enabled_count: number;
+  total_count: number;
+  credential: ProviderCredentialStatus;
+  requires_api_key: boolean;
+  notes?: string;
+  [key: string]: unknown;
+}
+
+export interface ModelSlotBinding {
+  slot: string;
+  label: string;
+  description?: string;
+  provider: string;
+  model: string;
+  thinking: string;
+  max_tokens?: number;
+  compatible_aliases: string[];
+  credential_ready: boolean;
+  vision_ready: boolean;
+}
+
+export interface ImageSlotBinding {
+  adapter: string;
+  model: string;
+  provider_id: string;
+  credential_ready: boolean;
+}
+
+export interface EnabledModelOption {
+  provider: string;
+  model: string;
+  label: string;
+  capabilities: ProviderModelCapability[];
+  credential_ready: boolean;
+  region?: string;
+}
+
+export interface ProviderCenterSnapshot {
+  config_path: string;
+  config_sha256: string;
+  credentials_path_hint: string;
+  providers: ProviderSnapshotItem[];
+  llm_slots: ModelSlotBinding[];
+  image_slot: ImageSlotBinding;
+  enabled_llm_models: EnabledModelOption[];
+  enabled_image_models: EnabledModelOption[];
+}
+
+export interface ProviderUpdatePayload {
+  expected_sha256?: string;
+  api_key?: string;
+  clear_api_key?: boolean;
+  base_url?: string;
+  api?: string;
+  region?: string;
+  enabled?: boolean;
+  visible_models?: string[] | null;
+  hidden_models?: string[];
+  custom_models?: ProviderCustomModelInput[];
+  [key: string]: unknown;
+}
+
+export interface ProviderRefreshResponse {
+  provider_id: string;
+  refresh_mode: "live_api" | "catalog_fallback";
+  message: string;
+  added_count: number;
+  models: ProviderModelView[];
+  snapshot: ProviderCenterSnapshot;
+}
+
+export interface ModelSlotUpdateItem {
+  provider: string;
+  model: string;
+  thinking?: string;
+  max_tokens?: number;
+  [key: string]: unknown;
+}
+
+export interface ImageSlotUpdateItem {
+  adapter: string;
+  model?: string;
+  provider_id?: string;
+  [key: string]: unknown;
+}
+
+export interface ModelSlotsUpdatePayload {
+  expected_sha256?: string;
+  llm_slots?: Record<string, ModelSlotUpdateItem> | ModelSlotUpdateItem[];
+  image_slot?: ImageSlotUpdateItem;
+  [key: string]: unknown;
+}
+
+export interface ModelSlotsUpdateResponse {
+  ok: true;
+  config_sha256: string;
+  snapshot: ProviderCenterSnapshot;
+}
+
+export interface ProviderUpdateResponse {
+  ok: true;
+  config_sha256: string;
+  snapshot: ProviderCenterSnapshot;
+}

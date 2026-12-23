@@ -23,6 +23,7 @@ import { registerGovernanceRoutes } from "./api/governance-routes";
 import { registerHarnessRoutes } from "./api/harness-routes";
 import { registerSetupRoutes } from "./api/setup-routes";
 import { registerAlwaysOnRoutes } from "./api/always-on-routes";
+import { registerProviderRoutes } from "./api/provider-routes";
 import { sanitizeErrorMessage } from "./api/utils";
 import type { ApiDeps, HarnessResponder } from "./api/deps";
 import type { SiteProbeFetcher } from "../core/adapters/site-probe";
@@ -111,6 +112,11 @@ export interface UiServerOptions {
   spaDistDir?: string;
   siteProbeFetcher?: SiteProbeFetcher;
   harnessResponder?: HarnessResponder;
+  configPath?: string;
+  credentialsPath?: string;
+  modelCatalogCachePath?: string;
+  providerModelFetcher?: typeof fetch;
+  providerCenterEnv?: Record<string, string | undefined>;
 }
 
 interface StartUiServerOptions extends UiServerOptions {
@@ -311,6 +317,11 @@ export function createUiApp(options: UiServerOptions = {}): Hono {
     homeSkillsDir: options.homeSkillsDir,
     siteProbeFetcher: options.siteProbeFetcher,
     harnessResponder: options.harnessResponder,
+    configPath: options.configPath,
+    credentialsPath: options.credentialsPath,
+    modelCatalogCachePath: options.modelCatalogCachePath,
+    providerModelFetcher: options.providerModelFetcher,
+    providerCenterEnv: options.providerCenterEnv,
     getTenantsRoot: () => tenantsRoot,
     setTenantsRoot: (next: string) => {
       tenantsRoot = path.resolve(next);
@@ -465,6 +476,7 @@ export function createUiApp(options: UiServerOptions = {}): Hono {
   registerHarnessRoutes(app, apiDeps);
   registerSetupRoutes(app, apiDeps);
   registerAlwaysOnRoutes(app, apiDeps);
+  registerProviderRoutes(app, apiDeps);
 
   const renderLegacyHome = (c: Context) => {
     const tenantIds = workspace.listTenantIds();

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import type { RoleDetail } from "../../../shared/types";
+import type { ProviderCenterSnapshot, RoleDetail } from "../../../shared/types";
 import { ApiError, api } from "./api";
 import { useWorkspace } from "./WorkspaceContext";
 import { useRouter } from "./router";
@@ -25,6 +25,7 @@ export function TeamPage() {
   } = useWorkspace();
   const roleSummary = roles.find((r) => r.ref === selectedRoleRef) ?? null;
   const [detail, setDetail] = useState<RoleDetail | null>(null);
+  const [providerSnapshot, setProviderSnapshot] = useState<ProviderCenterSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -43,6 +44,21 @@ export function TeamPage() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<"mounted" | "catalog">("catalog");
   const [restoring, setRestoring] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getSetupProviders()
+      .then((snapshot) => {
+        if (!cancelled) setProviderSnapshot(snapshot);
+      })
+      .catch(() => {
+        // provider center 載入失敗不阻擋角色設定
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [dataVersion]);
 
   useEffect(() => {
     if (!selectedRoleRef && roles.length > 0) {
@@ -281,12 +297,26 @@ export function TeamPage() {
               <div className="field">
                 <label>G13 模型槽位</label>
                 <select value={isVisionLocked ? "vision-qa" : modelAlias} disabled={isVisionLocked} onChange={(e) => setModelAlias(e.target.value)}>
-                  {MODEL_SLOTS.map((slot) => (
-                    <option key={slot.alias} value={slot.alias}>
-                      {slot.label}（{slot.alias}）
-                    </option>
-                  ))}
+                  {MODEL_SLOTS.map((slot) => {
+                    const binding = providerSnapshot?.llm_slots.find(
+                      (item) => item.slot === slot.alias,
+                    );
+                    return (
+                      <option key={slot.alias} value={slot.alias}>
+                        {slot.label}（{slot.alias}）
+                        {binding ? ` — ${binding.provider} / ${binding.model}` : " — 尚未綁定"}
+                      </option>
+                    );
+                  })}
                 </select>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ marginTop: 8 }}
+                  onClick={() => navigate("/setup?tab=models")}
+                >
+                  前往 Setup 設定供應商與模型
+                </button>
               </div>
               <div className="check-row">
                 <span>讀參考圖時自動切換 VLM</span>

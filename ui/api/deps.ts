@@ -33,4 +33,9 @@ export interface ApiDeps {
   harnessResponder?: HarnessResponder;
   getTenantsRoot?: () => string;
   setTenantsRoot?: (root: string) => void;
+  configPath?: string;
+  credentialsPath?: string;
+  modelCatalogCachePath?: string;
+  providerModelFetcher?: typeof fetch;
+  providerCenterEnv?: Record<string, string | undefined>;
 }

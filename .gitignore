@@ -9,6 +9,8 @@ dist/
 .env.*
 !.env.example
 mkt.config.local.yaml
+.credentials.yaml
+.model-catalog.cache.json
 
 # OS / Editor / Logs
 .DS_Store

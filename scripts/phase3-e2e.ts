@@ -311,6 +311,21 @@ async function main(): Promise<void> {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "mango-phase3-e2e-"));
   const tenantsRoot = path.join(tempRoot, "tenants");
   seedFixture(tenantsRoot);
+  const configPath = path.join(tempRoot, "mkt.config.local.yaml");
+  const baseConfig = fs.readFileSync(path.join(repoRoot, "mkt.config.yaml"), "utf8");
+  fs.writeFileSync(configPath, `# e2e 註解保留驗證\n${baseConfig}`, "utf8");
+  const credentialsPath = path.join(tempRoot, ".credentials.yaml");
+  const modelCatalogCachePath = path.join(tempRoot, ".model-catalog.cache.json");
+  const providerModelFetcher = (async () => ({
+    status: 200,
+    ok: true,
+    json: async () => ({
+      data: [
+        { id: "deepseek-v4-flash" },
+        { id: "deepseek-e2e-extra", name: "DeepSeek E2E Extra" },
+      ],
+    }),
+  })) as unknown as typeof fetch;
   const handle = await startUiServer({
     tenantsRoot,
     registryDir: path.join(repoRoot, "registry"),
@@ -318,6 +333,11 @@ async function main(): Promise<void> {
     hostname: "127.0.0.1",
     serveSpa: true,
     spaDistDir: path.join(repoRoot, "ui", "web", "dist"),
+    configPath,
+    credentialsPath,
+    modelCatalogCachePath,
+    providerModelFetcher,
+    providerCenterEnv: {},
   });
   const browser = await chromium.launch({ ...(executablePath ? { executablePath } : {}), headless: true });
   const errors: string[] = [];
@@ -517,6 +537,50 @@ async function main(): Promise<void> {
     if (backupFiles.length === 0) throw new Error("Setup 未建立真實備份快照");
     await overflow("Setup");
 
+    // M10A Setup 模型與供應商管理中心
+    await page.getByRole("button", { name: "模型與供應商", exact: true }).click();
+    await page.waitForSelector("text=模型供應商與金鑰管理中心", { timeout: 10000 });
+    const secret = "sk-e2e-secret-1234567890";
+    await page.getByRole("button", { name: "展開 DeepSeek" }).click();
+    await page.getByLabel("DeepSeek API 金鑰").fill(secret);
+    await page.getByRole("button", { name: "儲存設定", exact: true }).first().click();
+    await page.waitForSelector("text=已儲存 DeepSeek 設定", { timeout: 5000 });
+    const setupText = await page.locator("main").innerText();
+    if (setupText.includes(secret)) throw new Error("Setup 頁面洩漏明文 API 金鑰");
+    if (!setupText.includes("sk-e...7890")) throw new Error("Setup 未顯示遮罩金鑰提示");
+    if (!fs.existsSync(credentialsPath)) throw new Error("M10A 未寫入隔離憑證檔");
+    if (process.platform !== "win32" && (fs.statSync(credentialsPath).mode & 0o777) !== 0o600) {
+      throw new Error("M10A 憑證檔權限不是 0o600");
+    }
+    if (!fs.readFileSync(configPath, "utf8").includes("# e2e 註解保留驗證")) {
+      throw new Error("M10A 寫回設定時未保留 YAML 註解");
+    }
+    await page.getByRole("button", { name: "刷新模型列表", exact: true }).click();
+    await page.waitForSelector("text=deepseek-e2e-extra", { timeout: 5000 });
+    await page.waitForSelector("text=已刷新 deepseek 模型列表", { timeout: 5000 });
+    if (!fs.existsSync(modelCatalogCachePath)) throw new Error("M10A 刷新模型列表未寫入快取");
+    await page.getByRole("button", { name: "切換 deepseek-e2e-extra 顯示" }).click();
+    await page.waitForSelector(
+      'button[aria-label="切換 deepseek-e2e-extra 顯示"]:has-text("已隱藏")',
+      { timeout: 5000 },
+    );
+    await page.locator(".card.card-sm", { hasText: "策略推理主力" }).locator("select").first()
+      .selectOption("deepseek::deepseek-v4-flash");
+    await page.getByRole("button", { name: "儲存槽位綁定", exact: true }).click();
+    await page.waitForSelector("text=已儲存職能模型槽位與生圖引擎綁定", { timeout: 5000 });
+    await page.screenshot({ path: path.join(shotsDir, "08-setup-provider-center.png") });
+
+    // Team 角色編輯顯示槽位實際綁定模型與跳轉
+    await page.getByRole("link", { name: "Team", exact: true }).click();
+    await page.waitForSelector("text=模型槽位", { timeout: 10000 });
+    const reasoningOption = await page.locator('option[value="reasoning-high"]').first().textContent();
+    if (!reasoningOption?.includes("deepseek / deepseek-v4-flash")) {
+      throw new Error(`Team 未顯示槽位實際綁定模型：${reasoningOption}`);
+    }
+    if ((await page.getByRole("button", { name: "前往 Setup 設定供應商與模型" }).count()) < 1) {
+      throw new Error("Team 缺少前往 Setup 設定供應商與模型按鈕");
+    }
+
     // Reload SPA routes directly
     for (const route of ["/team", "/target", "/workflow", "/verify", "/assets", "/setup"]) {
       const resp = await page.goto(`${handle.url}${route}`, { waitUntil: "networkidle" });
@@ -538,7 +602,7 @@ async function main(): Promise<void> {
     if (errors.length > 0) {
       throw new Error(`E2E 出現 console/page error：\n${errors.join("\n")}`);
     }
-    console.log("PHASE3_E2E_PASS", JSON.stringify({ shotsDir, screenshots: ["01-home.png", "02-target-boundary.png", "03-verify-s7.png", "04-verify-s3-m7a.png", "05-assets-tree.png", "06-verify-s5-visual.png", "07-workflow-always-on.png"], backupFiles: backupFiles.length }));
+    console.log("PHASE3_E2E_PASS", JSON.stringify({ shotsDir, screenshots: ["01-home.png", "02-target-boundary.png", "03-verify-s7.png", "04-verify-s3-m7a.png", "05-assets-tree.png", "06-verify-s5-visual.png", "07-workflow-always-on.png", "08-setup-provider-center.png"], backupFiles: backupFiles.length }));
   } finally {
     await browser.close();
     await handle.close();
