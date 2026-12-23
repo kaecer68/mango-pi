@@ -9,9 +9,11 @@ import {
   type ToolCall,
 } from "@mariozechner/pi-ai";
 import {
+  resolveComicPanelPrompt,
   runVisualProduction,
   type VisualQaContract,
 } from "../core/engine/visual-production";
+import { runCheckerGate } from "../core/gates/checker-gate";
 import { CampaignEngine } from "../core/engine/state-machine";
 import { TraceLogger } from "../core/engine/trace-logger";
 import { CatalogDb } from "../core/db/catalog-db";
@@ -234,8 +236,9 @@ describe("三層視覺分流 visual-production", () => {
     expect(vlm.calls[0]?.images).toHaveLength(1);
     expect(vlm.calls[0]?.images[0]?.mimeType).toBe("image/png");
     expect(vlm.calls[0]?.images[0]?.data.length).toBeGreaterThan(100);
-    expect(vlm.calls[0]?.toolNames).toEqual(expect.arrayContaining(["submit_contract", "read_input"]));
+    expect(vlm.calls[0]?.toolNames).toEqual(expect.arrayContaining(["submit_contract"]));
     expect(vlm.calls[0]?.toolNames).not.toContain("write_draft");
+    expect(vlm.calls[0]?.toolNames).not.toContain("read_input");
     expect(manifest.items[0]?.final_strategy).toBe("direct_image");
     expect(manifest.items[0]?.fallback_triggered).toBe(false);
     const finalAbs = path.join(campaignDir, manifest.items[0]!.final_path);
@@ -279,7 +282,7 @@ describe("三層視覺分流 visual-production", () => {
       });
       expect(layoutCalls).toBe(1);
       expect(spyImage.requests).toHaveLength(1);
-      expect(spyImage.requests[0]?.prompt).toContain("無任何文字");
+      expect(spyImage.requests[0]?.prompt).toContain("全幅僅有純視覺圖像");
       expect(spyImage.requests[0]?.prompt).toContain("留白安全區");
       expect(manifest.items[0]?.initial_strategy).toBe("hybrid_bg_plus_layout");
       expect(manifest.items[0]?.final_strategy).toBe("hybrid_bg_plus_layout");
@@ -677,7 +680,7 @@ describe("M2 E2E：S3 approved → S4 → S5 → S6 與 stale", () => {
       const vlmCalls = captures.filter((call) => call.kind === "vlm-visual-qa");
       expect(vlmCalls.length).toBeGreaterThan(0);
       expect(vlmCalls[0]?.toolNames).not.toContain("write_draft");
-      expect(vlmCalls[0]?.toolNames.sort()).toEqual(["read_input", "submit_contract"]);
+      expect(vlmCalls[0]?.toolNames.sort()).toEqual(["submit_contract"]);
       expect(vlmCalls[0]?.images).toBe(1);
 
       await engine2.approveStage("demo-tenant", "nordic-roast", "camp-e2e", "S5_PRODUCTION");
@@ -836,4 +839,204 @@ describe("UAT-009-FIX visual-production：SSE 事件與繁中致命 VLM 錯誤",
     expect(caughtMessage).not.toContain("sk-secret123456");
     expect(events.some((e) => e.toolName === "vlm_qa" && e.type === "tool_end" && e.toolOk === false)).toBe(true);
   }, 30000);
+});
+
+
+describe("UAT-009B-FIX visual-production：VLM prompt、halted_tokens 與單卡容錯", () => {
+  it("visual_qa_verdict schema：prompt 不含 persuasion_scorecard、不列 PNG、只掛 submit_contract", async () => {
+    const dir = tempDir("uat9b-vlm-prompt-");
+    const campaignDir = path.join(dir, "campaign");
+    fs.mkdirSync(path.join(campaignDir, "artifacts", "visual"), { recursive: true });
+    fs.mkdirSync(path.join(campaignDir, "drafts"), { recursive: true });
+    fs.writeFileSync(path.join(campaignDir, "artifacts", "visual", "AB-01_final.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    fs.writeFileSync(path.join(campaignDir, "drafts", "note.md"), "文字草稿");
+    const sandbox = new (await import("../core/runtime/sandbox-fs")).SandboxFs(campaignDir);
+    const schema = JSON.parse(
+      fs.readFileSync(path.join(registryDir, "schemas", "visual_qa_verdict.schema.json"), "utf8"),
+    );
+    let capturedPrompt = "";
+    let capturedTools: string[] = [];
+    const streamFn: StreamFn = (_model, context) => {
+      const last = context.messages[context.messages.length - 1] as any;
+      capturedPrompt =
+        typeof last?.content === "string"
+          ? last.content
+          : Array.isArray(last?.content)
+            ? last.content.filter((p: any) => p?.type === "text").map((p: any) => p.text).join("\n")
+            : "";
+      capturedTools = (context.tools ?? []).map((tool: any) => tool.name);
+      const message = makeAssistantMessage([
+        {
+          type: "toolCall",
+          id: "qa-1",
+          name: "submit_contract",
+          arguments: {
+            verdict: "PASS",
+            score: 90,
+            summary: "視覺品檢通過",
+            text_artifact_detected: false,
+            contrast_ok: true,
+            subject_occluded: false,
+            vlm_tags: ["clear"],
+            issues: [],
+          },
+        },
+      ]);
+      const stream = createAssistantMessageEventStream();
+      stream.push({ type: "done", reason: "toolUse", message });
+      stream.end(message);
+      return stream;
+    };
+    await runCheckerGate({
+      sandbox,
+      roleId: "reviewers/vlm-visual-qa",
+      stageId: "VISUAL_QA:AB-01:AB-01_hybrid_qa",
+      roleOverlay: "視覺品檢官",
+      skillMethodology: "",
+      brandNonNegotiables: "品牌規則",
+      model: mockModel(),
+      schema,
+      schemaName: "visual_qa_verdict.schema.json",
+      upstreamContracts: {},
+      currentContract: { brief_id: "AB-01" },
+      drafts: [],
+      gate1aSummary: "視覺品檢",
+      attachments: [{ mimeType: "image/png", dataBase64: Buffer.from([0x89, 0x50]).toString("base64") }],
+      streamFn,
+    });
+    expect(capturedPrompt).not.toContain("persuasion_scorecard");
+    expect(capturedPrompt).not.toContain("說服力計分卡");
+    expect(capturedPrompt).not.toContain("AB-01_final.png");
+    expect(capturedPrompt).toContain("圖片已直接附於本訊息中");
+    expect(capturedPrompt).toContain("嚴禁對 `.png`/`.jpg` 呼叫 `read_input`");
+    expect(capturedTools).toEqual(["submit_contract"]);
+  });
+
+  it("halted_tokens 第一次即回 FAIL，不重試第二次", async () => {
+    const { root, campaignDir } = setupCampaignDir();
+    let calls = 0;
+    const streamFn: StreamFn = () => {
+      calls += 1;
+      const stream = createAssistantMessageEventStream();
+      const msg: any = {
+        role: "assistant",
+        content: [{ type: "text", text: "too long" }],
+        api: "faux",
+        provider: "faux",
+        model: "mock-vlm",
+        usage: {
+          input: 50000,
+          output: 100,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 50100,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: "stop",
+        timestamp: Date.now(),
+      };
+      stream.push({ type: "done", reason: "stop", message: msg });
+      stream.end(msg);
+      return stream;
+    };
+    const result = await runVisualProduction({
+      tenantId: "demo-tenant",
+      brandId: "nordic-roast",
+      campaignId: "camp-halted",
+      campaignDir,
+      tenantDir: root,
+      brief: {
+        report_path: "drafts/05_art_brief.md",
+        brief_items: [
+          baseBriefItem({
+            brief_id: "AB-HALT",
+            asset_type: "blog_illustration",
+            render_strategy: "direct_image",
+            dimensions: { width: 128, height: 128 },
+          }),
+        ],
+      },
+      model: mockModel(),
+      streamFn,
+      brandNonNegotiables: "品牌規則",
+      registryDir,
+      recordToCatalog: false,
+    });
+    expect(calls).toBe(1);
+    expect(result.manifest.items[0]?.vlm_verdict).toBe("FAIL");
+    expect(result.manifest.items[0]?.vlm_tags).toContain("vlm_runtime_error");
+  }, 30000);
+
+  it("單張非驗證生圖失敗不中斷整批，仍寫入 manifest 並記 FAIL/fallback", async () => {
+    const { root, campaignDir } = setupCampaignDir();
+    class FailOneAdapter extends MockImageAdapter {
+      async execute(req: RenderRequest): Promise<RenderResult> {
+        if (req.metadata?.brief_id === "AB-FAIL") {
+          throw new Error("MiniMax 回應中找不到 image_base64 或 image_urls 圖片資料");
+        }
+        return super.execute(req);
+      }
+    }
+    const vlm = createVisualVlmMock(() => ({}));
+    const result = await runVisualProduction({
+      tenantId: "demo-tenant",
+      brandId: "nordic-roast",
+      campaignId: "camp-one-fail",
+      campaignDir,
+      tenantDir: root,
+      brief: {
+        report_path: "drafts/05_art_brief.md",
+        brief_items: [
+          baseBriefItem({
+            brief_id: "AB-OK",
+            asset_type: "blog_illustration",
+            render_strategy: "direct_image",
+            dimensions: { width: 128, height: 128 },
+          }),
+          baseBriefItem({
+            brief_id: "AB-FAIL",
+            asset_type: "blog_illustration",
+            render_strategy: "direct_image",
+            dimensions: { width: 128, height: 128 },
+          }),
+        ],
+      },
+      designTokens,
+      imageAdapter: new FailOneAdapter({ unitCostUsd: 0 }),
+      model: mockModel(),
+      streamFn: vlm.streamFn,
+      brandNonNegotiables: "品牌規則",
+      registryDir,
+      recordToCatalog: false,
+    });
+    expect(result.manifest.items).toHaveLength(2);
+    expect(result.manifest.items[0]?.brief_id).toBe("AB-OK");
+    expect(result.manifest.items[0]?.vlm_verdict).toBe("PASS");
+    const failed = result.manifest.items[1]!;
+    expect(failed.brief_id).toBe("AB-FAIL");
+    expect(failed.vlm_verdict).toBe("FAIL");
+    expect(failed.fallback_triggered).toBe(true);
+    expect(failed.fallback_reason).toContain("生圖失敗");
+  }, 30000);
+
+  it("resolveComicPanelPrompt 不含觸發畫格／氣泡／亂碼的詞彙", () => {
+    const prompt = resolveComicPanelPrompt(
+      {
+        visual_concept: {
+          subject: "北歐咖啡主角",
+          mood: "溫暖自然",
+          color_palette: ["#0E1B2C"],
+          negative_constraints: ["不可出現文字"],
+        },
+      },
+      { scene_visual: "車內看著名片" },
+      0,
+    );
+    for (const forbidden of ["四格漫畫", "漫畫", "分鏡", "對話氣泡", "字幕", "看板", "文字", "字母", "漢字", "海報"]) {
+      expect(prompt).not.toContain(forbidden);
+    }
+    expect(prompt).toContain("單一完整插畫畫面");
+    expect(prompt).toContain("嚴格無字");
+    expect(prompt).toContain("車內看著名片");
+  });
 });

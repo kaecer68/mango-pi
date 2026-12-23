@@ -117,27 +117,27 @@ function safeId(value: unknown): string {
   return cleaned.length > 0 ? cleaned : "brief";
 }
 
+const PROMPT_TRIGGER_RE = /四格漫畫|漫畫|分鏡|對話氣泡|字幕|看板|文字|字母|漢字|海報/g;
+
+function sanitizePromptFragment(value: unknown): string {
+  return String(value ?? "")
+    .replace(PROMPT_TRIGGER_RE, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function resolveImagePrompt(briefItem: Record<string, any>, mode: "direct" | "hybrid_bg" | "ai_native"): string {
   const concept = briefItem.visual_concept ?? {};
-  const subject = String(concept.subject ?? "品牌主視覺");
-  const mood = String(concept.mood ?? "專業、冷靜");
+  const subject = sanitizePromptFragment(concept.subject) || "品牌主視覺";
+  const mood = sanitizePromptFragment(concept.mood) || "專業、冷靜";
   const palette = Array.isArray(concept.color_palette) ? concept.color_palette.join(", ") : "";
-  const negatives = Array.isArray(concept.negative_constraints)
-    ? concept.negative_constraints.join("；")
-    : "";
   const baseParts = [`主體：${subject}`, `氛圍：${mood}`];
   if (palette) baseParts.push(`色票：${palette}`);
-  const isComic =
-    briefItem.asset_type === "comic_4panel" ||
-    briefItem.layout_grammar?.family === "comic_4panel_grid";
-  if (mode === "hybrid_bg") {
-    return `${isComic ? "作為四格漫畫底圖" : "作為海報底圖"}，${baseParts.join("；")}。無任何文字，保留上方與下方留白安全區，嚴禁任何字母、漢字、標誌、浮水印或 UI。負向約束：${negatives || "無"}。`;
-  }
-  if (mode === "direct") {
-    return `無字插圖素材，${baseParts.join("；")}。無任何文字或標誌。負向約束：${negatives || "無"}。`;
+  if (mode === "hybrid_bg" || mode === "direct") {
+    return `單一完整視覺畫面，${baseParts.join("；")}。構圖純淨，主體清楚，四周保留乾淨留白安全區；柔和自然光影、乾淨背景、高品質攝影質感。全幅僅有純視覺圖像，不要任何字元、符號、標記、浮水印或介面元素。`;
   }
   const overlay = briefItem.typography_overlay ?? {};
-  return `完整圖文海報，${baseParts.join("；")}。主標題：「${String(overlay.headline ?? subject)}」，副標題：「${String(overlay.subheadline ?? "")}」。負向約束：${negatives || "無"}。`;
+  return `完整主視覺構圖，${baseParts.join("；")}。主標題：「${String(overlay.headline ?? concept.subject ?? "品牌主視覺")}」，副標題：「${String(overlay.subheadline ?? "")}」。構圖純淨，主體清楚，四周保留乾淨留白安全區；柔和自然光影、乾淨背景、高品質攝影質感。`;
 }
 
 export function resolveComicPanelPrompt(
@@ -146,14 +146,11 @@ export function resolveComicPanelPrompt(
   index: number,
 ): string {
   const concept = briefItem.visual_concept ?? {};
-  const subject = String(concept.subject ?? "品牌四格漫畫主角");
-  const mood = String(concept.mood ?? "溫暖、真實、克制");
+  const subject = sanitizePromptFragment(concept.subject) || "品牌視覺主角";
+  const mood = sanitizePromptFragment(concept.mood) || "溫暖、真實、克制";
   const palette = Array.isArray(concept.color_palette) ? concept.color_palette.join(", ") : "";
-  const negatives = Array.isArray(concept.negative_constraints)
-    ? concept.negative_constraints.join("；")
-    : "";
-  const scene = String(panel.scene_visual ?? "").trim() || `第 ${index + 1} 格場景`;
-  return `四格漫畫第 ${index + 1} 格獨立插畫。統一畫風與角色外觀一致性錨點：主體：${subject}；氛圍：${mood}${palette ? `；色票：${palette}` : ""}。本格專屬場景：${scene}。嚴格無字約束：畫面禁止任何文字、字母、漢字、對話氣泡、字幕、看板字、標誌、浮水印或 UI；角色與關鍵主體置於畫面中央，四周保留安全留白供後製排版。負向約束：${negatives || "無"}。`;
+  const scene = sanitizePromptFragment(panel.scene_visual) || `第 ${index + 1} 個情境畫面`;
+  return `單一完整插畫畫面，全幅無邊框純視覺敘事，乾淨單一場景。統一畫風與主角一致性錨點：主體：${subject}；氛圍：${mood}${palette ? `；色票：${palette}` : ""}。本格情境：${scene}。構圖：角色與關鍵主體置於畫面中央，四周保留乾淨留白；柔和自然光影、乾淨背景、細膩質感。嚴格無字：全幅僅有純視覺圖像，不要任何字元、符號、格線、框線、標記、浮水印或介面元素。`;
 }
 
 interface VisualProductionRuntime {
@@ -236,6 +233,11 @@ async function runVlmQa(
   const dataBase64 = buffer.toString("base64");
   const relativePath = toPosixRelative(options.campaignDir, imagePath);
   const imageHash = sha256Buffer(buffer);
+  const vlmBreakerConfig = {
+    maxTurns: Math.min(options.breakerConfig?.maxTurns ?? 4, 4),
+    maxTokens: Math.min(options.breakerConfig?.maxTokens ?? 40000, 40000),
+    maxCostUsd: Math.min(options.breakerConfig?.maxCostUsd ?? 0.15, 0.15),
+  };
 
   const attemptOnce = async (attemptNo: number) => {
     throwIfAborted(options);
@@ -260,7 +262,7 @@ async function runVlmQa(
         attachments: [{ mimeType: "image/png", dataBase64 }],
         streamFn: options.streamFn,
         pricing: options.pricing,
-        breakerConfig: options.breakerConfig,
+        breakerConfig: vlmBreakerConfig,
       });
     } catch (error) {
       emitToolEnd(
@@ -313,25 +315,10 @@ async function runVlmQa(
     return checkerResult;
   };
 
-  let lastMessage = "";
-  for (let attemptNo = 1; attemptNo <= 2; attemptNo += 1) {
-    const checkerResult = await attemptOnce(attemptNo);
-    if (checkerResult.status === "completed" && checkerResult.contract) {
-      return { qa: checkerResult.contract as unknown as VisualQaContract, relativePath };
-    }
-    const rawDetail = `${checkerResult.status}${checkerResult.run.error ? `（${checkerResult.run.error}）` : ""}`;
-    lastMessage = sanitizeErrorMessage(rawDetail);
-    if (FATAL_VLM_ERROR_RE.test(lastMessage)) {
-      throw new Error(formatFatalVlmErrorMessage(lastMessage));
-    }
-    if (attemptNo < 2) {
-      await new Promise((resolve) => setTimeout(resolve, 500));
-    }
-  }
-  const fallbackQa: VisualQaContract = {
+  const makeFallbackQa = (message: string): VisualQaContract => ({
     verdict: "FAIL",
     score: 0,
-    summary: `VLM 品檢異常（已保留渲染成品供人工檢視或單張重試）：${lastMessage}`,
+    summary: `VLM 品檢異常（已保留渲染成品供人工檢視或單張重試）：${message}`,
     text_artifact_detected: false,
     contrast_ok: true,
     subject_occluded: false,
@@ -340,12 +327,34 @@ async function runVlmQa(
       {
         location: "vlm_runtime",
         severity: "warn",
-        message: `VLM 品檢重試後仍失敗：${lastMessage}`,
+        message: `VLM 品檢重試後仍失敗：${message}`,
         suggestion: "可於 S5 先檢視成品圖，或單張退回 S4／重試品檢。",
       },
     ],
-  };
-  return { qa: fallbackQa, relativePath };
+  });
+
+  let lastMessage = "";
+  for (let attemptNo = 1; attemptNo <= 2; attemptNo += 1) {
+    const checkerResult = await attemptOnce(attemptNo);
+    if (checkerResult.status === "completed" && checkerResult.contract) {
+      return { qa: checkerResult.contract as unknown as VisualQaContract, relativePath };
+    }
+    const rawDetail = `${checkerResult.status}${checkerResult.run.error ? `（${checkerResult.run.error}）` : ""}`;
+    lastMessage = sanitizeErrorMessage(rawDetail);
+    if (
+      checkerResult.status === "halted_tokens" ||
+      checkerResult.status === "halted_budget"
+    ) {
+      return { qa: makeFallbackQa(lastMessage), relativePath };
+    }
+    if (FATAL_VLM_ERROR_RE.test(lastMessage)) {
+      throw new Error(formatFatalVlmErrorMessage(lastMessage));
+    }
+    if (attemptNo < 2) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+  }
+  return { qa: makeFallbackQa(lastMessage), relativePath };
 }
 
 async function runImageAdapter(
@@ -653,6 +662,7 @@ export async function runVisualProduction(
 
       let itemMediaUnits = 0;
       let itemCostUsd = 0;
+      try {
       const addCost = (units: number, cost: number): void => {
         itemMediaUnits += units;
         itemCostUsd += cost;
@@ -965,6 +975,84 @@ export async function runVisualProduction(
         }),
       );
       void attemptsBefore;
+      } catch (error) {
+        if (options.abortSignal?.aborted) throw error;
+        const message = sanitizeErrorMessage(
+          error instanceof Error ? error.message : String(error),
+        );
+        if (/\b(401|403)\b|api[ _-]?key|金鑰|unauthorized|forbidden|視覺生產已中止/i.test(message)) {
+          throw error;
+        }
+        const fallbackReason = `生圖失敗：${message}`;
+        runtime.trace.log({
+          run_id: `${options.campaignId}:failure-guard:${briefId}:${Date.now()}`,
+          role_id: "visual-production",
+          model: "failure-guard",
+          skill_hashes: {},
+          input_hashes: { brief_id: briefId },
+          turns: 0,
+          input_tokens: 0,
+          output_tokens: 0,
+          estimated_usd: 0,
+          status: "image_failed",
+          output_hashes: {},
+          warnings: [],
+          brief_id: briefId,
+          error: message,
+        });
+        const validStrategies = ["direct_image", "hybrid_bg_plus_layout", "ai_native_poster"];
+        const initialForManifest = validStrategies.includes(initialStrategy)
+          ? initialStrategy
+          : "direct_image";
+        const finalForManifest =
+          isComic || initialForManifest === "hybrid_bg_plus_layout" || initialForManifest === "ai_native_poster"
+            ? "hybrid_bg_plus_layout"
+            : "direct_image";
+        const assetType = ["poster", "social_graphic", "blog_illustration", "product_mockup", "comic_4panel"].includes(
+          String(briefItem.asset_type),
+        )
+          ? String(briefItem.asset_type)
+          : "poster";
+        const failureQa: VisualQaContract = {
+          verdict: "FAIL",
+          score: 0,
+          summary: fallbackReason,
+          text_artifact_detected: false,
+          contrast_ok: true,
+          subject_occluded: false,
+          vlm_tags: ["image_generation_failed"],
+          issues: [
+            {
+              severity: "blocker",
+              location: "image_generation",
+              message: fallbackReason,
+            },
+          ],
+        };
+        const expectedFinalPath = toPosixRelative(
+          options.campaignDir,
+          path.join(outputDir, `${safe}_final.png`),
+        );
+        manifestItems.push(
+          buildItemManifest({
+            briefItem: { ...briefItem, asset_type: assetType },
+            briefId,
+            initialStrategy: initialForManifest,
+            finalStrategy: finalForManifest,
+            generatorAdapter: runtime.imageAdapter.name,
+            finalPath: expectedFinalPath,
+            width,
+            height,
+            aspectRatio,
+            fallbackTriggered: true,
+            fallbackReason,
+            qa: failureQa,
+            attempts: 1,
+            mediaUnits: itemMediaUnits,
+            estimatedUsd: itemCostUsd,
+          }),
+        );
+      }
     }
 
     const manifest: ProductionManifest = {

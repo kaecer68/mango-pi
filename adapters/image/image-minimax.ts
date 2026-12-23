@@ -34,6 +34,7 @@ export interface MiniMaxImageOptions {
   baseDelayMs?: number;
   unitCostUsd?: number;
   configPath?: string;
+  promptOptimizer?: boolean;
 }
 
 const CN_ENDPOINT = "https://api.minimaxi.com/v1/image_generation";
@@ -240,30 +241,113 @@ export class MiniMaxImageAdapter implements RenderAdapter {
       const sleepFn = this.options.sleepFn ?? defaultSleep;
       const maxRetries = this.options.maxRetries ?? 3;
       const baseDelayMs = this.options.baseDelayMs ?? 500;
+      const promptOptimizer = this.options.promptOptimizer === true;
       const aspectRatio = mapMiniMaxAspectRatio(
         req.aspectRatio,
         req.width,
         req.height,
       );
-      const body = JSON.stringify({
-        model,
-        prompt: req.prompt,
-        aspect_ratio: aspectRatio,
-        response_format: "base64",
-        n: 1,
-      });
-      let response: MiniMaxFetchResponse | undefined;
+      let currentPrompt = req.prompt;
+      let safetyRetried = false;
       let retries = 0;
+      let payload: any = null;
+
       for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-        response = await fetcher(endpoint, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${keyInfo.key}`,
-          },
-          body,
+        const body = JSON.stringify({
+          model,
+          prompt: currentPrompt,
+          aspect_ratio: aspectRatio,
+          response_format: "base64",
+          n: 1,
+          prompt_optimizer: promptOptimizer,
         });
-        if (response.status >= 200 && response.status < 300) break;
+        let response: MiniMaxFetchResponse;
+        try {
+          response = await fetcher(endpoint, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${keyInfo.key}`,
+            },
+            body,
+          });
+        } catch (error) {
+          const message = sanitizeErrorMessage(
+            error instanceof Error ? error.message : String(error),
+          );
+          if (attempt < maxRetries) {
+            retries += 1;
+            await sleepFn(baseDelayMs * 2 ** attempt);
+            continue;
+          }
+          throw new Error(`MiniMax 圖片生成失敗：連線錯誤（${message}）`);
+        }
+
+        if (response.status >= 200 && response.status < 300) {
+          let parsed: any = {};
+          try {
+            parsed = (await response.json?.()) ?? {};
+          } catch {
+            parsed = {};
+          }
+          const baseResp = parsed?.base_resp ?? {};
+          const statusCode = Number(baseResp?.status_code ?? 0);
+          const statusMsg = String(baseResp?.status_msg ?? "");
+          const baseSummary = `status_code=${Number.isFinite(statusCode) ? statusCode : 0}，status_msg=${statusMsg ? sanitizeErrorMessage(statusMsg) : "（無）"}`;
+          const data = parsed?.data ?? {};
+          const base64Raw = Array.isArray(data.image_base64)
+            ? data.image_base64[0]
+            : typeof data.image_base64 === "string"
+              ? data.image_base64
+              : undefined;
+          const urlRaw = Array.isArray(data.image_urls)
+            ? data.image_urls[0]
+            : typeof data.image_urls === "string"
+              ? data.image_urls
+              : undefined;
+          const hasImage =
+            (typeof base64Raw === "string" && base64Raw.trim().length > 0) ||
+            (typeof urlRaw === "string" && urlRaw.trim().length > 0);
+          const authError = statusCode === 401 || statusCode === 1004;
+          const safetyError =
+            statusCode === 1026 ||
+            statusCode === 1027 ||
+            /sensitive|safety|policy/i.test(statusMsg);
+
+          if (authError) {
+            throw new Error(`MiniMax 圖片生成失敗：驗證錯誤（${baseSummary}）`);
+          }
+          if (safetyError) {
+            if (!safetyRetried) {
+              safetyRetried = true;
+              currentPrompt =
+                "Neutral professional editorial photograph, clean single scene, soft natural lighting, plain uncluttered background, no readable characters or symbols.";
+              retries += 1;
+              await sleepFn(baseDelayMs);
+              attempt -= 1;
+              continue;
+            }
+            throw new Error(`MiniMax 圖片生成失敗：內容安全限制（${baseSummary}）`);
+          }
+          const retryableBase = statusCode !== 0;
+          if (hasImage && statusCode === 0) {
+            payload = parsed;
+            break;
+          }
+          if (retryableBase || !hasImage) {
+            if (attempt < maxRetries) {
+              retries += 1;
+              await sleepFn(baseDelayMs * 2 ** attempt);
+              continue;
+            }
+            throw new Error(
+              `MiniMax 圖片生成失敗：${hasImage ? "供應商回應錯誤" : "回應缺少圖片資料"}（${baseSummary}）`,
+            );
+          }
+          payload = parsed;
+          break;
+        }
+
         if (isRetryableStatus(response.status) && attempt < maxRetries) {
           retries += 1;
           await sleepFn(baseDelayMs * 2 ** attempt);
@@ -279,10 +363,10 @@ export class MiniMaxImageAdapter implements RenderAdapter {
           `MiniMax 圖片生成失敗：HTTP ${response.status}${detail ? `（${sanitizeErrorMessage(detail)}）` : ""}`,
         );
       }
-      if (!response || response.status < 200 || response.status >= 300) {
-        throw new Error("MiniMax 圖片生成失敗");
+
+      if (!payload) {
+        throw new Error("MiniMax 圖片生成失敗：重試後仍無有效回應");
       }
-      const payload = (await response.json?.()) ?? {};
       const data = payload?.data ?? {};
       const base64Raw = Array.isArray(data.image_base64)
         ? data.image_base64[0]
@@ -304,7 +388,12 @@ export class MiniMaxImageAdapter implements RenderAdapter {
       } else if (typeof urlRaw === "string" && urlRaw.trim()) {
         written = await this.downloadUrl(urlRaw.trim(), req, fetcher);
       } else {
-        throw new Error("MiniMax 回應中找不到 image_base64 或 image_urls 圖片資料");
+        const baseResp = payload?.base_resp ?? {};
+        const statusCode = Number(baseResp?.status_code ?? 0);
+        const statusMsg = String(baseResp?.status_msg ?? "");
+        throw new Error(
+          `MiniMax 圖片生成失敗：回應缺少圖片資料（status_code=${Number.isFinite(statusCode) ? statusCode : 0}，status_msg=${statusMsg ? sanitizeErrorMessage(statusMsg) : "（無）"}）`,
+        );
       }
 
       return {
@@ -325,7 +414,7 @@ export class MiniMaxImageAdapter implements RenderAdapter {
           aspect_ratio: aspectRatio,
           mimeType: written.mimeType,
           retries,
-          prompt: req.prompt,
+          prompt: currentPrompt,
         },
       };
     } catch (error) {

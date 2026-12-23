@@ -171,6 +171,7 @@ describe("M9 模組 1：MiniMaxImageAdapter", () => {
         expect(body.model).toBe("image-01");
         expect(body.aspect_ratio).toBe("3:4");
         expect(body.response_format).toBe("base64");
+        expect(body.prompt_optimizer).toBe(false);
         expect(result.outputFiles[0]?.path).toBe(path.join(outDir, "out.png"));
         expect(fs.existsSync(path.join(outDir, "out.png"))).toBe(true);
         expect(parseImageDimensions(fs.readFileSync(path.join(outDir, "out.png")))).toEqual({ width: 64, height: 80 });
@@ -248,6 +249,103 @@ describe("M9 模組 1：MiniMaxImageAdapter", () => {
     await expect(
       errorAdapter.execute(baseRequest(outDir, { outputFileName: "err2.png" })),
     ).rejects.not.toThrow(/sk-test/);
+  });
+
+  it("base_resp 1002 限流與空資料會指數退避重試成功；prompt_optimizer 預設 false", async () => {
+    const outDir = tempDir("m9-minimax-baseresp-");
+    const png = generateMockPng(32, 32);
+    const bodies: any[] = [];
+    let attempts = 0;
+    const adapter = new MiniMaxImageAdapter({
+      apiKey: "test-key",
+      fetcher: async (_url, init) => {
+        bodies.push(JSON.parse(String(init.body)));
+        attempts += 1;
+        if (attempts === 1) {
+          return makeResponse({
+            status: 200,
+            json: async () => ({ base_resp: { status_code: 1002, status_msg: "rate limit" }, data: {} }),
+          });
+        }
+        if (attempts === 2) {
+          return makeResponse({
+            status: 200,
+            json: async () => ({ base_resp: { status_code: 0, status_msg: "success" }, data: {} }),
+          });
+        }
+        return makeResponse({
+          status: 200,
+          json: async () => ({
+            base_resp: { status_code: 0, status_msg: "success" },
+            data: { image_base64: [png.toString("base64")] },
+          }),
+        });
+      },
+      sleepFn: async () => {},
+    });
+    const result = await adapter.execute(baseRequest(outDir, { outputFileName: "baseresp.png" }));
+    expect(attempts).toBe(3);
+    expect(result.metadata?.retries).toBe(2);
+    expect(bodies.every((b) => b.prompt_optimizer === false)).toBe(true);
+    expect(fs.existsSync(path.join(outDir, "baseresp.png"))).toBe(true);
+  });
+
+  it("內容安全 base_resp 1026 以中性安全提示重試一次成功", async () => {
+    const outDir = tempDir("m9-minimax-safety-");
+    const png = generateMockPng(32, 32);
+    const bodies: any[] = [];
+    let attempts = 0;
+    const adapter = new MiniMaxImageAdapter({
+      apiKey: "test-key",
+      fetcher: async (_url, init) => {
+        bodies.push(JSON.parse(String(init.body)));
+        attempts += 1;
+        if (attempts === 1) {
+          return makeResponse({
+            status: 200,
+            json: async () => ({ base_resp: { status_code: 1026, status_msg: "sensitive content" }, data: {} }),
+          });
+        }
+        return makeResponse({
+          status: 200,
+          json: async () => ({
+            base_resp: { status_code: 0, status_msg: "success" },
+            data: { image_base64: [png.toString("base64")] },
+          }),
+        });
+      },
+      sleepFn: async () => {},
+    });
+    const result = await adapter.execute(baseRequest(outDir, { outputFileName: "safe.png" }));
+    expect(attempts).toBe(2);
+    expect(bodies[0].prompt).not.toBe(bodies[1].prompt);
+    expect(bodies[1].prompt).toContain("Neutral professional editorial photograph");
+    expect(result.metadata?.retries).toBe(1);
+  });
+
+  it("base_resp 最終失敗訊息附脫敏 status_code 與 status_msg", async () => {
+    const outDir = tempDir("m9-minimax-baseresp-fail-");
+    const adapter = new MiniMaxImageAdapter({
+      apiKey: "test-key",
+      maxRetries: 0,
+      fetcher: async () =>
+        makeResponse({
+          status: 200,
+          json: async () => ({
+            base_resp: { status_code: 1002, status_msg: "busy sk-secret123456" },
+            data: {},
+          }),
+        }),
+    });
+    let caught = "";
+    try {
+      await adapter.execute(baseRequest(outDir, { outputFileName: "fail.png" }));
+    } catch (error) {
+      caught = error instanceof Error ? error.message : String(error);
+    }
+    expect(caught).toContain("status_code=1002");
+    expect(caught).toContain("status_msg=");
+    expect(caught).not.toContain("sk-secret123456");
   });
 
   it("比例映射 4:5→3:4，原生比例維持", () => {

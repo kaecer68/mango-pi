@@ -139,3 +139,41 @@ describe("ContractTool Pointer Pattern 雙通道", () => {
     ).rejects.toThrow();
   });
 });
+
+
+describe("UAT-009B-FIX read_input 二進位拒絕與 64KB 截斷", () => {
+  it("拒絕 .png 與含 NUL 的檔案，不輸出原始內容", async () => {
+    const sandbox = new SandboxFs(tempDir());
+    fs.mkdirSync(path.join(sandbox.rootAbs, "artifacts"), { recursive: true });
+    fs.writeFileSync(path.join(sandbox.rootAbs, "artifacts", "preview.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x41]));
+    fs.writeFileSync(path.join(sandbox.rootAbs, "artifacts", "binary.txt"), Buffer.from("SECRET\0DATA", "utf8"));
+    const bundle = createContractTools({ sandbox, schema, pointerFields: ["report_path"] });
+    const pngResult = await bundle.readInput.execute("r1", { relative_path: "artifacts/preview.png" }, undefined, undefined);
+    const pngText = text(pngResult);
+    expect(pngText).toContain("READ_INPUT_REJECTED");
+    expect(pngText).toContain("無法以文字模式讀取二進位／媒體檔（artifacts/preview.png）");
+    expect(pngText).not.toContain("PNG");
+    expect(pngResult.details?.rejected).toBe("binary_extension");
+
+    const nulResult = await bundle.readInput.execute("r2", { relative_path: "artifacts/binary.txt" }, undefined, undefined);
+    const nulText = text(nulResult);
+    expect(nulText).toContain("READ_INPUT_REJECTED");
+    expect(nulText).not.toContain("SECRET");
+    expect(nulResult.details?.rejected).toBe("binary_content");
+  });
+
+  it("文字檔超過 64KB 會截斷並附提示", async () => {
+    const dir = tempDir();
+    const sandbox = new SandboxFs(dir);
+    fs.mkdirSync(path.join(dir, "drafts"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "drafts", "long.txt"), "a".repeat(70000));
+    const bundle = createContractTools({ sandbox, schema, pointerFields: ["report_path"] });
+    const result = await bundle.readInput.execute("r3", { relative_path: "drafts/long.txt" }, undefined, undefined);
+    const out = text(result);
+    expect(out).toContain("READ_INPUT_TRUNCATED");
+    expect(out).toContain("64 KB");
+    expect(out.length).toBeLessThan(70000);
+    expect(result.details?.truncated).toBe(true);
+    expect(result.details?.original_bytes).toBe(70000);
+  });
+});

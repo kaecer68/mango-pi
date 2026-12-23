@@ -2,6 +2,7 @@ import type { AgentTool, AgentToolResult } from "@mariozechner/pi-agent-core";
 import { Type, type TSchema } from "@sinclair/typebox";
 import Ajv, { type ErrorObject } from "ajv";
 import addFormats from "ajv-formats";
+import fs from "node:fs";
 import path from "node:path";
 import { SandboxFs, SandboxEscapeError } from "./sandbox-fs";
 import { sanitizeErrorMessage } from "./error-sanitize";
@@ -34,6 +35,35 @@ export interface ContractToolsBundle {
   readInput: AgentTool<any>;
   state: ContractState;
 }
+
+export const BINARY_MEDIA_EXTENSIONS = new Set([
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".webp",
+  ".gif",
+  ".bmp",
+  ".ico",
+  ".mp4",
+  ".mov",
+  ".webm",
+  ".mp3",
+  ".wav",
+  ".pdf",
+  ".zip",
+  ".gz",
+  ".sqlite",
+  ".db",
+  ".woff",
+  ".woff2",
+  ".ttf",
+]);
+
+export function isBinaryMediaPath(relativePath: string): boolean {
+  return BINARY_MEDIA_EXTENSIONS.has(path.extname(relativePath.replace(/\\/g, "/")).toLowerCase());
+}
+
+const READ_INPUT_MAX_BYTES = 65536;
 
 export function createContractState(): ContractState {
   return { accepted: null, errors: [] };
@@ -310,11 +340,30 @@ export function createContractTools(options: CreateContractToolsOptions): Contra
             ok: false,
           });
         }
-        const content = sandbox.readText(normalized);
+        const absPath = sandbox.resolve(normalized);
+        if (isBinaryMediaPath(normalized)) {
+          return okResult(
+            `READ_INPUT_REJECTED: 無法以文字模式讀取二進位／媒體檔（${normalized}）；若為視覺品檢請直接檢視訊息中附帶的圖片附件。`,
+            { ok: false, path: normalized, rejected: "binary_extension" },
+          );
+        }
+        const rawBuffer = fs.readFileSync(absPath);
+        if (rawBuffer.includes(0)) {
+          return okResult(
+            `READ_INPUT_REJECTED: 無法以文字模式讀取二進位／媒體檔（${normalized}）；若為視覺品檢請直接檢視訊息中附帶的圖片附件。`,
+            { ok: false, path: normalized, rejected: "binary_content" },
+          );
+        }
+        const truncated = rawBuffer.length > READ_INPUT_MAX_BYTES;
+        const content = truncated
+          ? `${rawBuffer.subarray(0, READ_INPUT_MAX_BYTES).toString("utf8")}\n\n[READ_INPUT_TRUNCATED: 檔案超過 64 KB，僅顯示前 ${READ_INPUT_MAX_BYTES} bytes（原始大小 ${rawBuffer.length} bytes）]`
+          : rawBuffer.toString("utf8");
         return okResult(content, {
           ok: true,
           path: normalized,
           bytes: Buffer.byteLength(content, "utf8"),
+          original_bytes: rawBuffer.length,
+          truncated,
           sha256: sandbox.sha256(content),
         });
       } catch (error) {

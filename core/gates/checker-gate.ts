@@ -3,6 +3,7 @@ import type { StreamFn } from "@mariozechner/pi-agent-core";
 import {
   createContractState,
   createContractTools,
+  isBinaryMediaPath,
   listAvailableSandboxFiles,
 } from "../runtime/contract-tool";
 import {
@@ -76,7 +77,13 @@ export async function runCheckerGate(options: CheckerGateOptions): Promise<Check
     state: contractState,
   });
 
-  const availableFiles = listAvailableSandboxFiles(options.sandbox, 200);
+  const schemaHasScorecard = JSON.stringify(options.schema).includes("persuasion_scorecard");
+  const isVisualQaSchema = options.schemaName === "visual_qa_verdict.schema.json";
+  const visualMode =
+    isVisualQaSchema || ((options.attachments?.length ?? 0) > 0 && !schemaHasScorecard);
+  const availableFiles = listAvailableSandboxFiles(options.sandbox, 200).filter(
+    (file) => !visualMode || !isBinaryMediaPath(file),
+  );
   const fileListText = availableFiles.length
     ? availableFiles.map((file) => `- ${file}`).join("\n")
     : "- （目前無可用檔案）";
@@ -90,7 +97,9 @@ export async function runCheckerGate(options: CheckerGateOptions): Promise<Check
     "## 沙箱實際存在檔案（僅可讀取以下路徑）",
     fileListText,
     "",
-    "硬性規則：所有當前階段草稿全文已附於下方；若仍需以 `read_input` 查閱其他檔案，僅可讀取上方列出的實際路徑，嚴禁猜測未列出的檔名。",
+    visualMode
+      ? "硬性規則：視覺品檢模式下，圖片已直接附於本訊息中，嚴禁對 `.png`/`.jpg` 呼叫 `read_input`；不得嘗試讀取二進位／媒體檔。"
+      : "硬性規則：所有當前階段草稿全文已附於下方；若仍需以 `read_input` 查閱其他檔案，僅可讀取上方列出的實際路徑，嚴禁猜測未列出的檔名。",
     "",
     "## 上游核准契約",
     JSON.stringify(options.upstreamContracts, null, 2),
@@ -104,11 +113,19 @@ export async function runCheckerGate(options: CheckerGateOptions): Promise<Check
     "## Gate 1A 機械檢查摘要",
     options.gate1aSummary ?? "（此階段無 Gate 1A 結果）",
     ...(options.attachments && options.attachments.length > 0
-      ? ["", `## 圖片附件`, `已附上 ${options.attachments.length} 張圖片（見使用者訊息中的 image 附件），請直接檢視後審查。`]
+      ? [
+          "",
+          `## 圖片附件`,
+          `已附上 ${options.attachments.length} 張圖片（見使用者訊息中的 image 附件）。圖片已直接附於本訊息中，嚴禁對 \`.png\`/\`.jpg\` 呼叫 \`read_input\`，請直接檢視後審查。`,
+        ]
       : []),
-    "",
-    "## 說服力計分卡（必填）",
-    "請審查官務必填寫 `persuasion_scorecard`（`clarity` / `scene_immersion` / `stakes_tension` / `action_drive`，各 1–5 分；任一軸 `< 4` 必須回傳 `REVISE`，不得僅因合規沒錯就給 `PASS`）。",
+    ...(visualMode
+      ? []
+      : [
+          "",
+          "## 說服力計分卡（必填）",
+          "請審查官務必填寫 `persuasion_scorecard`（`clarity` / `scene_immersion` / `stakes_tension` / `action_drive`，各 1–5 分；任一軸 `< 4` 必須回傳 `REVISE`，不得僅因合規沒錯就給 `PASS`）。",
+        ]),
     "",
     "請依角色 overlay 進行審查，完成後呼叫 submit_contract 提交審查契約（verdict 只能是 PASS / REVISE / FAIL）。",
   ].join("\n");
@@ -116,7 +133,7 @@ export async function runCheckerGate(options: CheckerGateOptions): Promise<Check
   const run = await runIsolatedRole({
     roleId: options.roleId,
     model: options.model,
-    tools: [bundle.submitContract, bundle.readInput],
+    tools: isVisualQaSchema ? [bundle.submitContract] : [bundle.submitContract, bundle.readInput],
     userPrompt,
     runtimeContract: CHECKER_RUNTIME_CONTRACT,
     brandNonNegotiables: options.brandNonNegotiables,

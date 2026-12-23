@@ -594,6 +594,29 @@ describe("UAT-009-FIX M10A：測試連線與 deepseek-flash 視覺能力", () =>
     expect(calls[0]?.body.model).toBe("kimi-for-coding");
   });
 
+  it("POST /test 對 kimi-coding 401 保留完整繁中可操作 message", async () => {
+    const secret = "sk-kimi-bad-key-123456";
+    const mockFetcher = (async () => ({
+      status: 401,
+      ok: false,
+      text: async () => "unauthorized",
+      json: async () => ({}),
+    })) as unknown as typeof fetch;
+    const { app, credentialsPath } = setupProviderTest(mockFetcher);
+    saveProviderCredential("kimi-coding", secret, credentialsPath);
+    const res = await jsonRequest(app, "/api/setup/providers/kimi-coding/test", {
+      method: "POST",
+      body: "{}",
+    });
+    expect(res.status).toBe(200);
+    expect(res.text).not.toContain(secret);
+    expect(res.body.ok).toBe(false);
+    expect(res.body.status_code).toBe(401);
+    expect(res.body.message).toContain("金鑰無效或已過期（HTTP 401）");
+    expect(res.body.message).toContain("Setup → 模型與供應商");
+    expect(res.body.message).toContain("更新金鑰");
+  });
+
   it("deepseek-flash 與 deepseek-v4-flash 標示 vision，且設為 vision-qa 時 vision_ready=true", async () => {
     const { app } = setupProviderTest();
     const initial = await jsonRequest(app, "/api/setup/providers");

@@ -138,7 +138,9 @@ async function request<T = Json>(path: string, init?: RequestInit): Promise<T> {
     const message =
       typeof obj.error === "string"
         ? obj.error
-        : `請求失敗（HTTP ${response.status}）`;
+        : typeof obj.message === "string"
+          ? obj.message
+          : `請求失敗（HTTP ${response.status}）`;
     throw new ApiError(
       response.status,
       message,
@@ -466,9 +468,55 @@ export const api = {
   },
 
   async testSetupProvider(providerId: string): Promise<ProviderTestResponse> {
-    return request<ProviderTestResponse>(
-      `/api/setup/providers/${seg(providerId)}/test`,
-      { method: "POST", body: JSON.stringify({}) },
+    let response: Response;
+    try {
+      response = await fetch(`/api/setup/providers/${seg(providerId)}/test`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+    } catch (error) {
+      throw new ApiError(
+        0,
+        `無法連線到控制中心 API：${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    const text = await response.text();
+    let data: unknown = null;
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = null;
+      }
+    }
+    const obj = (data && typeof data === "object" ? data : {}) as Record<string, unknown>;
+    if (
+      response.ok &&
+      typeof obj.ok === "boolean" &&
+      typeof obj.message === "string"
+    ) {
+      return obj as unknown as ProviderTestResponse;
+    }
+    if (!response.ok) {
+      const message =
+        typeof obj.error === "string"
+          ? obj.error
+          : typeof obj.message === "string"
+            ? obj.message
+            : `請求失敗（HTTP ${response.status}）`;
+      throw new ApiError(
+        response.status,
+        message,
+        typeof obj.code === "string" ? obj.code : undefined,
+        obj.detail,
+      );
+    }
+    throw new ApiError(
+      response.status,
+      typeof obj.message === "string"
+        ? obj.message
+        : `測試連線回應格式不正確（HTTP ${response.status}）`,
     );
   },
 

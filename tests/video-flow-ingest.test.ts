@@ -281,7 +281,7 @@ describe("影音四步鏈 E2E 與 Flow 交付包", () => {
       for (const call of vlmCalls) {
         expect(call.images).toBe(1);
         expect(call.toolNames).not.toContain("write_draft");
-        expect(call.toolNames.sort()).toEqual(["read_input", "submit_contract"]);
+        expect(call.toolNames.sort()).toEqual(["submit_contract"]);
       }
       for (const keyframe of state.keyframes) {
         const abs = path.join(campaignDir, keyframe.path);
