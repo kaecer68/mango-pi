@@ -1,0 +1,1414 @@
+/**
+ * Harness v2 API（規劃 v3 §1–§2）：scoped context/chat/apply。
+ *
+ * - server 每次由磁碟狀態重解析 canonical scope；contextKey 只比對 stale，不作授權。
+ * - proposal 為 per-kind discriminated union target + server 核發 proposalId。
+ * - idempotency：同 process 重試同 proposalId 回同結果（applied:false + already_applied）；
+ *   append 類寫入（intel_bank、route hooks/tickets）以 proposal_id 去重；
+ *   copy 以 expected_sha256 擋 stale（409，原稿不變）；install_skill 同 slug+內容冪等。
+ */
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import type { Hono } from "hono";
+import type {
+  HarnessProposalConfirmationV2,
+  HarnessProposalTargetV2,
+  HarnessProposalV2,
+  HarnessScopeV2,
+  HarnessSnapshotV2,
+  HarnessV2ApplyResponse,
+  HarnessV2ChatResponse,
+  HarnessV2ContextResponse,
+} from "../../shared/types";
+import {
+  buildContextKeyMaterial,
+  isCanonicalStageId,
+  quickPromptsForScope,
+  resolveHarnessScope,
+  ScopeResolutionError,
+  type HarnessProposalKind,
+  type HarnessScopeFacts,
+  type HarnessScopeInput,
+  type ResolvedHarnessScope,
+} from "../../shared/harness-scope";
+import { loadMktConfig } from "../../core/runtime/agent-factory";
+import { loadEffectivePipeline, loadEffectiveRoleProfile } from "../../core/engine/override-resolver";
+import { resolveEffectiveHarness } from "../../core/runtime/harness-assembler";
+import { sha256Text } from "../../core/runtime/yaml-guard";
+import { unifiedDiff } from "../../core/runtime/unified-diff";
+import type { CampaignState } from "../../core/engine/state-machine";
+import type { ApiDeps } from "./deps";
+import {
+  apiError,
+  isPlainObject,
+  pickString,
+  readJsonBody,
+  requireString,
+  stringArray,
+  validateRoleRef,
+  writeJsonAtomic,
+  writeTextAtomic,
+} from "./utils";
+import {
+  appendIntelBank,
+  collectHardBoundaries,
+  collectLockedTruths,
+  safeSkillSlug,
+  upsertRoleSkill,
+} from "./harness-routes";
+
+const MAX_PENDING_PROPOSALS = 500;
+const MAX_PAYLOAD_JSON_CHARS = 200_000;
+const MAX_SKILL_MD_CHARS = 64_000;
+const MAX_COPY_CHARS = 100_000;
+
+// ── scope facts（server 由磁碟收集；resolver 保持 pure）────────────────
+
+function campaignDirOf(deps: ApiDeps, tenant: string, brand: string, campId: string): string {
+  return path.join(deps.tenantsRoot, tenant, "campaigns", brand, campId);
+}
+
+function roleExists(deps: ApiDeps, tenantDir: string, roleId: string): boolean {
+  try {
+    loadEffectiveRoleProfile(deps.registryDir, roleId, tenantDir);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function roleModelAlias(deps: ApiDeps, tenantDir: string, roleId: string | null): string | null {
+  if (!roleId) return null;
+  try {
+    const profile = loadEffectiveRoleProfile(deps.registryDir, roleId, tenantDir).profile as unknown as Record<string, unknown>;
+    const alias = pickString(profile.default_model_alias, profile.model_alias);
+    return alias ?? null;
+  } catch {
+    return null;
+  }
+}
+
+interface GatheredFacts extends HarnessScopeFacts {
+  tenantDir?: string;
+  campaignState?: CampaignState | null;
+}
+
+function gatherScopeFacts(deps: ApiDeps, input: HarnessScopeInput): GatheredFacts {
+  const tenantDir = path.join(deps.tenantsRoot, input.tenant);
+  const tenantExists = fs.existsSync(path.join(tenantDir, "tenant.yaml"));
+  const brand = input.brand?.trim() ? input.brand.trim() : null;
+  const brandExists = brand
+    ? fs.existsSync(path.join(tenantDir, "brands", brand, "brand.yaml"))
+    : false;
+  const facts: GatheredFacts = { tenantExists, brandExists, tenantDir };
+  if (!tenantExists) return facts;
+
+  if (input.campaignId?.trim()) {
+    if (brand) {
+      const statePath = path.join(campaignDirOf(deps, input.tenant, brand, input.campaignId.trim()), "campaign_state.json");
+      if (fs.existsSync(statePath)) {
+        facts.campaignExists = true;
+        facts.campaignState = JSON.parse(fs.readFileSync(statePath, "utf8")) as CampaignState;
+        if (input.stageId?.trim()) {
+          const stageId = input.stageId.trim();
+          if (isCanonicalStageId(stageId)) {
+            if (stageId === "S7") {
+              // S7 是 pipeline 之後的虛擬節點（plan §1）：campaign 存在即可 resolve，
+              // 無 pipeline stage 定義；actor virtual、advisory-only，不得默默 strategist。
+              facts.stage = { id: "S7", role: null, modelAlias: null };
+              try {
+                const pipeline = loadEffectivePipeline(deps.registryDir, facts.campaignState.pipeline_id, tenantDir);
+                facts.pipelineDefaultModelAlias = pickString(
+                  (pipeline as unknown as Record<string, unknown>).default_model_alias,
+                ) ?? null;
+              } catch {
+                // pipeline 預設別名缺失不阻擋 S7
+              }
+            } else {
+              try {
+                const pipeline = loadEffectivePipeline(deps.registryDir, facts.campaignState.pipeline_id, tenantDir);
+                const def = pipeline.stages.find((s) => s.id === stageId);
+                if (def) {
+                  const defRaw = def as unknown as Record<string, unknown>;
+                  facts.stage = {
+                    id: def.id,
+                    role: pickString(defRaw.role, defRaw.executor) ?? null,
+                    modelAlias: pickString(defRaw.model_alias) ?? null,
+                  };
+                }
+                facts.pipelineDefaultModelAlias = pickString(
+                  (pipeline as unknown as Record<string, unknown>).default_model_alias,
+                ) ?? null;
+              } catch {
+                // stage facts stay null → resolver 404
+              }
+            }
+          }
+        } else {
+          try {
+            const pipeline = loadEffectivePipeline(deps.registryDir, facts.campaignState.pipeline_id, tenantDir);
+            facts.pipelineDefaultModelAlias = pickString(
+              (pipeline as unknown as Record<string, unknown>).default_model_alias,
+            ) ?? null;
+          } catch {
+            // ignore
+          }
+        }
+      } else {
+        facts.campaignExists = false;
+      }
+    } else {
+      facts.campaignExists = false;
+    }
+  }
+
+  // Target + pm-macro 的寫入能力屬於 S1A_PM_MACRO：campaignId 存在且未帶 stageId 時，
+  // 由 server 注入 S1A 的 stage facts（canonical stage、role、model alias），
+  // 讓 resolver 能明確解析（shared/harness-scope 的 target case 會取用）。
+  if (
+    input.campaignId?.trim() &&
+    !input.stageId?.trim() &&
+    facts.campaignState &&
+    facts.stage == null
+  ) {
+    try {
+      const pipeline = loadEffectivePipeline(deps.registryDir, facts.campaignState.pipeline_id, tenantDir);
+      const def = pipeline.stages.find((s) => s.id === "S1A_PM_MACRO");
+      if (def) {
+        const defRaw = def as unknown as Record<string, unknown>;
+        facts.stage = {
+          id: def.id,
+          role: pickString(defRaw.role, defRaw.executor) ?? null,
+          modelAlias: pickString(defRaw.model_alias) ?? null,
+        };
+        facts.pipelineDefaultModelAlias =
+          facts.pipelineDefaultModelAlias ??
+          pickString((pipeline as unknown as Record<string, unknown>).default_model_alias) ??
+          null;
+      }
+    } catch {
+      // 保持 stage facts 為 null → target 維持 advisory-only
+    }
+  }
+
+  const workflowId = (input.workflowId ?? input.pipelineId)?.trim();
+  if (workflowId) {
+    const inOverride = fs.existsSync(path.join(tenantDir, "overrides", "pipelines", `${workflowId}.yaml`));
+    const inRegistry = fs.existsSync(path.join(deps.registryDir, "pipelines", `${workflowId}.yaml`));
+    facts.workflowExists = inOverride || inRegistry;
+  }
+
+  const roleIntent = input.roleIntent?.trim();
+  if (roleIntent) {
+    facts.roleIntentExists = roleExists(deps, tenantDir, roleIntent);
+  }
+  // requested alias：roleIntent 優先，其次 stage maker。
+  const stageRole = facts.stage?.role ?? null;
+  facts.roleModelAlias = roleModelAlias(deps, tenantDir, roleIntent ?? stageRole);
+  return facts;
+}
+
+function configDefaultModelAlias(deps: ApiDeps): string | null {
+  try {
+    const config = loadMktConfig(deps.configPath);
+    return pickString(config.defaults?.model_alias) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveScopeForRequest(
+  deps: ApiDeps,
+  input: HarnessScopeInput,
+): { scope: ResolvedHarnessScope; facts: GatheredFacts } {
+  const facts = gatherScopeFacts(deps, input);
+  const roleRef = input.roleIntent?.trim() ?? facts.stage?.role ?? null;
+  const scope = resolveHarnessScope(input, facts, {
+    roleIsChecker: roleRef ? roleRef.startsWith("reviewers/") : false,
+    configDefaultModelAlias: configDefaultModelAlias(deps),
+  });
+  return { scope, facts };
+}
+
+function computeContextKey(scope: ResolvedHarnessScope, facts: GatheredFacts): string {
+  const fingerprint = facts.campaignState?.updated_at ?? null;
+  return sha256Text(buildContextKeyMaterial(scope, fingerprint));
+}
+
+// ── v2 snapshot ──────────────────────────────────────────────────────
+
+const VIRTUAL_ROLE_NAMES: Record<string, string> = {
+  "visual-production": "視覺渲染執行器",
+  "asset-indexer": "素材入庫執行器",
+};
+
+function buildV2Snapshot(deps: ApiDeps, scope: ResolvedHarnessScope, facts: GatheredFacts): HarnessSnapshotV2 {
+  const brandDir =
+    scope.brand && facts.tenantDir
+      ? path.join(facts.tenantDir, "brands", scope.brand)
+      : null;
+  let roleName = "工作區助理";
+  let activeSkills: string[] = [];
+  let profile: Record<string, unknown> = {};
+  if (scope.actorType === "role" && scope.roleId && facts.tenantDir) {
+    try {
+      profile = loadEffectiveRoleProfile(deps.registryDir, scope.roleId, facts.tenantDir).profile as unknown as Record<string, unknown>;
+      roleName = pickString(profile.display_name, profile.name, profile.id) ?? scope.roleId;
+      activeSkills = stringArray(profile.skills);
+    } catch {
+      roleName = scope.roleId;
+    }
+  } else if (scope.actorType === "virtual") {
+    roleName = scope.roleId ? (VIRTUAL_ROLE_NAMES[scope.roleId] ?? `虛擬執行器（${scope.roleId}）`) : "虛擬執行器";
+  } else if (scope.page === "setup") {
+    roleName = "系統設定助理";
+  } else if (scope.page === "assets") {
+    roleName = "素材庫助理（唯讀）";
+  }
+  const lockedTruths =
+    brandDir && scope.brand
+      ? collectLockedTruths(deps, { tenant: scope.tenant, brand: scope.brand, brandDir, campId: scope.campaignId ?? undefined })
+      : [];
+  const hardBoundaries = brandDir ? collectHardBoundaries(brandDir, profile) : ["不得捏造未查證事實或對外承諾"];
+  let activeHarnessPreset: string | undefined;
+  let harnessScope: "engine" | "tenant" | "brand" | undefined;
+  let enabledCapabilities: string[] | undefined;
+  if (brandDir) {
+    try {
+      const effective = resolveEffectiveHarness(deps.registryDir, facts.tenantDir!, brandDir);
+      activeHarnessPreset = effective.preset_id;
+      harnessScope = effective.source_scope;
+      enabledCapabilities = Object.entries(effective.capabilities)
+        .filter(([, enabled]) => enabled === true)
+        .map(([id]) => id);
+    } catch {
+      // harness 設定無效時不阻擋 snapshot
+    }
+  }
+  return {
+    role_id: scope.roleId,
+    role_name: roleName,
+    actor_type: scope.actorType,
+    page: scope.page,
+    stage_id: scope.stageId,
+    model: scope.model,
+    locked_truths: lockedTruths,
+    hard_boundaries: hardBoundaries,
+    active_skills: activeSkills,
+    ...(activeHarnessPreset ? { active_harness_preset: activeHarnessPreset } : {}),
+    ...(harnessScope ? { harness_scope: harnessScope } : {}),
+    ...(enabledCapabilities ? { enabled_capabilities: enabledCapabilities } : {}),
+    allowed_proposal_kinds: scope.allowedProposalKinds,
+    available_actions: scope.availableActions,
+    advisory_only: scope.advisoryOnly,
+    quick_prompts: quickPromptsForScope(scope),
+  };
+}
+
+// ── strict DTO ───────────────────────────────────────────────────────
+
+function requireScopeVersion(body: Record<string, unknown>): void {
+  if (body.scopeVersion !== 2) {
+    throw apiError(400, "scopeVersion 必須為 2", "INVALID_BODY");
+  }
+}
+
+function requireSourceScope(body: Record<string, unknown>): Record<string, unknown> {
+  if (!isPlainObject(body.sourceScope)) {
+    throw apiError(400, "sourceScope 必填（物件）", "INVALID_BODY");
+  }
+  const sourceScope = body.sourceScope;
+  if (typeof sourceScope.scopeKey !== "string" || !sourceScope.scopeKey) {
+    throw apiError(400, "sourceScope.scopeKey 必填", "INVALID_BODY");
+  }
+  return sourceScope;
+}
+
+function readScopeInput(body: Record<string, unknown>): HarnessScopeInput {
+  const input: HarnessScopeInput = {
+    tenant: typeof body.tenant === "string" ? body.tenant : "",
+    page: requireString(body.page, "page"),
+  };
+  const brand = pickString(body.brand);
+  if (brand) input.brand = brand;
+  const campaignId = pickString(body.campaignId, body.campId);
+  if (campaignId) input.campaignId = campaignId;
+  const stageId = pickString(body.stageId, body.stage_id);
+  if (stageId) input.stageId = stageId;
+  const roleIntent = pickString(body.roleIntent, body.role_id, body.roleId);
+  if (roleIntent) input.roleIntent = roleIntent;
+  const workflowId = pickString(body.workflowId, body.pipelineId);
+  if (workflowId) input.workflowId = workflowId;
+  const mode = pickString(body.mode);
+  if (mode) input.mode = mode;
+  return input;
+}
+
+function assertScopeMatchesSource(
+  scope: ResolvedHarnessScope,
+  sourceScope: Record<string, unknown>,
+): void {
+  if (sourceScope.scopeKey !== scope.scopeKey) {
+    throw apiError(409, "sourceScope 與 server 重新解析的 scope 不符", "SCOPE_MISMATCH");
+  }
+}
+
+function assertContextKeyFresh(
+  body: Record<string, unknown>,
+  expectedKey: string,
+): void {
+  const provided = pickString(body.contextKey, body.context_key);
+  if (provided && provided !== expectedKey) {
+    throw apiError(409, "contextKey 已過期（stale context）", "STALE_CONTEXT");
+  }
+}
+
+// ── per-kind payload schema（嚴格：unknown fields 拒絕）──────────────
+
+const PAYLOAD_KEYS: Record<HarnessProposalKind, readonly string[]> = {
+  backfill_market_gap: ["mental_gap"],
+  backfill_pain_stakes: ["field", "entries"],
+  backfill_objection: ["objection", "response"],
+  normalize_creative_brief: ["creative_brief"],
+  route_s3_traffic: ["hook", "reason"],
+  update_s4_copy: ["path", "content", "expected_sha256"],
+  install_skill: ["slug", "skill_md"],
+};
+
+const ARTIFACT_BY_KIND: Partial<Record<HarnessProposalKind, readonly string[]>> = {
+  backfill_market_gap: ["02a_macro_market.json"],
+  backfill_pain_stakes: ["02b_positioning.json"],
+  backfill_objection: ["02b_positioning.json"],
+  normalize_creative_brief: ["03_campaign_plan.json"],
+  route_s3_traffic: ["03_campaign_plan.json"],
+  update_s4_copy: ["04_copy_bundle.json"],
+};
+
+function requirePayload(kind: HarnessProposalKind, payload: unknown): Record<string, unknown> {
+  if (!isPlainObject(payload)) {
+    throw apiError(400, `${kind} 需要 payload 物件`, "INVALID_BODY");
+  }
+  const allowed = PAYLOAD_KEYS[kind];
+  if (!allowed) {
+    throw apiError(400, `不支援的 proposal.kind：${kind}`, "INVALID_BODY");
+  }
+  for (const key of Object.keys(payload)) {
+    if (!allowed.includes(key)) {
+      throw apiError(400, `${kind} payload 含未知欄位：${key}`, "UNKNOWN_FIELD");
+    }
+  }
+  const size = JSON.stringify(payload).length;
+  if (size > MAX_PAYLOAD_JSON_CHARS) {
+    throw apiError(400, `${kind} payload 超過大小上限`, "PAYLOAD_TOO_LARGE");
+  }
+  return payload;
+}
+
+function requireRelDraftPath(raw: unknown): string {
+  const value = pickString(raw);
+  if (!value) throw apiError(400, "update_s4_copy 需要 path（drafts/*.md）", "INVALID_BODY");
+  const normalized = value.replace(/\\/g, "/");
+  if (
+    normalized.startsWith("/") ||
+    normalized.includes("\u0000") ||
+    normalized.split("/").some((seg) => seg === ".." || seg === ".") ||
+    !normalized.startsWith("drafts/") ||
+    !normalized.endsWith(".md")
+  ) {
+    throw apiError(400, `草稿路徑不合法：${value}`, "PATH_TRAVERSAL");
+  }
+  return normalized;
+}
+
+function validateKindPayload(kind: HarnessProposalKind, payload: Record<string, unknown>): void {
+  switch (kind) {
+    case "backfill_market_gap": {
+      const gap = payload.mental_gap;
+      if (typeof gap !== "string" && !isPlainObject(gap)) {
+        throw apiError(400, "backfill_market_gap 需要 mental_gap（字串或物件）", "INVALID_BODY");
+      }
+      if (typeof gap === "string" && (gap.trim().length === 0 || gap.length > 4000)) {
+        throw apiError(400, "mental_gap 字串長度需為 1–4000", "INVALID_BODY");
+      }
+      return;
+    }
+    case "backfill_pain_stakes": {
+      const field = pickString(payload.field);
+      if (field !== "trigger_scenes" && field !== "cost_of_inaction" && field !== "top_objections") {
+        throw apiError(400, "backfill_pain_stakes field 需為 trigger_scenes / cost_of_inaction / top_objections", "INVALID_BODY");
+      }
+      if (!Array.isArray(payload.entries) || payload.entries.length === 0 || payload.entries.length > 50) {
+        throw apiError(400, "backfill_pain_stakes entries 需為 1–50 筆陣列", "INVALID_BODY");
+      }
+      for (const entry of payload.entries) {
+        if (!isPlainObject(entry) && typeof entry !== "string") {
+          throw apiError(400, "entries 項目需為物件或字串", "INVALID_BODY");
+        }
+      }
+      return;
+    }
+    case "backfill_objection": {
+      const objection = pickString(payload.objection);
+      if (!objection) throw apiError(400, "backfill_objection 需要 objection 字串", "INVALID_BODY");
+      if (objection.length > 4000) throw apiError(400, "objection 超過 4000 字元", "INVALID_BODY");
+      const response = pickString(payload.response);
+      if (response && response.length > 4000) throw apiError(400, "response 超過 4000 字元", "INVALID_BODY");
+      return;
+    }
+    case "normalize_creative_brief": {
+      if (!isPlainObject(payload.creative_brief)) {
+        throw apiError(400, "normalize_creative_brief 需要 creative_brief 物件", "INVALID_BODY");
+      }
+      return;
+    }
+    case "route_s3_traffic": {
+      const hook = pickString(payload.hook);
+      if (!hook) throw apiError(400, "route_s3_traffic 需要 hook 字串", "INVALID_BODY");
+      if (hook.length > 2000) throw apiError(400, "hook 超過 2000 字元", "INVALID_BODY");
+      return;
+    }
+    case "update_s4_copy": {
+      requireRelDraftPath(payload.path);
+      if (typeof payload.content !== "string" || payload.content.length === 0 || payload.content.length > MAX_COPY_CHARS) {
+        throw apiError(400, `update_s4_copy content 需為 1–${MAX_COPY_CHARS} 字元`, "INVALID_BODY");
+      }
+      const expected = pickString(payload.expected_sha256);
+      if (expected && !/^[0-9a-f]{64}$/i.test(expected)) {
+        throw apiError(400, "expected_sha256 需為 64 位 hex", "INVALID_BODY");
+      }
+      return;
+    }
+    case "install_skill": {
+      const slug = pickString(payload.slug);
+      if (!slug) throw apiError(400, "install_skill 需要 slug", "INVALID_BODY");
+      safeSkillSlug(slug);
+      const md = pickString(payload.skill_md);
+      if (!md) throw apiError(400, "install_skill 需要 skill_md", "INVALID_BODY");
+      if (md.length > MAX_SKILL_MD_CHARS) {
+        throw apiError(400, `skill_md 超過 ${MAX_SKILL_MD_CHARS} 字元`, "PAYLOAD_TOO_LARGE");
+      }
+      if (!/^---\s*\n[\s\S]*?^name\s*:/m.test(md)) {
+        throw apiError(400, "skill_md 需含 frontmatter（---\\nname: ...）", "INVALID_BODY");
+      }
+      return;
+    }
+    default:
+      throw apiError(400, `不支援的 proposal.kind：${kind}`, "INVALID_BODY");
+  }
+}
+
+// ── target 建構與驗證 ────────────────────────────────────────────────
+
+const CAMPAIGN_KINDS: readonly HarnessProposalKind[] = [
+  "backfill_market_gap",
+  "backfill_pain_stakes",
+  "backfill_objection",
+  "normalize_creative_brief",
+  "route_s3_traffic",
+  "update_s4_copy",
+];
+
+function buildTargetForScope(
+  scope: ResolvedHarnessScope,
+  kind: HarnessProposalKind,
+  payload: Record<string, unknown>,
+): HarnessProposalTargetV2 {
+  if (kind === "install_skill") {
+    if (!scope.roleId) {
+      throw apiError(400, "install_skill 需要已解析角色（team 頁 + roleIntent）", "ROLE_REQUIRED");
+    }
+    const slug = safeSkillSlug(pickString(payload.slug) ?? "scoped-ai-skill");
+    return {
+      kind: "tenant_role_skill",
+      tenant: scope.tenant,
+      roleId: scope.roleId,
+      slug,
+      skillPath: `overrides/skills/${slug}/SKILL.md`,
+    };
+  }
+  if (!CAMPAIGN_KINDS.includes(kind)) {
+    throw apiError(400, `不支援的 proposal.kind：${kind}`, "INVALID_BODY");
+  }
+  if (!scope.brand || !scope.campaignId || !scope.stageId || !scope.roleId) {
+    throw apiError(409, `${kind} 需要 campaign-scoped context（campaignId + stage + role）`, "CROSS_SCOPE");
+  }
+  const artifacts = ARTIFACT_BY_KIND[kind];
+  const target: HarnessProposalTargetV2 = {
+    kind: "campaign_artifact",
+    tenant: scope.tenant,
+    brand: scope.brand,
+    campaignId: scope.campaignId,
+    stageId: scope.stageId,
+    roleId: scope.roleId,
+    artifact: kind === "update_s4_copy" ? "04_copy_bundle.json" : (artifacts?.[0] ?? ""),
+  };
+  if (kind === "update_s4_copy") {
+    target.path = requireRelDraftPath(payload.path);
+  }
+  return target;
+}
+
+function roleExistsForTenant(deps: ApiDeps, tenant: string, roleId: string): boolean {
+  const tenantDir = path.join(deps.tenantsRoot, tenant);
+  return fs.existsSync(path.join(tenantDir, "tenant.yaml")) && roleExists(deps, tenantDir, roleId);
+}
+
+function validateTargetAgainstScope(
+  deps: ApiDeps,
+  scope: ResolvedHarnessScope,
+  kind: HarnessProposalKind,
+  target: Record<string, unknown>,
+): HarnessProposalTargetV2 {
+  if (target.kind === "tenant_role_skill") {
+    if (kind !== "install_skill") {
+      throw apiError(400, "tenant_role_skill target 只適用於 install_skill", "INVALID_BODY");
+    }
+    if (target.tenant !== scope.tenant) throw apiError(409, "target.tenant 與 scope 不符", "CROSS_SCOPE");
+    if (target.roleId !== scope.roleId) throw apiError(409, "target.roleId 與 scope 角色不符", "CROSS_SCOPE");
+    const rawSlug = pickString(target.slug);
+    if (!rawSlug) throw apiError(400, "target.slug 必填", "INVALID_BODY");
+    const slug = safeSkillSlug(rawSlug);
+    const expectedPath = `overrides/skills/${slug}/SKILL.md`;
+    const skillPath = pickString(target.skillPath);
+    if (!skillPath || skillPath.replace(/\\/g, "/") !== expectedPath) {
+      throw apiError(400, `skillPath 不合法（需為 ${expectedPath}）`, "PATH_TRAVERSAL");
+    }
+    if (scope.roleId && !roleExistsForTenant(deps, scope.tenant, scope.roleId)) {
+      throw apiError(404, `找不到角色：${scope.roleId}`, "NOT_FOUND");
+    }
+    return { kind: "tenant_role_skill", tenant: scope.tenant, roleId: scope.roleId ?? "", slug, skillPath: expectedPath };
+  }
+  if (target.kind === "campaign_artifact") {
+    if (!CAMPAIGN_KINDS.includes(kind)) {
+      throw apiError(400, "campaign_artifact target 不適用於 install_skill", "INVALID_BODY");
+    }
+    if (target.tenant !== scope.tenant) throw apiError(409, "target.tenant 與 scope 不符", "CROSS_SCOPE");
+    if (target.brand !== scope.brand) throw apiError(409, "target.brand 與 scope 不符", "CROSS_SCOPE");
+    if (target.campaignId !== scope.campaignId) throw apiError(409, "target.campaignId 與 scope 不符（跨 campaign 套用被拒）", "CROSS_SCOPE");
+    if (target.stageId !== scope.stageId) throw apiError(409, "target.stageId 與 scope 不符", "CROSS_SCOPE");
+    if (target.roleId !== scope.roleId) throw apiError(409, "target.roleId 與 scope 角色不符", "CROSS_SCOPE");
+    const artifacts = ARTIFACT_BY_KIND[kind] ?? [];
+    if (!artifacts.includes(String(target.artifact))) {
+      throw apiError(400, `${kind} 的 artifact 必須為 ${artifacts.join(" / ")}`, "INVALID_BODY");
+    }
+    const result: HarnessProposalTargetV2 = {
+      kind: "campaign_artifact",
+      tenant: scope.tenant,
+      brand: scope.brand ?? "",
+      campaignId: scope.campaignId ?? "",
+      stageId: scope.stageId!,
+      roleId: scope.roleId ?? "",
+      artifact: String(target.artifact),
+    };
+    if (kind === "update_s4_copy") {
+      result.path = requireRelDraftPath(target.path);
+    }
+    return result;
+  }
+  throw apiError(400, "target.kind 必須為 tenant_role_skill 或 campaign_artifact", "INVALID_BODY");
+}
+
+// ── confirmation（人類確認完整內容/diff）───────────────────────────
+
+function buildConfirmation(
+  deps: ApiDeps,
+  scope: ResolvedHarnessScope,
+  kind: HarnessProposalKind,
+  target: HarnessProposalTargetV2,
+  payload: Record<string, unknown>,
+): HarnessProposalConfirmationV2 {
+  if (target.kind === "tenant_role_skill") {
+    return {
+      type: "full_content",
+      targetLabel: `tenant=${target.tenant} / role=${target.roleId} / slug=${target.slug} → ${target.skillPath}`,
+      after: pickString(payload.skill_md) ?? "",
+    };
+  }
+  const campaignDir = campaignDirOf(deps, target.tenant, target.brand, target.campaignId);
+  const artifactPath = path.join(campaignDir, "artifacts", target.artifact);
+  const readArtifact = (): Record<string, unknown> => {
+    if (!fs.existsSync(artifactPath)) return {};
+    try {
+      const parsed = JSON.parse(fs.readFileSync(artifactPath, "utf8")) as unknown;
+      return isPlainObject(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  };
+  const baseLabel = `campaign=${target.campaignId} / stage=${target.stageId} / role=${target.roleId} / ${target.artifact}`;
+  switch (kind) {
+    case "update_s4_copy": {
+      const draftRel = (target as { path?: string }).path ?? "";
+      const draftPath = path.join(campaignDir, draftRel);
+      const before = fs.existsSync(draftPath) ? fs.readFileSync(draftPath, "utf8") : "";
+      const after = String(payload.content ?? "");
+      const diff = unifiedDiff(before, after) ?? `（diff 超出上限，顯示全文）\n${after}`;
+      return {
+        type: "unified_diff",
+        targetLabel: `${baseLabel} / ${draftRel}`,
+        before,
+        after,
+        diff,
+      };
+    }
+    case "backfill_pain_stakes": {
+      const artifact = readArtifact();
+      const field = pickString(payload.field) ?? "";
+      return {
+        type: "entries",
+        targetLabel: `${baseLabel} / ${field}`,
+        entries: Array.isArray(payload.entries) ? payload.entries : [],
+        beforeJson: artifact[field],
+      };
+    }
+    case "backfill_objection": {
+      const artifact = readArtifact();
+      return {
+        type: "entries",
+        targetLabel: `${baseLabel} / top_objections`,
+        entries: [
+          {
+            objection: pickString(payload.objection) ?? "",
+            response: pickString(payload.response) ?? "",
+            source: "harness",
+          },
+        ],
+        beforeJson: artifact.top_objections,
+      };
+    }
+    case "backfill_market_gap": {
+      const artifact = readArtifact();
+      return {
+        type: "json_preview",
+        targetLabel: `${baseLabel} / mental_gap`,
+        beforeJson: artifact.mental_gap ?? null,
+        afterJson: payload.mental_gap,
+      };
+    }
+    case "normalize_creative_brief": {
+      const artifact = readArtifact();
+      const existing = artifact.creative_brief;
+      const after = isPlainObject(existing)
+        ? { ...existing, ...(payload.creative_brief as Record<string, unknown>) }
+        : payload.creative_brief;
+      return {
+        type: "json_preview",
+        targetLabel: `${baseLabel} / creative_brief`,
+        beforeJson: existing ?? null,
+        afterJson: after,
+      };
+    }
+    case "route_s3_traffic":
+    default: {
+      const artifact = readArtifact();
+      return {
+        type: "json_preview",
+        targetLabel: `${baseLabel} / hooks + S3 corrective ticket`,
+        beforeJson: artifact.hooks ?? [],
+        afterJson: {
+          hook: pickString(payload.hook) ?? "",
+          reason: pickString(payload.reason) ?? "",
+        },
+      };
+    }
+  }
+}
+
+// ── deterministic guard（v2；proposal 須過同一能力表）────────────────
+
+function resolveDraftPathFromState(state: CampaignState | null | undefined): string {
+  if (state) {
+    const s3 = state.stages?.["S3_COPY"] as unknown as Record<string, unknown> | undefined;
+    const outputs = Array.isArray(s3?.output_paths)
+      ? (s3!.output_paths as unknown[]).filter(
+          (item): item is string => typeof item === "string" && item.startsWith("drafts/") && item.endsWith(".md"),
+        )
+      : [];
+    if (outputs.length === 1) return outputs[0];
+  }
+  return "drafts/copy_main.md";
+}
+
+interface GuardDecision {
+  reply: string;
+  guard?: boolean;
+  kind?: HarnessProposalKind;
+  payload?: Record<string, unknown>;
+}
+
+function deterministicGuardV2(
+  message: string,
+  scope: ResolvedHarnessScope,
+  facts: GatheredFacts,
+): GuardDecision | null {
+  const trimmed = message.trim();
+  if (!trimmed) return null;
+
+  if (/改圖|重畫|重做圖|換圖/.test(trimmed) || (/沒流量|沒有流量|流量.{0,4}(差|低|少|沒|不足)|沒曝光|沒有人看|無人看/.test(trimmed) && /畫|圖|素材|視覺/.test(trimmed))) {
+    return {
+      guard: true,
+      reply:
+        "先別急著重畫素材：若曝光或流量不足，問題多半在上游導流與受眾切角。已阻擋把問題錯怪到視覺下游，並提議回到 S3 補強導流切角。",
+      kind: "route_s3_traffic",
+      payload: {
+        hook: `針對目前受眾重寫一組導流切角：${trimmed.slice(0, 80)}`,
+        reason: trimmed,
+      },
+    };
+  }
+  if (/高級一點|質感好一點|高級感|更有質感|質感提升|大氣一點|再高級|高級|質感/.test(trimmed)) {
+    return {
+      guard: true,
+      reply:
+        "「高級一點」是模糊指令，已轉成可驗收的創意簡報：固定字數、留白比例、字體層級與定價質感規範，避免每人各自猜測。",
+      kind: "normalize_creative_brief",
+      payload: {
+        creative_brief: {
+          intent: "premium_quality",
+          whitespace_ratio: ">= 35%",
+          typography: {
+            headline_px: "48-64",
+            body_px: "18-22",
+            hierarchy: "主標 / 副標 / 說明三層，最多兩種字重",
+          },
+          copy_length: { headline_chars: "10-16", body_chars: "80-160" },
+          color_palette: "低飽和暖中性色，單一金屬色點綴",
+          pricing_tone: "定價質感：價值錨定與材質證據優先，避免折扣感與促銷字眼",
+          layout: "大留白、單一視覺焦點、清楚 CTA",
+        },
+      },
+    };
+  }
+  if (/競品|聯名|99\s*元|99元|市場位移|市場缺口|對手/.test(trimmed)) {
+    return {
+      reply: "已辨識為競品／市場位移情報，建議回填 S1A 市場總監的競品心智空缺，供後續定位使用。",
+      kind: "backfill_market_gap",
+      payload: { mental_gap: trimmed },
+    };
+  }
+  if (/買單觸發|觸發句|哪一句實話|點頭|決定試用/.test(trimmed)) {
+    return {
+      reply: "已辨識為買單觸發句情報，建議回填 S1B 定位的 top_objections（買單理由與抗拒拆彈）與情報庫。",
+      kind: "backfill_pain_stakes",
+      payload: {
+        field: "top_objections",
+        entries: [
+          {
+            objection: trimmed,
+            response: "以此買單觸發句作為後續文案與銷售頁的具體對比素材。",
+            source: "harness",
+          },
+        ],
+      },
+    };
+  }
+  if (/不解決|損失了什麼|機會成本|信任成本|真實代價|白白流失|流失了什麼/.test(trimmed)) {
+    return {
+      reply: "已辨識為不解決的代價情報，建議回填 S1B 定位的 cost_of_inaction 與情報庫。",
+      kind: "backfill_pain_stakes",
+      payload: {
+        field: "cost_of_inaction",
+        entries: [
+          {
+            loss_type: "機會與信任成本",
+            what_user_loses: trimmed,
+            concrete_consequence: trimmed,
+            real_stakes_line: trimmed,
+          },
+        ],
+      },
+    };
+  }
+  if (/真實痛點場景|痛點瞬間|痛點場景|卡住|浪費時間|後悔|工作或生活瞬間/.test(trimmed)) {
+    return {
+      reply: "已辨識為真實痛點場景情報，建議回填 S1B 定位的 trigger_scenes 與情報庫。",
+      kind: "backfill_pain_stakes",
+      payload: {
+        field: "trigger_scenes",
+        entries: [
+          {
+            scene_id: `scene_${Date.now()}`,
+            trigger_moment: trimmed,
+            friction: trimmed,
+            emotional_pain: trimmed,
+            evidence_basis: "harness_intel",
+          },
+        ],
+      },
+    };
+  }
+  if (/抗拒|異議|阻力|太貴|不會用|不知道怎麼|私訊|擔心|不敢|疑慮/.test(trimmed)) {
+    return {
+      reply: "已辨識為客戶抗拒／私訊阻力，建議回填 S1B 抗拒點與拆彈邏輯。",
+      kind: "backfill_objection",
+      payload: {
+        objection: trimmed,
+        response: "在產品頁與文案前置具體拆彈證據，降低購買門檻。",
+      },
+    };
+  }
+  if (/技能|SKILL|skill/.test(trimmed)) {
+    return {
+      reply: "已辨識為建立技能指令，建議將此流程寫入租戶技能覆寫並掛載到角色。",
+      kind: "install_skill",
+      payload: {
+        slug: "scoped-ai-skill",
+        skill_md: `---\nname: scoped-ai-skill\ndescription: ${trimmed.slice(0, 120)}\n---\n\n# 租戶技能\n\n${trimmed}\n`,
+      },
+    };
+  }
+  if (/改寫|文案|改文案/.test(trimmed)) {
+    const colonIndex = Math.max(trimmed.indexOf("："), trimmed.indexOf(":"));
+    const content =
+      colonIndex >= 0 && trimmed.slice(colonIndex + 1).trim()
+        ? trimmed.slice(colonIndex + 1).trim()
+        : trimmed;
+    return {
+      reply: "已辨識為文案改寫指令；送出前會先跑 Gate 1A，命中禁用詞或紅線就阻擋且不覆寫。",
+      kind: "update_s4_copy",
+      payload: {
+        path: resolveDraftPathFromState(facts.campaignState),
+        content,
+      },
+    };
+  }
+  return null;
+}
+
+/** 從 responder 回傳的 proposal（payload 或 v1 風格頂層欄位）萃取 per-kind payload。 */
+export function normalizeResponderPayload(
+  kind: HarnessProposalKind,
+  raw: Record<string, unknown>,
+): Record<string, unknown> {
+  const fromPayload = isPlainObject(raw.payload) ? raw.payload : {};
+  const merged: Record<string, unknown> = { ...raw, ...fromPayload };
+  const allowed = PAYLOAD_KEYS[kind] ?? [];
+  const out: Record<string, unknown> = {};
+  for (const key of allowed) {
+    if (merged[key] !== undefined) out[key] = merged[key];
+  }
+  return out;
+}
+
+// ── pending proposals（in-process registry）──────────────────────────
+
+interface PendingProposal {
+  proposalId: string;
+  createdAt: number;
+  scopeKey: string;
+  kind: HarnessProposalKind;
+  target: HarnessProposalTargetV2;
+  payload: Record<string, unknown>;
+  confirmation: HarnessProposalConfirmationV2;
+  result?: Record<string, unknown>;
+}
+
+const pendingProposals = new Map<string, PendingProposal>();
+
+export function clearPendingProposalsForTests(): void {
+  pendingProposals.clear();
+}
+
+function storePendingProposal(entry: Omit<PendingProposal, "createdAt">): void {
+  while (pendingProposals.size >= MAX_PENDING_PROPOSALS) {
+    const oldest = pendingProposals.keys().next().value;
+    if (oldest === undefined) break;
+    pendingProposals.delete(oldest);
+  }
+  pendingProposals.set(entry.proposalId, { ...entry, createdAt: Date.now() });
+}
+
+// ── proposal 執行（含 proposal_id 冪等去重）─────────────────────────
+
+function readArtifactFile(filePath: string): Record<string, unknown> {
+  if (!fs.existsSync(filePath)) return {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as unknown;
+    return isPlainObject(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function intelBankHasProposalId(campaignDir: string, proposalId: string): boolean {
+  const file = path.join(campaignDir, "intel_bank.json");
+  if (!fs.existsSync(file)) return false;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as unknown;
+    const entries = isPlainObject(parsed)
+      ? Array.isArray(parsed.entries)
+        ? parsed.entries
+        : []
+      : Array.isArray(parsed)
+        ? parsed
+        : [];
+    return (entries as unknown[]).some(
+      (entry) => isPlainObject(entry) && entry.proposal_id === proposalId,
+    );
+  } catch {
+    return false;
+  }
+}
+
+function artifactState(
+  deps: ApiDeps,
+  target: Extract<HarnessProposalTargetV2, { kind: "campaign_artifact" }>,
+): Record<string, unknown> {
+  const campaignDir = campaignDirOf(deps, target.tenant, target.brand, target.campaignId);
+  return readArtifactFile(path.join(campaignDir, "artifacts", target.artifact));
+}
+
+async function executeProposal(
+  deps: ApiDeps,
+  pending: PendingProposal,
+): Promise<{ result: Record<string, unknown> }> {
+  const { kind, target, payload, proposalId } = pending;
+
+  if (target.kind === "tenant_role_skill") {
+    const tenantDir = path.join(deps.tenantsRoot, target.tenant);
+    const skillPath = path.join(tenantDir, target.skillPath);
+    const content = `${String(payload.skill_md ?? "").replace(/\s+$/, "")}\n`;
+    if (fs.existsSync(skillPath) && fs.readFileSync(skillPath, "utf8") === content) {
+      return { result: { file: target.skillPath, slug: target.slug, already_applied: true } };
+    }
+    writeTextAtomic(skillPath, content);
+    const result: Record<string, unknown> = { file: target.skillPath, slug: target.slug };
+    const mounted = upsertRoleSkill(deps, tenantDir, validateRoleRef(target.roleId, "target.roleId"), target.slug);
+    result.mounted_role = mounted.roleRef;
+    result.role_profile = path.relative(tenantDir, mounted.target);
+    return { result };
+  }
+
+  const campaignDir = campaignDirOf(deps, target.tenant, target.brand, target.campaignId);
+  const artifactPath = path.join(campaignDir, "artifacts", target.artifact);
+  const statePath = path.join(campaignDir, "campaign_state.json");
+  const state = fs.existsSync(statePath)
+    ? (JSON.parse(fs.readFileSync(statePath, "utf8")) as CampaignState)
+    : null;
+
+  switch (kind) {
+    case "backfill_market_gap": {
+      if (intelBankHasProposalId(campaignDir, proposalId)) {
+        return { result: { file: target.artifact, artifact_state: artifactState(deps, target), already_applied: true } };
+      }
+      const artifact = readArtifactFile(artifactPath);
+      const gap = payload.mental_gap;
+      const existing = artifact.mental_gap;
+      let nextGap: unknown;
+      if (Array.isArray(existing)) {
+        nextGap = existing.some((item) => JSON.stringify(item) === JSON.stringify(gap)) ? existing : [...existing, gap];
+      } else if (isPlainObject(existing) && isPlainObject(gap)) {
+        nextGap = { ...existing, ...gap };
+      } else if (typeof existing === "string" && typeof gap === "string") {
+        nextGap = existing.includes(gap) ? existing : `${existing}；${gap}`;
+      } else {
+        nextGap = gap;
+      }
+      artifact.mental_gap = nextGap;
+      writeJsonAtomic(artifactPath, artifact);
+      appendIntelBank(campaignDir, { kind: "market_gap", mental_gap: gap, artifact: `artifacts/${target.artifact}`, proposal_id: proposalId });
+      return { result: { file: target.artifact, mental_gap: nextGap, intel_bank: "intel_bank.json" } };
+    }
+    case "backfill_pain_stakes": {
+      if (intelBankHasProposalId(campaignDir, proposalId)) {
+        return { result: { file: target.artifact, artifact_state: artifactState(deps, target), already_applied: true } };
+      }
+      const field = pickString(payload.field) as "trigger_scenes" | "cost_of_inaction" | "top_objections";
+      const entries = (payload.entries as unknown[]) ?? [];
+      const artifact = readArtifactFile(artifactPath);
+      const existing = artifact[field];
+      let next: unknown[];
+      if (Array.isArray(existing)) next = [...existing];
+      else if (isPlainObject(existing)) next = [existing];
+      else if (typeof existing === "string" && existing.trim()) next = [existing];
+      else next = [];
+      const keyOf = (item: unknown): string =>
+        isPlainObject(item) ? String(item.scene_id ?? item.loss_type ?? item.objection ?? JSON.stringify(item)) : String(item);
+      const seen = new Set(next.map(keyOf));
+      for (const entry of entries) {
+        const key = keyOf(entry);
+        if (!seen.has(key)) {
+          next.push(entry);
+          seen.add(key);
+        }
+      }
+      artifact[field] = next;
+      writeJsonAtomic(artifactPath, artifact);
+      appendIntelBank(campaignDir, { kind: "pain_stakes", field, entries, artifact: `artifacts/${target.artifact}`, proposal_id: proposalId });
+      return { result: { file: target.artifact, field, [field]: next, intel_bank: "intel_bank.json" } };
+    }
+    case "backfill_objection": {
+      if (intelBankHasProposalId(campaignDir, proposalId)) {
+        return { result: { file: target.artifact, artifact_state: artifactState(deps, target), already_applied: true } };
+      }
+      const artifact = readArtifactFile(artifactPath);
+      const newItem = {
+        objection: pickString(payload.objection) ?? "客戶抗拒點",
+        response: pickString(payload.response) ?? "以具體證據與門檻拆解降低阻力。",
+        source: "harness",
+      };
+      const existing = artifact.top_objections;
+      let nextTop: unknown[];
+      if (Array.isArray(existing)) nextTop = [...existing];
+      else if (isPlainObject(existing)) nextTop = [existing];
+      else if (typeof existing === "string" && existing.trim()) nextTop = [existing];
+      else nextTop = [];
+      const keyOf = (item: unknown): string =>
+        isPlainObject(item) ? String(item.objection ?? item.point ?? JSON.stringify(item)) : String(item);
+      if (!nextTop.map(keyOf).includes(keyOf(newItem))) nextTop.push(newItem);
+      artifact.top_objections = nextTop;
+      writeJsonAtomic(artifactPath, artifact);
+      appendIntelBank(campaignDir, { kind: "objection", objection: newItem.objection, response: newItem.response, artifact: `artifacts/${target.artifact}`, proposal_id: proposalId });
+      return { result: { file: target.artifact, top_objections: nextTop, intel_bank: "intel_bank.json" } };
+    }
+    case "normalize_creative_brief": {
+      const artifact = readArtifactFile(artifactPath);
+      const incoming = payload.creative_brief;
+      const existing = artifact.creative_brief;
+      artifact.creative_brief = isPlainObject(existing) ? { ...existing, ...(incoming as Record<string, unknown>) } : incoming;
+      writeJsonAtomic(artifactPath, artifact);
+      return { result: { file: target.artifact, creative_brief: artifact.creative_brief } };
+    }
+    case "route_s3_traffic": {
+      const artifact = readArtifactFile(artifactPath);
+      const hook = pickString(payload.hook) ?? "補強導流切角與受眾訊息";
+      const existingHooks = Array.isArray(artifact.hooks) ? [...(artifact.hooks as unknown[])] : [];
+      const alreadyHooked = existingHooks.some(
+        (item) => isPlainObject(item) && item.proposal_id === proposalId,
+      );
+      let nextHooks = existingHooks;
+      if (!alreadyHooked) {
+        nextHooks = [...existingHooks, { angle: hook, source: "harness", proposal_id: proposalId, generated_at: new Date().toISOString() }];
+        artifact.hooks = nextHooks;
+        writeJsonAtomic(artifactPath, artifact);
+      }
+      let ticketStage: string | null = null;
+      if (state) {
+        const s3 = state.stages["S3_COPY"] as unknown as Record<string, unknown> | undefined;
+        if (s3) {
+          const tickets = Array.isArray(s3.corrective_tickets) ? [...(s3.corrective_tickets as unknown[])] : [];
+          const hasTicket = tickets.some((item) => isPlainObject(item) && item.proposal_id === proposalId);
+          if (!hasTicket) {
+            tickets.push({
+              ticket_id: `ticket-S3-${Date.now().toString(36)}`,
+              stage_id: "S3_COPY",
+              owner_stage: "S3_COPY",
+              title: "導流補強切角",
+              reason: pickString(payload.reason) ?? "流量不足需補強導流",
+              action: hook,
+              status: "open",
+              proposal_id: proposalId,
+              created_at: new Date().toISOString(),
+            });
+            s3.corrective_tickets = tickets;
+            s3.needs_attention = true;
+            s3.needs_processing = true;
+            s3.needs_handling = true;
+            state.updated_at = new Date().toISOString();
+            writeJsonAtomic(statePath, state);
+          }
+          ticketStage = "S3_COPY";
+        }
+      }
+      return { result: { file: target.artifact, hooks: nextHooks, ticket_stage: ticketStage, already_applied: alreadyHooked } };
+    }
+    case "update_s4_copy": {
+      const draftPath = requireRelDraftPath(payload.path);
+      const absolute = path.join(campaignDir, draftPath);
+      const currentContent = fs.existsSync(absolute) ? fs.readFileSync(absolute, "utf8") : "";
+      const expected = pickString(payload.expected_sha256);
+      if (expected && expected !== sha256Text(currentContent)) {
+        throw apiError(409, "copy 原稿已被修改（expected_sha256 stale），未覆寫", "STALE_CONTENT");
+      }
+      const written = await deps.engine.updateCopyDraft(
+        target.tenant,
+        target.brand,
+        target.campaignId,
+        draftPath,
+        String(payload.content),
+        expected,
+      );
+      return {
+        result: {
+          path: written.path,
+          sha256: written.sha256,
+          gate1a: written.gate1a,
+        },
+      };
+    }
+    default:
+      throw apiError(400, `不支援的 proposal.kind：${kind}`, "INVALID_BODY");
+  }
+}
+
+// ── routes ───────────────────────────────────────────────────────────
+
+export function registerHarnessV2Routes(app: Hono, deps: ApiDeps): void {
+  app.get("/api/harness/v2/context", (c) => {
+    const query = c.req.query();
+    // setup 允許無 tenant（空字串表示）；其餘 page 由 resolver 要求非空 tenant。
+    const input: HarnessScopeInput = {
+      tenant: typeof query.tenant === "string" ? query.tenant : "",
+      page: requireString(query.page, "page"),
+    };
+    const brand = pickString(query.brand);
+    if (brand) input.brand = brand;
+    const campaignId = pickString(query.campaignId, query.campId);
+    if (campaignId) input.campaignId = campaignId;
+    const stageId = pickString(query.stageId, query.stage_id);
+    if (stageId) input.stageId = stageId;
+    const roleIntent = pickString(query.roleIntent, query.role_id, query.roleId);
+    if (roleIntent) input.roleIntent = roleIntent;
+    const workflowId = pickString(query.workflowId, query.pipelineId);
+    if (workflowId) input.workflowId = workflowId;
+    const mode = pickString(query.mode);
+    if (mode) input.mode = mode;
+
+    let resolved: ReturnType<typeof resolveScopeForRequest>;
+    try {
+      resolved = resolveScopeForRequest(deps, input);
+    } catch (error) {
+      if (error instanceof ScopeResolutionError) {
+        throw apiError(error.statusCode, error.message, error.code);
+      }
+      throw error;
+    }
+    const { scope, facts } = resolved;
+    const snapshot = buildV2Snapshot(deps, scope, facts);
+    const response: HarnessV2ContextResponse = {
+      ok: true,
+      scope: scope as unknown as HarnessScopeV2,
+      snapshot,
+      contextKey: computeContextKey(scope, facts),
+      responderMode: deps.harnessResponder ? "model" : "offline_rules",
+    };
+    return c.json(response);
+  });
+
+  app.post("/api/harness/v2/chat", async (c) => {
+    const body = await readJsonBody(c);
+    requireScopeVersion(body);
+    const sourceScope = requireSourceScope(body);
+    const input = readScopeInput(body);
+    const message = requireString(body.message, "message");
+    if (message.length > MAX_COPY_CHARS * 2) {
+      throw apiError(400, "message 超過長度上限", "INVALID_BODY");
+    }
+
+    let resolved: ReturnType<typeof resolveScopeForRequest>;
+    try {
+      resolved = resolveScopeForRequest(deps, input);
+    } catch (error) {
+      if (error instanceof ScopeResolutionError) {
+        throw apiError(error.statusCode, error.message, error.code);
+      }
+      throw error;
+    }
+    const { scope, facts } = resolved;
+    assertScopeMatchesSource(scope, sourceScope);
+    const contextKey = computeContextKey(scope, facts);
+    assertContextKeyFresh(body, contextKey);
+
+    const snapshot = buildV2Snapshot(deps, scope, facts);
+    let reply = "";
+    let guard = false;
+    let proposal: HarnessProposalV2 | undefined;
+    let responderMode: "model" | "offline_rules" = deps.harnessResponder ? "model" : "offline_rules";
+    let errorNote: string | undefined;
+
+    const guardDecision = deterministicGuardV2(message, scope, facts);
+    const runGuard = (): GuardDecision =>
+      guardDecision ?? {
+        reply: `已收到 ${snapshot.role_name}的訊息；目前沒有可執行提案，請補充具體目標或數據。`,
+      };
+
+    if (deps.harnessResponder) {
+      try {
+        const responded = await deps.harnessResponder({
+          ...body,
+          tenant: scope.tenant,
+          brand: scope.brand,
+          message,
+          mode: scope.mode,
+          scope,
+          harness: snapshot,
+          history: body.history,
+        });
+        const record = isPlainObject(responded) ? responded : {};
+        const parsedReply = pickString(record.reply, record.message, record.text);
+        if (!parsedReply) {
+          throw new Error("harness responder 未回傳 reply 文字");
+        }
+        reply = parsedReply;
+        if (record.guard === true) guard = true;
+        const rawProposal = isPlainObject(record.proposal) ? record.proposal : undefined;
+        if (rawProposal) {
+          const built = tryBuildProposal(deps, scope, rawProposal);
+          if (built.ok) {
+            proposal = built.proposal;
+          } else {
+            reply += `（提案已降級為文字建議：${built.reason}）`;
+          }
+        }
+        if (typeof record.error === "string" && record.error) {
+          errorNote = record.error;
+        }
+      } catch (error) {
+        // 無金鑰/模型失敗 → 明確繁中錯誤 + offline_rules fallback（plan §3）。
+        responderMode = "offline_rules";
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        const guardFallback = runGuard();
+        reply = guardFallback.guard ? guardFallback.reply : errorMessage;
+        guard = guardFallback.guard === true;
+        if (guardFallback.kind && guardFallback.payload) {
+          const built = tryBuildProposal(deps, scope, { kind: guardFallback.kind, payload: guardFallback.payload });
+          if (built.ok) proposal = built.proposal;
+        }
+        errorNote = errorMessage;
+      }
+    } else {
+      const decided = runGuard();
+      reply = decided.reply;
+      guard = decided.guard === true;
+      if (decided.kind && decided.payload) {
+        const built = tryBuildProposal(deps, scope, { kind: decided.kind, payload: decided.payload });
+        if (built.ok) {
+          proposal = built.proposal;
+        } else {
+          reply += `（提案已降級為文字建議：${built.reason}）`;
+        }
+      }
+    }
+
+    const response: HarnessV2ChatResponse = {
+      ok: true,
+      scope: scope as unknown as HarnessScopeV2,
+      contextKey,
+      responderMode,
+      reply,
+      ...(guard ? { guard: true } : {}),
+      ...(proposal ? { proposal } : {}),
+      ...(errorNote ? { error: errorNote } : {}),
+    };
+    return c.json(response);
+  });
+
+  app.post("/api/harness/v2/apply", async (c) => {
+    const body = await readJsonBody(c);
+    requireScopeVersion(body);
+    const sourceScope = requireSourceScope(body);
+    const proposalId = requireString(body.proposalId, "proposalId");
+    if (!isPlainObject(body.target)) {
+      throw apiError(400, "target 必填（discriminated union 物件）", "INVALID_BODY");
+    }
+    const input = readScopeInput(body);
+
+    let resolved: ReturnType<typeof resolveScopeForRequest>;
+    try {
+      resolved = resolveScopeForRequest(deps, input);
+    } catch (error) {
+      if (error instanceof ScopeResolutionError) {
+        throw apiError(error.statusCode, error.message, error.code);
+      }
+      throw error;
+    }
+    const { scope, facts } = resolved;
+    assertScopeMatchesSource(scope, sourceScope);
+    const pending = pendingProposals.get(proposalId);
+    if (!pending) {
+      // contextKey freshness 只在「首次套用」前檢查；冪等重試（double click/retry）放行，
+      // 因為資料指紋可能正是被上一次套用更新（如 route_s3 寫 campaign_state）。
+      assertContextKeyFresh(body, computeContextKey(scope, facts));
+      throw apiError(404, `找不到 proposalId：${proposalId}（跨 process/restart 後請重新產生提案）`, "PROPOSAL_NOT_FOUND");
+    }
+    if (pending.scopeKey !== scope.scopeKey) {
+      throw apiError(409, "proposal 屬於其他 scope，拒絕跨 scope 套用", "CROSS_SCOPE");
+    }
+    if (JSON.stringify(body.target) !== JSON.stringify(pending.target)) {
+      throw apiError(409, "target 與 server 核發的提案不符（可能被竄改）", "TAMPERED_TARGET");
+    }
+    // 冪等重試（double click/retry）：回放同結果，不做 freshness/capability 複檢
+    // （資料指紋可能正是被第一次套用更新，例如 route_s3 會寫 campaign_state）。
+    if (pending.result) {
+      const replay: HarnessV2ApplyResponse = {
+        ok: true,
+        proposalId,
+        kind: pending.kind,
+        applied: false,
+        already_applied: true,
+        result: pending.result,
+      };
+      return c.json(replay);
+    }
+    if (!scope.allowedProposalKinds.includes(pending.kind)) {
+      throw apiError(409, `此 scope 不允許套用 kind=${pending.kind}`, "PROPOSAL_NOT_ALLOWED");
+    }
+    assertContextKeyFresh(body, computeContextKey(scope, facts));
+    const target = validateTargetAgainstScope(deps, scope, pending.kind, body.target as Record<string, unknown>);
+    const payload = requirePayload(pending.kind, pending.payload);
+    validateKindPayload(pending.kind, payload);
+
+    const { result } = await executeProposal(deps, { ...pending, target });
+    const idempotent = result.already_applied === true;
+    const finalResult = { ...result };
+    delete finalResult.already_applied;
+    if (!idempotent) {
+      pending.result = finalResult;
+    }
+    const response: HarnessV2ApplyResponse = {
+      ok: true,
+      proposalId,
+      kind: pending.kind,
+      applied: !idempotent,
+      ...(idempotent ? { already_applied: true } : {}),
+      result: finalResult,
+    };
+    return c.json(response);
+  });
+}
+
+function tryBuildProposal(
+  deps: ApiDeps,
+  scope: ResolvedHarnessScope,
+  raw: Record<string, unknown>,
+): { ok: true; proposal: HarnessProposalV2 } | { ok: false; reason: string } {
+  const kind = pickString(raw.kind) as HarnessProposalKind | undefined;
+  if (!kind || !(kind in PAYLOAD_KEYS)) {
+    return { ok: false, reason: "proposal.kind 不在能力表" };
+  }
+  if (!scope.allowedProposalKinds.includes(kind)) {
+    return { ok: false, reason: `kind=${kind} 超出此 scope 能力` };
+  }
+  const payload = normalizeResponderPayload(kind, raw);
+  try {
+    validateKindPayload(kind, payload);
+    const target = buildTargetForScope(scope, kind, payload);
+    const confirmation = buildConfirmation(deps, scope, kind, target, payload);
+    const proposalId = `hpr_${crypto.randomUUID()}`;
+    const proposal: HarnessProposalV2 = {
+      proposalId,
+      kind,
+      title: pickString(raw.title) ?? kind,
+      description: pickString(raw.description) ?? "",
+      sourceScope: scope as unknown as HarnessScopeV2,
+      target,
+      payload,
+      confirmation,
+    };
+    storePendingProposal({
+      proposalId,
+      scopeKey: scope.scopeKey,
+      kind,
+      target,
+      payload,
+      confirmation,
+    });
+    return { ok: true, proposal };
+  } catch (error) {
+    return {
+      ok: false,
+      reason: error instanceof Error ? error.message : String(error),
+    };
+  }
+}

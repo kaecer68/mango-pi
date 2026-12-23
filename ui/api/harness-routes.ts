@@ -82,64 +82,12 @@ function readYamlIfExists(filePath: string): Record<string, unknown> {
   }
 }
 
-function resolveHarnessRole(
+/** 品牌鎖定事實（brand.yaml + campaign artifacts），v1/v2 snapshot 共用。 */
+export function collectLockedTruths(
   deps: ApiDeps,
-  tenantDir: string,
-  input: {
-    roleId?: string;
-    campId?: string;
-    stageId?: string;
-    tenant: string;
-    brand: string;
-  },
-): string {
-  if (input.roleId) return validateRoleRef(input.roleId, "roleId");
-  if (input.campId) {
-    try {
-      const state = readCampaignState(deps, input.tenant, input.brand, input.campId);
-      if (input.stageId && state.stages?.[input.stageId]?.role) {
-        return String((state.stages[input.stageId] as unknown as Record<string, unknown>).role);
-      }
-      if (input.stageId) {
-        const pipeline = loadEffectivePipeline(deps.registryDir, state.pipeline_id, tenantDir);
-        const def = pipeline.stages.find((s) => s.id === input.stageId);
-        if (def?.role) return def.role;
-      }
-    } catch {
-      // fall through to default
-    }
-  }
-  return "strategist";
-}
-
-export function assembleHarnessSnapshot(
-  deps: ApiDeps,
-  input: {
-    tenant: string;
-    brand: string;
-    campId?: string;
-    stageId?: string;
-    roleId?: string;
-  },
-): HarnessSnapshot {
-  const tenantDir = requireTenantDir(deps, input.tenant);
-  const brandDir = requireBrandDir(deps, input.tenant, input.brand);
-  const roleId = resolveHarnessRole(deps, tenantDir, input);
-  let profile: Record<string, unknown> = {};
-  let overlay = "";
-  try {
-    const result = loadEffectiveRoleProfile(deps.registryDir, roleId, tenantDir);
-    profile = result.profile as unknown as Record<string, unknown>;
-    overlay = loadEffectiveRoleOverlay(deps.registryDir, roleId, tenantDir).overlay;
-  } catch {
-    // fallback minimal role snapshot if role unavailable
-  }
-  const roleName =
-    pickString(profile.display_name, profile.name, profile.id) ?? roleId;
-  const modelAlias = pickString(profile.default_model_alias, profile.model_alias) ?? "balanced";
-  const activeSkills = stringArray(profile.skills);
-  const brand = readYamlIfExists(path.join(brandDir, "brand.yaml"));
-  const gateRules = readYamlIfExists(path.join(brandDir, "gate-rules.yaml"));
+  input: { tenant: string; brand: string; brandDir: string; campId?: string },
+): string[] {
+  const brand = readYamlIfExists(path.join(input.brandDir, "brand.yaml"));
   const lockedTruths: string[] = [];
   const pushTruth = (value: string | undefined) => {
     if (!value) return;
@@ -212,14 +160,16 @@ export function assembleHarnessSnapshot(
     pushTruth(`租戶：${input.tenant}`);
     pushTruth(`品牌：${input.brand}`);
   }
-  if (overlay) {
-    const firstMeaningful = overlay
-      .split("\n")
-      .map((line) => line.trim())
-      .find((line) => line && !line.startsWith("#") && !line.startsWith("---"));
-    if (firstMeaningful) pushTruth(`角色準則：${firstMeaningful.slice(0, 160)}`);
-  }
+  return lockedTruths;
+}
 
+/** 硬邊界（gate-rules + 角色 output_rules），v1/v2 snapshot 共用。 */
+export function collectHardBoundaries(
+  brandDir: string,
+  profile: Record<string, unknown>,
+): string[] {
+  const gateRules = readYamlIfExists(path.join(brandDir, "gate-rules.yaml"));
+  const brand = readYamlIfExists(path.join(brandDir, "brand.yaml"));
   const hardBoundaries: string[] = [];
   const banned = stringArray(gateRules.banned_words);
   if (banned.length > 0) hardBoundaries.push(`禁用詞：${banned.join("、")}`);
@@ -234,6 +184,89 @@ export function assembleHarnessSnapshot(
   const forbiddenTools = stringArray(outputRules.forbidden_tools);
   if (forbiddenTools.length > 0) hardBoundaries.push(`禁止工具：${forbiddenTools.join("、")}`);
   if (hardBoundaries.length === 0) hardBoundaries.push("不得捏造未查證事實或對外承諾");
+  return hardBoundaries;
+}
+
+function resolveHarnessRole(
+  deps: ApiDeps,
+  tenantDir: string,
+  input: {
+    roleId?: string;
+    campId?: string;
+    stageId?: string;
+    tenant: string;
+    brand: string;
+  },
+): string {
+  if (input.roleId) return validateRoleRef(input.roleId, "roleId");
+  if (input.campId) {
+    try {
+      const state = readCampaignState(deps, input.tenant, input.brand, input.campId);
+      if (input.stageId && state.stages?.[input.stageId]?.role) {
+        return String((state.stages[input.stageId] as unknown as Record<string, unknown>).role);
+      }
+      if (input.stageId) {
+        const pipeline = loadEffectivePipeline(deps.registryDir, state.pipeline_id, tenantDir);
+        const def = pipeline.stages.find((s) => s.id === input.stageId);
+        if (def?.role) return def.role;
+      }
+    } catch {
+      // fall through to default
+    }
+  }
+  return "strategist";
+}
+
+export function assembleHarnessSnapshot(
+  deps: ApiDeps,
+  input: {
+    tenant: string;
+    brand: string;
+    campId?: string;
+    stageId?: string;
+    roleId?: string;
+  },
+): HarnessSnapshot {
+  const tenantDir = requireTenantDir(deps, input.tenant);
+  const brandDir = requireBrandDir(deps, input.tenant, input.brand);
+  const roleId = resolveHarnessRole(deps, tenantDir, input);
+  let profile: Record<string, unknown> = {};
+  try {
+    const result = loadEffectiveRoleProfile(deps.registryDir, roleId, tenantDir);
+    profile = result.profile as unknown as Record<string, unknown>;
+  } catch {
+    // fallback minimal role snapshot if role unavailable
+  }
+  const roleName =
+    pickString(profile.display_name, profile.name, profile.id) ?? roleId;
+  const modelAlias = pickString(profile.default_model_alias, profile.model_alias) ?? "balanced";
+  const activeSkills = stringArray(profile.skills);
+  const lockedTruths = collectLockedTruths(deps, {
+    tenant: input.tenant,
+    brand: input.brand,
+    brandDir,
+    campId: input.campId,
+  });
+  {
+    const overlay = (() => {
+      try {
+        return loadEffectiveRoleOverlay(deps.registryDir, roleId, tenantDir).overlay;
+      } catch {
+        return "";
+      }
+    })();
+    if (overlay) {
+      const firstMeaningful = overlay
+        .split("\n")
+        .map((line) => line.trim())
+        .find((line) => line && !line.startsWith("#") && !line.startsWith("---"));
+      if (firstMeaningful && !lockedTruths.includes(`角色準則：${firstMeaningful.slice(0, 160)}`)) {
+        lockedTruths.push(`角色準則：${firstMeaningful.slice(0, 160)}`);
+      }
+    }
+  }
+  const hardBoundaries = collectHardBoundaries(brandDir, profile);
+
   let activeHarnessPreset = "full-agency-studio";
   let harnessScope: "engine" | "tenant" | "brand" = "engine";
   let enabledCapabilities: string[] = [];
@@ -466,7 +499,7 @@ function guardProposal(
 }
 
 
-function appendIntelBank(
+export function appendIntelBank(
   campaignDir: string,
   entry: Record<string, unknown>,
 ): void {
@@ -490,7 +523,7 @@ function appendIntelBank(
   });
 }
 
-function upsertRoleSkill(
+export function upsertRoleSkill(
   deps: ApiDeps,
   tenantDir: string,
   roleRaw: string,
@@ -520,7 +553,7 @@ function upsertRoleSkill(
   return { roleRef, target };
 }
 
-function safeSkillSlug(raw: string): string {
+export function safeSkillSlug(raw: string): string {
   const slug = raw
     .trim()
     .toLowerCase()

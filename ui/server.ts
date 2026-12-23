@@ -21,6 +21,7 @@ import { registerTeamRoutes } from "./api/team-routes";
 import { registerTargetRoutes } from "./api/target-routes";
 import { registerGovernanceRoutes } from "./api/governance-routes";
 import { registerHarnessRoutes } from "./api/harness-routes";
+import { registerHarnessV2Routes } from "./api/harness-v2-routes";
 import { registerSetupRoutes } from "./api/setup-routes";
 import { registerAlwaysOnRoutes } from "./api/always-on-routes";
 import { registerProviderRoutes } from "./api/provider-routes";
@@ -475,6 +476,7 @@ export function createUiApp(options: UiServerOptions = {}): Hono {
   registerTargetRoutes(app, apiDeps);
   registerGovernanceRoutes(app, apiDeps);
   registerHarnessRoutes(app, apiDeps);
+  registerHarnessV2Routes(app, apiDeps);
   registerSetupRoutes(app, apiDeps);
   registerAlwaysOnRoutes(app, apiDeps);
   registerProviderRoutes(app, apiDeps);

@@ -36,6 +36,7 @@ import { runEvalFile } from "./eval/eval-runner";
 import { loadLocalEnv } from "./runtime/env-loader";
 import { resolveImageAdapter } from "../adapters/image/resolver";
 import { defaultMangoPiDir } from "./runtime/agent-factory";
+import { createHarnessResponder } from "./runtime/harness-responder";
 
 function tenantsRoot(opts: { root?: string }): string {
   return opts.root ?? process.env.MKT_TENANTS_ROOT ?? defaultTenantsRoot();
@@ -315,12 +316,24 @@ async function main(): Promise<void> {
       if (reconciled.repaired > 0) {
         console.log(`[run-manager] 已修復 stale run locks：${reconciled.repaired} 筆`);
       }
+      // 生產入口：只有 core/cli.ts ui 明確建立並注入真 responder；
+      // startUiServer/createUiApp 預設仍為 offline deterministic（P0 隔離）。
+      // 金鑰缺失/模型失敗時 responder 呼叫期才拋錯，server 降級 offline_rules。
+      let harnessResponder;
+      try {
+        harnessResponder = createHarnessResponder({
+          configPath: path.join(defaultMangoPiDir(), "mkt.config.yaml"),
+        }).responder;
+      } catch {
+        harnessResponder = undefined;
+      }
       const handle = await startUiServer({
         tenantsRoot: rootDir,
         registryDir,
         port: Number(opts.port),
         hostname: opts.host,
         runManager,
+        harnessResponder,
       });
       printJson({ ok: true, url: handle.url, port: handle.port });
     });

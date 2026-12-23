@@ -110,6 +110,20 @@ function readReference(skillDir: string, referencePath: string): ComposedReferen
   };
 }
 
+/** skill 名稱路徑安全：拒絕分隔符與穿越（tenant override 路徑隔離的前提）。 */
+function assertSafeSkillName(name: string): void {
+  if (
+    !name ||
+    name.includes("\0") ||
+    name.includes("/") ||
+    name.includes("\\") ||
+    name.split(".").some((seg) => seg === "..") ||
+    name.startsWith(".")
+  ) {
+    throw new SkillCompositionError(`skill 名稱不合法：${name}`);
+  }
+}
+
 export function composeSkills(options: ComposeSkillsOptions): ComposedSkills {
   const whitelist = new Set<string>(CORE_SKILL_WHITELIST);
   const homeSkillsDir =
@@ -123,8 +137,11 @@ export function composeSkills(options: ComposeSkillsOptions): ComposedSkills {
     if (!options.allowNonWhitelist && !whitelist.has(name)) {
       throw new SkillCompositionError(`skill 不在 M1 核心白名單：${name}`);
     }
+    assertSafeSkillName(name);
+    // 優先序：tenant overrides/skills（install_skill 寫入處）→ tenant/skills → registry → home。
     const candidates: Array<{ source: ComposedSkill["source"]; dir: string }> = [];
     if (options.tenantDir) {
+      candidates.push({ source: "tenant", dir: path.join(options.tenantDir, "overrides", "skills", name) });
       candidates.push({ source: "tenant", dir: path.join(options.tenantDir, "skills", name) });
     }
     candidates.push({ source: "registry", dir: path.join(options.registryDir, "skills", name) });

@@ -857,6 +857,7 @@ export interface HarnessProposal {
   [key: string]: unknown;
 }
 
+/** legacy v1：僅保證 target validation，不宣稱 page isolation；新 UI 請用 HarnessV2ChatRequest。 */
 export interface HarnessChatRequest {
   tenant: string;
   brand: string;
@@ -876,6 +877,7 @@ export interface HarnessChatResponse {
   [key: string]: unknown;
 }
 
+/** legacy v1：僅保證 target validation，不宣稱 page isolation；新 UI 請用 HarnessV2ApplyRequest。 */
 export interface HarnessApplyRequest {
   tenant: string;
   brand: string;
@@ -1461,4 +1463,193 @@ export interface DurableCheckpointsClearResponse {
   cleared: number;
   stages: DurableCheckpointStageSummary[];
   total_completed: number;
+}
+
+// ─────────────────────────────────────────────────────────────
+// Harness v2（scoped HarnessChatRail；規劃 v3 §1–§2）
+// legacy v1（HarnessChatRequest/HarnessApplyRequest 上方）保留給舊 caller：
+// 只保證 target validation，不宣稱 page isolation。新 UI 一律使用 v2。
+// ─────────────────────────────────────────────────────────────
+
+import type {
+  CanonicalStageId,
+  HarnessActorType,
+  HarnessPageKey,
+  HarnessProposalKind,
+  ModelAliasSource,
+} from "./harness-scope";
+
+export interface HarnessScopeInputV2 {
+  tenant: string;
+  brand?: string;
+  /** 原始 pathname；server 換算 HarnessPageKey。 */
+  page: string;
+  campaignId?: string;
+  stageId?: CanonicalStageId;
+  roleIntent?: string;
+  workflowId?: string;
+  mode?: string;
+}
+
+export interface HarnessScopeV2 {
+  scopeVersion: 2;
+  scopeKey: string;
+  tenant: string;
+  brand: string | null;
+  page: HarnessPageKey;
+  campaignId: string | null;
+  stageId: CanonicalStageId | null;
+  roleId: string | null;
+  actorType: HarnessActorType;
+  mode: string;
+  workflowId: string | null;
+  allowedProposalKinds: HarnessProposalKind[];
+  availableActions: string[];
+  advisoryOnly: boolean;
+  model: {
+    requested: string | null;
+    resolved: string;
+    source: ModelAliasSource;
+  };
+}
+
+/** per-kind discriminated union：install_skill 是 tenant/role 層級（無需 campaignId）。 */
+export interface HarnessTargetTenantRoleSkill {
+  kind: "tenant_role_skill";
+  tenant: string;
+  roleId: string;
+  slug: string;
+  skillPath: string;
+}
+
+/** campaign-scoped kinds：必須有 campaignId + canonical stage + role + artifact/path。 */
+export interface HarnessTargetCampaignArtifact {
+  kind: "campaign_artifact";
+  tenant: string;
+  brand: string;
+  campaignId: string;
+  stageId: CanonicalStageId;
+  roleId: string;
+  /** artifacts/ 下的檔名（例如 02b_positioning.json）。 */
+  artifact: string;
+  /** draft 相對路徑（update_s4_copy 時必填，drafts/*.md）。 */
+  path?: string;
+}
+
+export type HarnessProposalTargetV2 =
+  | HarnessTargetTenantRoleSkill
+  | HarnessTargetCampaignArtifact;
+
+/** 人類確認所需完整內容/diff（v2 chat response 攜帶，apply 不重信 client 渲染）。 */
+export interface HarnessProposalConfirmationV2 {
+  type: "full_content" | "unified_diff" | "entries" | "json_preview";
+  /** 人類可讀的目標描述（campaign/stage/role/path 或 tenant/role/slug）。 */
+  targetLabel: string;
+  /** unified_diff：現有內容。 */
+  before?: string;
+  /** unified_diff / full_content：提案內容。 */
+  after?: string;
+  diff?: string;
+  /** entries / json_preview：將寫入的資料。 */
+  entries?: unknown[];
+  beforeJson?: unknown;
+  afterJson?: unknown;
+}
+
+export interface HarnessProposalV2 {
+  /** server 核發，模型不可偽造；apply v2 必填。 */
+  proposalId: string;
+  kind: HarnessProposalKind;
+  title: string;
+  description: string;
+  sourceScope: HarnessScopeV2;
+  target: HarnessProposalTargetV2;
+  payload: Record<string, unknown>;
+  confirmation: HarnessProposalConfirmationV2;
+}
+
+export interface HarnessSnapshotV2 {
+  role_id: string | null;
+  role_name: string;
+  actor_type: HarnessActorType;
+  page: HarnessPageKey;
+  stage_id: CanonicalStageId | null;
+  model: { requested: string | null; resolved: string; source: ModelAliasSource };
+  locked_truths: string[];
+  hard_boundaries: string[];
+  active_skills: string[];
+  active_harness_preset?: string;
+  harness_scope?: "engine" | "tenant" | "brand";
+  enabled_capabilities?: string[];
+  allowed_proposal_kinds: HarnessProposalKind[];
+  available_actions: string[];
+  advisory_only: boolean;
+  quick_prompts: string[];
+}
+
+export interface HarnessV2ContextResponse {
+  ok: true;
+  scope: HarnessScopeV2;
+  snapshot: HarnessSnapshotV2;
+  /** stale detector（非授權）：由 scopeKey + 資料指紋雜湊而得。 */
+  contextKey: string;
+  responderMode: "model" | "offline_rules";
+}
+
+export interface HarnessV2ChatRequest {
+  scopeVersion: 2;
+  tenant: string;
+  brand?: string;
+  page: string;
+  campaignId?: string;
+  stageId?: CanonicalStageId;
+  roleIntent?: string;
+  workflowId?: string;
+  mode?: string;
+  message: string;
+  /** 僅限 user/assistant 純文字；untrusted data，不參與授權或 apply。 */
+  history?: Array<{ role: string; content: string }>;
+  /** client 上次取得的 scope；server 重解析後逐項比對。 */
+  sourceScope: HarnessScopeV2;
+  contextKey?: string;
+}
+
+export interface HarnessV2ChatResponse {
+  ok: true;
+  scope: HarnessScopeV2;
+  contextKey: string;
+  responderMode: "model" | "offline_rules";
+  reply: string;
+  guard?: boolean;
+  proposal?: HarnessProposalV2;
+  /** 模型失敗或離線規則降級時的繁中說明。 */
+  error?: string;
+}
+
+export interface HarnessV2ApplyRequest {
+  scopeVersion: 2;
+  tenant: string;
+  brand?: string;
+  page: string;
+  campaignId?: string;
+  stageId?: CanonicalStageId;
+  roleIntent?: string;
+  workflowId?: string;
+  /** 與 chat/context 相同的 mode（scopeKey 含 mode；不得省略成預設 intel）。 */
+  mode?: string;
+  sourceScope: HarnessScopeV2;
+  contextKey?: string;
+  /** server 於 chat 核發；同 process 重試同 proposalId 回同結果。 */
+  proposalId: string;
+  target: HarnessProposalTargetV2;
+}
+
+export interface HarnessV2ApplyResponse {
+  ok: true;
+  proposalId: string;
+  kind: HarnessProposalKind;
+  /** 本次是否真正寫入；重試同 proposalId → false + already_applied。 */
+  applied: boolean;
+  already_applied?: boolean;
+  result?: Record<string, unknown>;
 }
