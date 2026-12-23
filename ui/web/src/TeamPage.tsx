@@ -19,6 +19,7 @@ export function TeamPage() {
     selectedTenantId,
     selectedRoleRef,
     setSelectedRoleRef,
+    setHarnessRoleIntent,
     dataVersion,
     refreshAll,
     refreshSkills,
@@ -65,6 +66,10 @@ export function TeamPage() {
       setSelectedRoleRef(roles[0]!.ref ?? roles[0]!.id);
     }
   }, [roles, selectedRoleRef, setSelectedRoleRef]);
+
+  useEffect(() => {
+    setHarnessRoleIntent(selectedRoleRef);
+  }, [selectedRoleRef, setHarnessRoleIntent]);
 
   useEffect(() => {
     if (!selectedRoleRef || !selectedTenantId) {

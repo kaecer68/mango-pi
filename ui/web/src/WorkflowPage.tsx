@@ -114,6 +114,7 @@ export function WorkflowPage() {
     roles,
     setSelectedStageId,
     setSelectedRoleRef,
+    setHarnessWorkflowIntent,
     dataVersion,
   } = useWorkspace();
   const [data, setData] = useState<WorkflowsResponse | null>(null);
@@ -123,6 +124,10 @@ export function WorkflowPage() {
   const [tab, setTab] = useState<"pipeline" | "loops">("pipeline");
   const [preset, setPreset] = useState("full");
   const [workflowId, setWorkflowId] = useState("");
+
+  useEffect(() => {
+    setHarnessWorkflowIntent(workflowId || null, selectedStageId || null);
+  }, [workflowId, selectedStageId, setHarnessWorkflowIntent]);
   const [planResp, setPlanResp] = useState<EditorialPlanResponse | null>(null);
   const [planDraft, setPlanDraft] = useState<EditorialPlanDto | null>(null);
   const [planLoading, setPlanLoading] = useState(false);

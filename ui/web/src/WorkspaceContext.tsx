@@ -16,6 +16,9 @@ import type {
 } from "../../../shared/types";
 import { api } from "./api";
 import { matchCampaignRoute, usePathname } from "./router";
+import { resolvePageKeyFromPathname } from "../../../shared/harness-scope";
+import { roleStageId } from "./roleMeta";
+import type { HarnessScopeIntent } from "./harnessRail";
 
 interface WorkspaceContextValue {
   tenants: TenantSummary[];
@@ -30,11 +33,23 @@ interface WorkspaceContextValue {
   selectedRoleRef: string | null;
   selectedRole: RoleSummary | null;
   selectedStageId: string;
+  /** 頁面以原子方式設定的 Harness scope intent（已對齊目前 pageKey）。 */
+  scopeIntent: HarnessScopeIntent;
+  /** 設定目前頁面 roleIntent（不動 resolved 角色）。 */
+  setHarnessRoleIntent: (ref: string | null) => void;
+  /** 設定目前頁面 canonical stage intent（清 role override）。 */
+  setHarnessStageIntent: (stageId: string) => void;
+  /** 設定 Workflow 頁 workflowId + stage intent。 */
+  setHarnessWorkflowIntent: (workflowId: string | null, stageId: string | null) => void;
   leftCollapsed: boolean;
   rightCollapsed: boolean;
+  harnessDrawerOpen: boolean;
+  setHarnessDrawerOpen: (open: boolean) => void;
+  isNarrowViewport: boolean;
   dataVersion: number;
   loading: boolean;
   campaignsLoading: boolean;
+  rolesLoading: boolean;
   error: string | null;
   setLeftCollapsed: (value: boolean) => void;
   setRightCollapsed: (value: boolean) => void;
@@ -64,19 +79,63 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [selectedBrandId, setSelectedBrandIdState] = useState("");
   const [selectedCampaignId, setSelectedCampaignIdState] = useState("");
   const [selectedRoleRef, setSelectedRoleRefState] = useState<string | null>(null);
-  const [selectedStageId, setSelectedStageId] = useState("S3_COPY");
+  const [selectedStageId, setSelectedStageIdState] = useState("S3_COPY");
+  const [harnessIntent, setHarnessIntent] = useState<HarnessScopeIntent>({
+    pageKey: null,
+    roleIntent: null,
+    stageId: null,
+    workflowId: null,
+  });
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [rightCollapsed, setRightCollapsed] = useState(false);
+  const [harnessDrawerOpen, setHarnessDrawerOpen] = useState(false);
+  const [isNarrowViewport, setIsNarrowViewport] = useState(
+    () => typeof window !== "undefined" && window.matchMedia("(max-width: 1024px)").matches,
+  );
   const [dataVersion, setDataVersion] = useState(0);
   const [loading, setLoading] = useState(true);
-  const [campaignsLoading, setCampaignsLoading] = useState(true);
+  const [campaignsLoadingState, setCampaignsLoadingState] = useState(true);
+  const [campaignsLoadedKey, setCampaignsLoadedKey] = useState<string | null>(null);
+  const [rolesLoadingState, setRolesLoadingState] = useState(true);
+  const [rolesForTenant, setRolesForTenant] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const pageKey = resolvePageKeyFromPathname(pathname);
+
+  // 換頁即清掉上一頁的 scope intent（render 期間同步校正，避免子頁 effect 後被蓋掉）。
+  const [intentPathname, setIntentPathname] = useState(pathname);
+  if (intentPathname !== pathname) {
+    setIntentPathname(pathname);
+    setHarnessIntent({ pageKey: null, roleIntent: null, stageId: null, workflowId: null });
+  }
+
+  // Direct URL /campaigns/:tenant/:brand/:campId：render 期同步，避免換路由第一幀用舊 campaign 送 context。
+  const [routeSyncedPathname, setRouteSyncedPathname] = useState<string | null>(null);
+  const campaignRoute = matchCampaignRoute(pathname);
+  if (routeSyncedPathname !== pathname) {
+    setRouteSyncedPathname(pathname);
+    if (campaignRoute) {
+      setSelectedTenantIdState(campaignRoute.tenant);
+      setSelectedBrandIdState(campaignRoute.brand);
+      setSelectedCampaignIdState(campaignRoute.campId);
+    }
+  }
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const media = window.matchMedia("(max-width: 1024px)");
+    const onChange = () => setIsNarrowViewport(media.matches);
+    onChange();
+    media.addEventListener?.("change", onChange);
+    return () => media.removeEventListener?.("change", onChange);
+  }, []);
 
   const setSelectedTenantId = useCallback((id: string) => {
     setSelectedTenantIdState((prev) => (prev === id ? prev : id));
     setSelectedBrandIdState("");
     setSelectedCampaignIdState("");
     setSelectedRoleRefState(null);
+    setHarnessIntent((prev) => ({ ...prev, roleIntent: null }));
   }, []);
   const setSelectedBrandId = useCallback((id: string) => {
     setSelectedBrandIdState(id);
@@ -85,9 +144,103 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const setSelectedCampaignId = useCallback((id: string) => {
     setSelectedCampaignIdState(id);
   }, []);
-  const setSelectedRoleRef = useCallback((ref: string | null) => {
-    setSelectedRoleRefState(ref);
-  }, []);
+
+  const setHarnessRoleIntent = useCallback(
+    (ref: string | null) => {
+      if (!pageKey) return;
+      if (pageKey === "verify" || pageKey === "campaign") {
+        setHarnessIntent({
+          pageKey,
+          roleIntent: ref,
+          stageId: selectedStageId,
+          workflowId: null,
+        });
+        return;
+      }
+      if (pageKey === "team" || pageKey === "target" || pageKey === "home") {
+        setHarnessIntent({ pageKey, roleIntent: ref, stageId: null, workflowId: null });
+      }
+    },
+    [pageKey, selectedStageId],
+  );
+
+  const setHarnessStageIntent = useCallback(
+    (stageId: string) => {
+      if (!pageKey) return;
+      if (pageKey === "verify" || pageKey === "campaign") {
+        setHarnessIntent({ pageKey, roleIntent: null, stageId, workflowId: null });
+      } else if (pageKey === "workflow") {
+        setHarnessIntent((prev) => ({
+          pageKey,
+          roleIntent: null,
+          stageId,
+          workflowId: prev.pageKey === pageKey ? prev.workflowId : null,
+        }));
+      }
+    },
+    [pageKey],
+  );
+
+  const setHarnessWorkflowIntent = useCallback(
+    (workflowId: string | null, stageId: string | null) => {
+      if (pageKey !== "workflow") return;
+      setHarnessIntent({ pageKey, roleIntent: null, stageId, workflowId });
+    },
+    [pageKey],
+  );
+
+  const setSelectedRoleRef = useCallback(
+    (ref: string | null) => {
+      setSelectedRoleRefState(ref);
+      if (!pageKey) return;
+      if (pageKey === "verify" || pageKey === "campaign") {
+        if (!ref) {
+          setHarnessIntent((prev) => ({
+            pageKey,
+            roleIntent: null,
+            stageId: prev.pageKey === pageKey ? prev.stageId : selectedStageId,
+            workflowId: null,
+          }));
+          return;
+        }
+        const role = roles.find((r) => (r.ref ?? r.id) === ref) ?? null;
+        const mappedStage = roleStageId(role);
+        const nextStage = mappedStage ?? selectedStageId;
+        // 點角色同時設定合法 stage + role（原子），不再靠 effect 猜關卡。
+        if (mappedStage) setSelectedStageIdState(mappedStage);
+        setHarnessIntent({
+          pageKey,
+          roleIntent: ref,
+          stageId: nextStage,
+          workflowId: null,
+        });
+        return;
+      }
+      if (pageKey === "team" || pageKey === "target" || pageKey === "home") {
+        setHarnessIntent({ pageKey, roleIntent: ref, stageId: null, workflowId: null });
+      }
+      // workflow / assets / setup：角色只影響 UI 高亮，不送 roleIntent。
+    },
+    [pageKey, roles, selectedStageId],
+  );
+
+  const setSelectedStageId = useCallback(
+    (id: string) => {
+      setSelectedStageIdState(id);
+      if (pageKey === "verify" || pageKey === "campaign") {
+        // 點 stage 清 role override，回到 maker。
+        setHarnessIntent({ pageKey, roleIntent: null, stageId: id, workflowId: null });
+      } else if (pageKey === "workflow") {
+        setHarnessIntent((prev) => ({
+          pageKey,
+          roleIntent: null,
+          stageId: id,
+          workflowId: prev.pageKey === pageKey ? prev.workflowId : null,
+        }));
+      }
+    },
+    [pageKey],
+  );
 
   const bumpDataVersion = useCallback(() => setDataVersion((v) => v + 1), []);
 
@@ -110,15 +263,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     void loadTenants();
   }, [loadTenants, dataVersion]);
 
-  // Direct URL /campaigns/:tenant/:brand/:campId sync
-  useEffect(() => {
-    const match = matchCampaignRoute(pathname);
-    if (!match) return;
-    setSelectedTenantIdState(match.tenant);
-    setSelectedBrandIdState(match.brand);
-    setSelectedCampaignIdState(match.campId);
-  }, [pathname]);
-
   const currentTenant = useMemo(
     () => tenants.find((t) => t.tenant_id === selectedTenantId) ?? null,
     [tenants, selectedTenantId],
@@ -137,12 +281,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, [currentTenant, selectedBrandId]);
 
   const loadCampaigns = useCallback(async () => {
+    const key = `${selectedTenantId}::${selectedBrandId}`;
     if (!selectedTenantId || !selectedBrandId) {
       setCampaigns([]);
-      setCampaignsLoading(false);
+      setCampaignsLoadedKey(key);
+      setCampaignsLoadingState(false);
       return;
     }
-    setCampaignsLoading(true);
+    setCampaignsLoadingState(true);
     try {
       const list = await api.listCampaigns({
         tenant: selectedTenantId,
@@ -156,7 +302,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
-      setCampaignsLoading(false);
+      setCampaignsLoadedKey(key);
+      setCampaignsLoadingState(false);
     }
   }, [selectedTenantId, selectedBrandId]);
 
@@ -167,16 +314,23 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const loadRoles = useCallback(async () => {
     if (!selectedTenantId) {
       setRoles([]);
+      setRolesForTenant("");
+      setRolesLoadingState(false);
       return;
     }
+    setRolesLoadingState(true);
     try {
       const list = await api.getRoles(selectedTenantId);
       setRoles(list);
+      setRolesForTenant(selectedTenantId);
       setSelectedRoleRefState((prev) =>
-        prev && list.some((r) => r.ref === prev) ? prev : prev === null ? null : null,
+        prev && list.some((r) => r.ref === prev) ? prev : null,
       );
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setRolesForTenant(selectedTenantId);
+      setRolesLoadingState(false);
     }
   }, [selectedTenantId]);
 
@@ -218,6 +372,24 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setDataVersion((v) => v + 1);
   }, []);
 
+  const campaignsLoading =
+    campaignsLoadingState ||
+    campaignsLoadedKey !== `${selectedTenantId}::${selectedBrandId}`;
+  const rolesLoading = rolesLoadingState || rolesForTenant !== selectedTenantId;
+
+  const scopeIntent = useMemo<HarnessScopeIntent>(() => {
+    // team/target/home 的 scope intent 必須與頁面目前選取一致，避免換租戶/角色清單更新時殘留舊角色。
+    if (pageKey === "team" || pageKey === "target" || pageKey === "home") {
+      return { pageKey, roleIntent: selectedRoleRef, stageId: null, workflowId: null };
+    }
+    if (harnessIntent.pageKey === pageKey) return harnessIntent;
+    // 第一幀 fallback：只用頁面目前顯示的 stage，不猜 role。
+    if (pageKey === "verify" || pageKey === "campaign") {
+      return { pageKey, roleIntent: null, stageId: selectedStageId, workflowId: null };
+    }
+    return { pageKey, roleIntent: null, stageId: null, workflowId: null };
+  }, [harnessIntent, pageKey, selectedRoleRef, selectedStageId]);
+
   const value = useMemo<WorkspaceContextValue>(() => {
     const selectedCampaign =
       campaigns.find((c) => c.campaign_id === selectedCampaignId) ?? null;
@@ -235,11 +407,19 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       selectedRoleRef,
       selectedRole,
       selectedStageId,
+      scopeIntent,
+      setHarnessRoleIntent,
+      setHarnessStageIntent,
+      setHarnessWorkflowIntent,
       leftCollapsed,
       rightCollapsed,
+      harnessDrawerOpen,
+      setHarnessDrawerOpen,
+      isNarrowViewport,
       dataVersion,
       loading,
       campaignsLoading,
+      rolesLoading,
       error,
       setLeftCollapsed,
       setRightCollapsed,
@@ -266,11 +446,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     selectedCampaignId,
     selectedRoleRef,
     selectedStageId,
+    scopeIntent,
+    setHarnessRoleIntent,
+    setHarnessStageIntent,
+    setHarnessWorkflowIntent,
     leftCollapsed,
     rightCollapsed,
+    harnessDrawerOpen,
+    isNarrowViewport,
     dataVersion,
     loading,
     campaignsLoading,
+    rolesLoading,
     error,
     loadCampaigns,
     loadRoles,

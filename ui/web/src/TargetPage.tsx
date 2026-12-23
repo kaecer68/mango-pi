@@ -39,6 +39,7 @@ export function TargetPage() {
     selectedRole,
     selectedRoleRef,
     setSelectedRoleRef,
+    setHarnessRoleIntent,
     selectedTenantId,
     selectedBrandId,
     tenants,
@@ -54,6 +55,10 @@ export function TargetPage() {
     refreshCampaigns,
     setSelectedStageId,
   } = useWorkspace();
+  useEffect(() => {
+    setHarnessRoleIntent(selectedRoleRef);
+  }, [selectedRoleRef, setHarnessRoleIntent]);
+
   const [scale, setScale] = useState("300k");
   const [riskAppetite, setRiskAppetite] = useState<RiskAppetite>("bold");
   const [mode, setMode] = useState("url");

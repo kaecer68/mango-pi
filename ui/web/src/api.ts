@@ -36,6 +36,11 @@ import type {
   HarnessApplyResponse,
   HarnessChatRequest,
   HarnessChatResponse,
+  HarnessV2ApplyRequest,
+  HarnessV2ApplyResponse,
+  HarnessV2ChatRequest,
+  HarnessV2ChatResponse,
+  HarnessV2ContextResponse,
   RoleMetricsResponse,
   RoleUpdateRequest,
   RoleWriteResponse,
@@ -767,6 +772,50 @@ export const api = {
 
   async harnessApply(payload: HarnessApplyRequest): Promise<HarnessApplyResponse> {
     return request<HarnessApplyResponse>("/api/harness/apply", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  /** Harness v2：scoped context（server 唯一權威解析 scope）。 */
+  async getHarnessV2Context(
+    query: {
+      /** setup 可不帶 tenant。 */
+      tenant?: string;
+      brand?: string;
+      page: string;
+      campaignId?: string;
+      stageId?: string;
+      roleIntent?: string;
+      workflowId?: string;
+      mode?: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<HarnessV2ContextResponse> {
+    return request<HarnessV2ContextResponse>(
+      `/api/harness/v2/context${qs({
+        tenant: query.tenant,
+        brand: query.brand,
+        page: query.page,
+        campaignId: query.campaignId,
+        stageId: query.stageId,
+        roleIntent: query.roleIntent,
+        workflowId: query.workflowId,
+        mode: query.mode,
+      })}`,
+      signal ? { signal } : undefined,
+    );
+  },
+
+  async harnessV2Chat(payload: HarnessV2ChatRequest): Promise<HarnessV2ChatResponse> {
+    return request<HarnessV2ChatResponse>("/api/harness/v2/chat", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async harnessV2Apply(payload: HarnessV2ApplyRequest): Promise<HarnessV2ApplyResponse> {
+    return request<HarnessV2ApplyResponse>("/api/harness/v2/apply", {
       method: "POST",
       body: JSON.stringify(payload),
     });

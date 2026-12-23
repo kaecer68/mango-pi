@@ -10,7 +10,6 @@ import { ApiError, api } from "./api";
 import { useWorkspace } from "./WorkspaceContext";
 import { useRouter } from "./router";
 import { RunProgressBar } from "./RunProgressBar";
-import { roleStageId } from "./roleMeta";
 import { funnelMetricLabel, humanizeFunnelText, stagePlainLabel } from "./stageMeta";
 import { ICheck, IPlay, IRefresh, IStop } from "./icons3";
 
@@ -150,6 +149,7 @@ export function VerifyPage() {
     setSelectedStageId,
     selectedRoleRef,
     setSelectedRoleRef,
+    setHarnessStageIntent,
     roles,
     dataVersion,
     campaignsLoading,
@@ -198,19 +198,12 @@ export function VerifyPage() {
     dispatched: false,
   });
 
-  const lastRoleJumpRef = useRef<string | null>(null);
+  // 初次進入 Verify：把目前 active stage 明確寫入 scope intent（清舊 role override）。
+  // 之後所有 stage/role 變更都經由原子 setter 更新，不再用 effect 由角色猜關卡。
   useEffect(() => {
-    if (!selectedRoleRef) {
-      lastRoleJumpRef.current = null;
-      return;
-    }
-    if (lastRoleJumpRef.current === selectedRoleRef) return;
-    const role = roles.find((r) => (r.ref ?? r.id) === selectedRoleRef);
-    if (!role) return;
-    lastRoleJumpRef.current = selectedRoleRef;
-    const targetStage = roleStageId(role);
-    if (targetStage) setSelectedStageId(targetStage);
-  }, [selectedRoleRef, roles, setSelectedStageId]);
+    setHarnessStageIntent(selectedStageId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const activeTrack = trackForStage(selectedStageId);
   const activeStageId = selectedStageId === "S7" ? "S7" : selectedStageId || activeTrack.stageId;

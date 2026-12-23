@@ -34,10 +34,15 @@ export function HomePage() {
     selectedRole,
     selectedRoleRef,
     setSelectedRoleRef,
+    setHarnessRoleIntent,
     setSelectedStageId,
     dataVersion,
     refreshAll,
   } = useWorkspace();
+  useEffect(() => {
+    setHarnessRoleIntent(selectedRoleRef);
+  }, [selectedRoleRef, setHarnessRoleIntent]);
+
   const [evolutions, setEvolutions] = useState<EvolutionProposal[]>([]);
   const [evoLoading, setEvoLoading] = useState(false);
   const [evoError, setEvoError] = useState<string | null>(null);

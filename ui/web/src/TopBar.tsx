@@ -28,6 +28,9 @@ export function TopBar() {
     setLeftCollapsed,
     rightCollapsed,
     setRightCollapsed,
+    harnessDrawerOpen,
+    setHarnessDrawerOpen,
+    isNarrowViewport,
   } = useWorkspace();
 
   const currentTenant = tenants.find((t) => t.tenant_id === selectedTenantId) ?? null;
@@ -124,10 +127,16 @@ export function TopBar() {
         </button>
         <button
           type="button"
-          className={`icon-only ${!rightCollapsed ? "active" : ""}`}
-          onClick={() => setRightCollapsed(!rightCollapsed)}
-          title="AI Harness 與情報回填 (⌘J)"
-          aria-label="AI 對話"
+          className={`icon-only ${(isNarrowViewport ? harnessDrawerOpen : !rightCollapsed) ? "active" : ""}`}
+          onClick={() => {
+            if (isNarrowViewport) setHarnessDrawerOpen(!harnessDrawerOpen);
+            else setRightCollapsed(!rightCollapsed);
+          }}
+          title={isNarrowViewport ? "開啟／關閉 AI 工作區" : "AI 工作區與情報回填 (⌘J)"}
+          aria-label="AI 工作區"
+          aria-expanded={isNarrowViewport ? harnessDrawerOpen : !rightCollapsed}
+          aria-controls="harnessRail"
+          data-harness-trigger="true"
         >
           <IChat width={17} height={17} />
         </button>
