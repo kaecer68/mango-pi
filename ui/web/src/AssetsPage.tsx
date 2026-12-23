@@ -6,6 +6,7 @@ import { useWorkspace } from "./WorkspaceContext";
 import { useRouter } from "./router";
 import { roleLabel } from "./roleMeta";
 import { formatDate, formatUsd } from "./stageMeta";
+import { collectUnboundVisualAssets } from "./assetTree";
 
 const CARRIER_LABELS: Record<string, string> = {
   social_post: "社群短貼文",
@@ -151,6 +152,8 @@ export function AssetsPage() {
       }))
       .filter((master) => treeCarrierFilter === "all" || (master.derivatives ?? []).length > 0);
   }, [tree, treeCarrierFilter, treeLensFilter]);
+
+  const unboundVisualAssets = useMemo(() => collectUnboundVisualAssets(tree), [tree]);
 
   const types = useMemo(() => {
     const set = new Set<string>();
@@ -369,6 +372,49 @@ export function AssetsPage() {
               </div>
             );
           })}
+          {unboundVisualAssets.length > 0 && (
+            <div className="card stack">
+              <div className="between">
+                <div className="row">
+                  <strong>未綁定視覺成品</strong>
+                  <span className="pill pill-amber">pending ・ 未綁定故事母本</span>
+                </div>
+                <span className="tiny">共 {unboundVisualAssets.length} 筆</span>
+              </div>
+              <div className="sub">
+                這些視覺成品尚未連到任何故事母本（lineage 的 master／item 欄位為空），先列在此供檢視。
+              </div>
+              <div className="grid-2">
+                {unboundVisualAssets.map((asset, idx) => {
+                  const filePath = String(asset.file_path ?? "");
+                  const imageUrl = selectedTenantId && filePath ? api.assetFileUrl(selectedTenantId, filePath) : "";
+                  const isVideo = typeof asset.media_type === "string" && asset.media_type.startsWith("video/");
+                  const label = String(asset.brief_id ?? "") || filePath.split("/").pop() || `asset ${idx + 1}`;
+                  return (
+                    <div className="card card-sm stack" key={`${String(asset.id ?? filePath)}-${idx}`} style={{ gap: 8 }}>
+                      {isVideo ? (
+                        <video className="asset-card-img" src={imageUrl} controls preload="metadata" />
+                      ) : (
+                        <img className="asset-card-img" src={imageUrl} alt={label} loading="lazy" />
+                      )}
+                      <div className="between">
+                        <div style={{ minWidth: 0 }}>
+                          <strong>{label}</strong>
+                          <div className="tiny">
+                            {String(asset.asset_type ?? "asset")} ｜ 分數：{asset.human_score ?? "—"}
+                          </div>
+                          <div className="tiny">campaign：{String(asset.campaign_id ?? "—")}</div>
+                        </div>
+                        <span className="pill pill-amber">{String(asset.status ?? "pending")}</span>
+                      </div>
+                      <div className="tiny inline-code">{filePath}</div>
+                      <div className="tiny">pending／未綁定故事母本（lineage master／item 為空）</div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
           {!treeLoading && treeMasters.length === 0 && (
             <div className="card empty-card">
               <div>目前尚無故事母本或符合篩選條件的派生資產。</div>
