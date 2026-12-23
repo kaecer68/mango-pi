@@ -41,10 +41,49 @@ export interface DeterministicGateOptions {
   timeoutMs?: number;
 }
 
-function snippet(text: string, index: number, length: number, pad = 15): string {
-  const start = Math.max(0, index - pad);
-  const end = Math.min(text.length, index + length + pad);
-  return text.slice(start, end).replace(/\s+/g, " ").trim();
+function isAsciiTokenChar(ch: string | undefined): boolean {
+  return ch !== undefined && /^[A-Za-z0-9._:/?&=+#%~-]$/.test(ch);
+}
+
+function snippet(text: string, index: number, length: number, pad = 20): string {
+  let start = Math.max(0, index - pad);
+  let end = Math.min(text.length, index + length + pad);
+  let prefix = "";
+  let suffix = "";
+
+  // 避免從 URL 或英文 token 中間截斷：優先往前對齊完整 token，超長則往後推至下一個空白並加省略號。
+  if (start > 0 && isAsciiTokenChar(text[start]) && isAsciiTokenChar(text[start - 1])) {
+    let rewind = start;
+    const minRewind = Math.max(0, start - 60);
+    while (rewind > minRewind && isAsciiTokenChar(text[rewind - 1])) {
+      rewind -= 1;
+    }
+    if (rewind === 0 || !isAsciiTokenChar(text[rewind - 1])) {
+      start = rewind;
+    } else {
+      let forward = start;
+      while (forward < index && isAsciiTokenChar(text[forward])) {
+        forward += 1;
+      }
+      start = forward;
+      prefix = "…";
+    }
+  }
+
+  if (end < text.length && isAsciiTokenChar(text[end - 1]) && isAsciiTokenChar(text[end])) {
+    let extend = end;
+    const maxExtend = Math.min(text.length, end + 30);
+    while (extend < maxExtend && isAsciiTokenChar(text[extend])) {
+      extend += 1;
+    }
+    if (extend === text.length || !isAsciiTokenChar(text[extend])) {
+      end = extend;
+    } else {
+      suffix = "…";
+    }
+  }
+
+  return `${prefix}${text.slice(start, end).replace(/\s+/g, " ").trim()}${suffix}`;
 }
 
 function findAllLiteral(text: string, term: string): Array<{ index: number; length: number }> {

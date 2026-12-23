@@ -3,6 +3,7 @@ import type { StreamFn } from "@mariozechner/pi-agent-core";
 import {
   createContractState,
   createContractTools,
+  listAvailableSandboxFiles,
 } from "../runtime/contract-tool";
 import {
   runIsolatedRole,
@@ -75,11 +76,21 @@ export async function runCheckerGate(options: CheckerGateOptions): Promise<Check
     state: contractState,
   });
 
+  const availableFiles = listAvailableSandboxFiles(options.sandbox, 200);
+  const fileListText = availableFiles.length
+    ? availableFiles.map((file) => `- ${file}`).join("\n")
+    : "- （目前無可用檔案）";
+
   const userPrompt = [
     `[CHECKER_GATE] 階段：${options.stageId}`,
     `執行角色：${options.roleId}`,
     "",
     "你是獨立審查者（Checker）。以下只包含上游核准契約、當前產出契約、實際草稿內容與 Gate 1A 摘要；你不會看到 Maker 的對話歷史。",
+    "",
+    "## 沙箱實際存在檔案（僅可讀取以下路徑）",
+    fileListText,
+    "",
+    "硬性規則：所有當前階段草稿全文已附於下方；若仍需以 `read_input` 查閱其他檔案，僅可讀取上方列出的實際路徑，嚴禁猜測未列出的檔名。",
     "",
     "## 上游核准契約",
     JSON.stringify(options.upstreamContracts, null, 2),

@@ -103,4 +103,17 @@ describe("Gate 1A 真實 nordic-roast gate-rules", () => {
     expect(rLength.verdict).toBe("BLOCK");
     expect(rLength.checks.some((c) => c.id === "channel_max_length")).toBe(true);
   });
+
+  it("evidence 片段在禁用詞緊鄰 URL 時保留完整 URL 不從中間截斷", async () => {
+    const result = await run(
+      "方案與價格：https://nordic-roast.example/pricing 保證第一名",
+      undefined,
+      () => ({ status: 200 }),
+    );
+    expect(result.verdict).toBe("BLOCK");
+    const blocked = result.checks.find((c) => c.id === "banned_word" && c.severity === "BLOCK");
+    expect(blocked).toBeDefined();
+    expect(blocked?.evidence).toContain("https://nordic-roast.example/pricing");
+    expect(blocked?.evidence).toContain("保證第一名");
+  });
 });

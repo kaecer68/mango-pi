@@ -12,6 +12,7 @@ import { createContractTools } from "../core/runtime/contract-tool";
 import { buildSystemPrompt, runIsolatedRole } from "../core/runtime/agent-factory";
 import { CampaignEngine } from "../core/engine/state-machine";
 import { RunManager } from "../core/runtime/run-manager";
+import { runCheckerGate } from "../core/gates/checker-gate";
 import { initBrand, initTenant } from "../core/tenant/workspace";
 import { createUiApp } from "../ui/server";
 import { CircuitBreaker } from "../core/runtime/circuit-breaker";
@@ -434,5 +435,80 @@ describe("UAT-004 fix A/C：篇幅紀律、預設預算與路徑脫敏", () => {
   it("CircuitBreaker 預設 maxTokens 為 150000", () => {
     const breaker = new CircuitBreaker();
     expect(breaker.maxTokens).toBe(150000);
+  });
+
+  it("runCheckerGate userPrompt 注入沙箱實際檔案清單與禁猜檔名規則", async () => {
+    const dir = tempDir();
+    const sandbox = new SandboxFs(dir);
+    sandbox.writeText("inputs/product-marketing.md", "# 品牌說明");
+    sandbox.writeText("drafts/03_campaign_plan.md", "# 作戰企劃");
+    let capturedPrompt = "";
+    const streamFn: StreamFn = (_model, context) => {
+      const userMsg = context.messages.find((m) => m.role === "user");
+      if (userMsg && typeof userMsg.content === "string") {
+        capturedPrompt = userMsg.content;
+      } else if (userMsg && Array.isArray(userMsg.content)) {
+        capturedPrompt = userMsg.content
+          .map((part) => ("text" in part && typeof part.text === "string" ? part.text : ""))
+          .join("\n");
+      }
+      const hasToolResult = context.messages.some((message) => message.role === "toolResult");
+      const msg: AssistantMessage = {
+        role: "assistant",
+        content: hasToolResult
+          ? []
+          : [
+              {
+                type: "toolCall",
+                id: "call_checker_1",
+                name: "submit_contract",
+                arguments: {
+                  verdict: "PASS",
+                  summary: "審查通過",
+                  issues: [],
+                },
+              },
+            ],
+        api: "faux",
+        provider: "mock",
+        model: "mock-model",
+        usage: {
+          input: 10,
+          output: 10,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 20,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: hasToolResult ? "stop" : "toolUse",
+        timestamp: Date.now(),
+      };
+      const stream = createAssistantMessageEventStream();
+      stream.push({ type: "done", reason: hasToolResult ? "stop" : "toolUse", message: msg });
+      stream.end(msg);
+      return stream;
+    };
+    const schema = JSON.parse(
+      fs.readFileSync(path.join(REGISTRY_DIR, "schemas", "review_verdict.schema.json"), "utf8"),
+    ) as Record<string, unknown>;
+    await runCheckerGate({
+      sandbox,
+      roleId: "reviewers/strategy-auditor",
+      stageId: "S2_STRATEGY",
+      roleOverlay: "審查角色規則",
+      skillMethodology: "方法論",
+      brandNonNegotiables: "品牌規則",
+      model: mockModel(),
+      schema,
+      upstreamContracts: {},
+      currentContract: { report_path: "drafts/03_campaign_plan.md" },
+      drafts: [{ path: "drafts/03_campaign_plan.md", content: "# 作戰企劃" }],
+      streamFn,
+      breakerConfig: { maxTurns: 3, maxTokens: 150000, maxCostUsd: 10 },
+    });
+    expect(capturedPrompt).toContain("## 沙箱實際存在檔案");
+    expect(capturedPrompt).toContain("- inputs/product-marketing.md");
+    expect(capturedPrompt).toContain("- drafts/03_campaign_plan.md");
+    expect(capturedPrompt).toContain("嚴禁猜測未列出的檔名");
   });
 });
