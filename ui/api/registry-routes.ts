@@ -335,6 +335,8 @@ function summarizeCampaignState(
     updated_at: typeof state.updated_at === "string" ? state.updated_at : undefined,
     url: typeof state.url === "string" ? state.url : null,
     product_id: typeof state.product_id === "string" ? state.product_id : null,
+    ...(typeof state.name === "string" ? { name: state.name } : {}),
+    ...(typeof state.note === "string" ? { note: state.note } : {}),
     waiting_stages: waiting,
     stages: Object.fromEntries(
       entries.map(([id, st]) => [
@@ -565,6 +567,17 @@ export function registerRegistryRoutes(app: Hono, deps: ApiDeps): void {
       products_catalog: products,
       products,
       product_count: products.length,
+      owner_scale_goal:
+        typeof brand.owner_scale_goal === "string" ? brand.owner_scale_goal : undefined,
+      mode: typeof brand.mode === "string" ? brand.mode : undefined,
+      design_tokens: (() => {
+        try {
+          return deps.workspace.loadDesignTokens(tenant, brandId);
+        } catch {
+          return undefined;
+        }
+      })(),
+      sha256: sha256Text(fs.readFileSync(path.join(brandDir, "brand.yaml"), "utf8")),
       gate_rules: (() => {
         try {
           return deps.workspace.loadGateRules(tenant, brandId) as unknown as Record<string, unknown>;

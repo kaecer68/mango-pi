@@ -44,6 +44,9 @@ export interface BrandDetail extends BrandSummary {
   products?: ProductCatalogItem[];
   status?: string;
   sources?: string[];
+  owner_scale_goal?: "300k" | "10m" | "100m" | string;
+  mode?: "url" | "product" | string;
+  sha256?: string;
 }
 
 export interface UsageSummaryDto {
@@ -176,6 +179,8 @@ export interface CampaignSummary {
   updated_at?: string;
   url?: string | null;
   product_id?: string | null;
+  name?: string;
+  note?: string;
   stages?: Record<string, { status: StageStatus }>;
   waiting_stages?: string[];
 }

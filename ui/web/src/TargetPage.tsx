@@ -1,0 +1,642 @@
+import { useEffect, useMemo, useState } from "react";
+import type { ProductCatalogItem } from "../../../shared/types";
+import { ApiError, api } from "./api";
+import { useWorkspace } from "./WorkspaceContext";
+import { useRouter } from "./router";
+import { roleLabel, roleStageId } from "./roleMeta";
+import { formatDate } from "./stageMeta";
+import { IPlus, IRefresh, ISearch, ITarget } from "./icons3";
+
+const SCALE_OPTIONS = [
+  { id: "300k", label: "年目標 30 萬（利基深耕・高轉換）", note: "小眾精準即可達標，重視口碑與回購。" },
+  { id: "10m", label: "年目標 1,000 萬（區域擴張・多渠道）", note: "需建立穩定獲客漏斗與 3 組以上切角。" },
+  { id: "100m", label: "年目標 1 億（大眾破圈・品類擴張）", note: "小眾盤子裝不下，必須擴大市場人群邊界與心智卡位。" },
+];
+
+export function TargetPage() {
+  const { navigate } = useRouter();
+  const {
+    selectedRole,
+    selectedRoleRef,
+    setSelectedRoleRef,
+    selectedTenantId,
+    selectedBrandId,
+    brandDetail,
+    campaigns,
+    selectedCampaignId,
+    setSelectedCampaignId,
+    selectedCampaign,
+    dataVersion,
+    refreshAll,
+    refreshBrand,
+    refreshCampaigns,
+    setSelectedStageId,
+  } = useWorkspace();
+  const [scale, setScale] = useState("300k");
+  const [mode, setMode] = useState("url");
+  const [baseUrl, setBaseUrl] = useState("");
+  const [products, setProducts] = useState<ProductCatalogItem[]>([]);
+  const [probeResult, setProbeResult] = useState<Record<string, unknown> | null>(null);
+  const [probing, setProbing] = useState(false);
+  const [savingSubject, setSavingSubject] = useState(false);
+  const [subjectError, setSubjectError] = useState<string | null>(null);
+  const [subjectNotice, setSubjectNotice] = useState<string | null>(null);
+  const [projectQuery, setProjectQuery] = useState("");
+  const [redlineOpen, setRedlineOpen] = useState(false);
+  const [redlineWords, setRedlineWords] = useState("");
+  const [redlineChannels, setRedlineChannels] = useState("");
+  const [redlineColors, setRedlineColors] = useState("");
+  const [redlineTone, setRedlineTone] = useState("");
+  const [redlineFontNote, setRedlineFontNote] = useState("");
+  const [redlineContacts, setRedlineContacts] = useState("");
+  const [redlineSaving, setRedlineSaving] = useState(false);
+  const [redlineError, setRedlineError] = useState<string | null>(null);
+  const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [newProduct, setNewProduct] = useState("");
+  const [newMode, setNewMode] = useState<"pro" | "lite">("pro");
+  const [projectError, setProjectError] = useState<string | null>(null);
+  const [projectNotice, setProjectNotice] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+
+  const gateRules = (brandDetail?.gate_rules ?? {}) as Record<string, unknown>;
+  const bannedWords = Array.isArray(gateRules.banned_words)
+    ? (gateRules.banned_words as unknown[]).filter((x): x is string => typeof x === "string")
+    : [];
+  const blockedChannels = Array.isArray(gateRules.blocked_channels)
+    ? (gateRules.blocked_channels as unknown[]).filter((x): x is string => typeof x === "string")
+    : [];
+  const tokens = (brandDetail?.design_tokens ?? {}) as Record<string, unknown>;
+  const tokenColors = Array.isArray(tokens.colors)
+    ? (tokens.colors as unknown[]).filter((x): x is string => typeof x === "string")
+    : Object.values((tokens.colors as Record<string, unknown> | undefined) ?? {}).filter(
+        (x): x is string => typeof x === "string",
+      );
+  const fontNote = typeof (tokens.font_note ?? gateRules.font_note) === "string" ? String(tokens.font_note ?? gateRules.font_note) : "";
+
+  useEffect(() => {
+    if (!brandDetail) return;
+    setScale(String(brandDetail.owner_scale_goal ?? "300k"));
+    setMode(String(brandDetail.mode ?? "url"));
+    setBaseUrl(String(brandDetail.base_url ?? ""));
+    const rawProducts = brandDetail.products ?? brandDetail.products_catalog ?? [];
+    setProducts(Array.isArray(rawProducts) ? rawProducts.map((p) => ({ ...p })) : []);
+  }, [brandDetail?.brand_id, brandDetail?.sha256, dataVersion]);
+
+  useEffect(() => {
+    if (!projectError && !projectNotice) return;
+    const timer = setTimeout(() => {
+      setProjectError(null);
+      setProjectNotice(null);
+    }, 6000);
+    return () => clearTimeout(timer);
+  }, [projectError, projectNotice]);
+
+  const filteredCampaigns = useMemo(() => {
+    const q = projectQuery.trim().toLowerCase();
+    if (!q) return campaigns;
+    return campaigns.filter((c) =>
+      `${c.name ?? ""} ${c.campaign_id} ${c.product_id ?? ""} ${c.status ?? ""}`.toLowerCase().includes(q),
+    );
+  }, [campaigns, projectQuery]);
+
+  if (selectedRole && (selectedRole.ref ?? selectedRole.id) !== "pm-macro") {
+    const stage = roleStageId(selectedRole) ?? "S3_COPY";
+    return (
+      <div className="stack">
+        <div className="page-bar">
+          <h1>Target</h1>
+        </div>
+        <div className="card stack" style={{ maxWidth: 680, margin: "18px auto", padding: 26 }}>
+          <div className="row" style={{ gap: 12 }}>
+            <span className={`bot-avatar ${(selectedRole.ref ?? "").startsWith("reviewers/") ? "review" : "exec"}`} style={{ width: 44, height: 44 }}>
+              <ITarget width={20} height={20} />
+            </span>
+            <div>
+              <h2>{roleLabel(selectedRole)} 不負責建立 Target 標的</h2>
+              <div className="sub">
+                標的（網址拆產品與開立專案名稱）專責由 <strong>市場總監</strong> 建立與管理。
+              </div>
+            </div>
+          </div>
+          <div className="banner banner-exec">
+            <span>
+              <strong>{roleLabel(selectedRole)}</strong> 在目前專案負責 <strong>{stage}</strong>：
+              {selectedRole.description || "依上游契約交付"}
+            </span>
+          </div>
+          <div className="row">
+            <button
+              type="button"
+              className="btn btn-grad"
+              onClick={() => {
+                setSelectedStageId(stage);
+                navigate("/verify");
+              }}
+            >
+              前往 Verify 進入他的工作台 →
+            </button>
+            <button type="button" className="btn" onClick={() => navigate("/workflow")}>
+              前往 Workflow 看負責關卡
+            </button>
+            <button type="button" className="btn" onClick={() => navigate("/team")}>
+              前往 Team 設定身分與技能
+            </button>
+          </div>
+          <div style={{ paddingTop: 6 }}>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSelectedRoleRef("pm-macro")}>
+              ← 切回市場總監檢視 Target
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!selectedTenantId || !selectedBrandId) {
+    return (
+      <div className="stack">
+        <div className="page-bar"><h1>Target ・ 標的與專案階層</h1></div>
+        <div className="card empty-card">
+          <div>尚未載入客戶與品牌。</div>
+        </div>
+      </div>
+    );
+  }
+
+  const saveSubject = async (overrideProducts?: ProductCatalogItem[]) => {
+    if (!selectedTenantId || !selectedBrandId || savingSubject) return;
+    setSavingSubject(true);
+    setSubjectError(null);
+    setSubjectNotice(null);
+    try {
+      const nextProducts = (overrideProducts ?? products).map((p) => ({ ...p }));
+      const res = await api.updateBrandSubject(selectedTenantId, selectedBrandId, {
+        owner_scale_goal: scale,
+        mode,
+        base_url: baseUrl.trim(),
+        products: nextProducts,
+        ...(brandDetail?.sha256 ? { expected_sha256: brandDetail.sha256 } : {}),
+      });
+      setSubjectNotice(`已儲存父層標的（brand sha256 ${res.sha256.slice(0, 10)}…）`);
+      await refreshBrand();
+      await refreshAll();
+    } catch (caught) {
+      if (caught instanceof ApiError && caught.status === 409) {
+        setSubjectError("品牌設定已被其他操作修改（409 Conflict），請重新載入後再儲存。");
+        await refreshBrand();
+      } else {
+        setSubjectError(caught instanceof Error ? caught.message : String(caught));
+      }
+    } finally {
+      setSavingSubject(false);
+    }
+  };
+
+  const runProbe = async () => {
+    if (!baseUrl.trim() || probing) return;
+    setProbing(true);
+    setSubjectError(null);
+    try {
+      const res = await api.probeTarget({ url: baseUrl.trim(), maxLinks: 30 });
+      setProbeResult(res as unknown as Record<string, unknown>);
+      setSubjectNotice(
+        res.ok
+          ? `P0 探針完成：${String((res as unknown as { title?: string }).title ?? "已讀取網站")}`
+          : `P0 探針失敗：${String((res as unknown as { error?: string }).error ?? "請檢查網址")}`,
+      );
+    } catch (caught) {
+      setSubjectError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setProbing(false);
+    }
+  };
+
+  const setMainProduct = async (productId: string) => {
+    const next = products.map((p) => ({ ...p, selected: p.product_id === productId }));
+    setProducts(next);
+    await saveSubject(next);
+  };
+
+  const updateProductField = (productId: string, key: string, value: unknown) => {
+    setProducts((list) => list.map((p) => (p.product_id === productId ? { ...p, [key]: value } : p)));
+  };
+
+  const openRedline = () => {
+    setRedlineWords(bannedWords.join("，"));
+    setRedlineChannels(blockedChannels.join("，"));
+    setRedlineColors(tokenColors.join("，"));
+    setRedlineTone(typeof gateRules.tone === "string" ? gateRules.tone : "");
+    setRedlineFontNote(fontNote);
+    setRedlineContacts((brandDetail?.public_contacts ?? []).join("，"));
+    setRedlineError(null);
+    setRedlineOpen(true);
+  };
+
+  const splitList = (value: string) =>
+    value
+      .split(/[,，\n]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+  const saveRedlines = async () => {
+    if (!selectedTenantId || !selectedBrandId || redlineSaving) return;
+    setRedlineSaving(true);
+    setRedlineError(null);
+    try {
+      await api.updateBrandRedlines(selectedTenantId, selectedBrandId, {
+        banned_words: splitList(redlineWords),
+        blocked_channels: splitList(redlineChannels),
+        colors: splitList(redlineColors),
+        ...(redlineTone.trim() ? { tone: redlineTone.trim() } : {}),
+        ...(redlineFontNote.trim() ? { font_note: redlineFontNote.trim() } : {}),
+        public_contacts: splitList(redlineContacts),
+        ...(brandDetail?.sha256 ? { expected_sha256: brandDetail.sha256 } : {}),
+      });
+      setRedlineOpen(false);
+      setSubjectNotice("已更新品牌固定規範");
+      await refreshBrand();
+      await refreshAll();
+    } catch (caught) {
+      if (caught instanceof ApiError && caught.status === 409) {
+        setRedlineError("品牌紅線已被其他操作修改（409 Conflict），請重新載入。");
+      } else {
+        setRedlineError(caught instanceof Error ? caught.message : String(caught));
+      }
+    } finally {
+      setRedlineSaving(false);
+    }
+  };
+
+  const loadProject = (campaignId: string) => {
+    setSelectedCampaignId(campaignId);
+    setSelectedStageId("S0_CATALOG");
+    navigate("/verify");
+  };
+
+  const cloneProject = async (campaignId: string) => {
+    if (!selectedTenantId || !selectedBrandId) return;
+    setProjectError(null);
+    try {
+      const source = campaigns.find((c) => c.campaign_id === campaignId);
+      const res = await api.cloneCampaign(selectedTenantId, selectedBrandId, campaignId, {
+        name: `${source?.name || campaignId}（新檔期）`,
+        note: "由 Target 頁複製檔期",
+      });
+      setSelectedCampaignId(res.campaign_id);
+      setProjectNotice(`已建立新檔期：${res.name || res.campaign_id}`);
+      await refreshCampaigns();
+      await refreshAll();
+    } catch (caught) {
+      setProjectError(caught instanceof Error ? caught.message : String(caught));
+    }
+  };
+
+  const deleteProject = async (campaignId: string) => {
+    if (!selectedTenantId || !selectedBrandId) return;
+    setProjectError(null);
+    try {
+      await api.deleteCampaign(selectedTenantId, selectedBrandId, campaignId);
+      if (selectedCampaignId === campaignId) setSelectedCampaignId("");
+      setProjectNotice(`已刪除專案：${campaignId}`);
+      await refreshCampaigns();
+      await refreshAll();
+    } catch (caught) {
+      if (caught instanceof ApiError && caught.status === 409) {
+        setProjectError("此專案仍有執行中的 Run，請先到 Verify 中止後再刪除（409 Conflict）。");
+      } else {
+        setProjectError(caught instanceof Error ? caught.message : String(caught));
+      }
+    }
+  };
+
+  const createProject = async () => {
+    if (!selectedTenantId || !selectedBrandId || creating) return;
+    setCreating(true);
+    setProjectError(null);
+    try {
+      const campaignId = `camp-${Date.now().toString(36)}`;
+      const res = await api.launchCampaign({
+        tenantId: selectedTenantId,
+        brandId: selectedBrandId,
+        mode: newMode,
+        url: baseUrl.trim(),
+        ...(newProduct ? { productId: newProduct } : {}),
+        campaignId,
+      });
+      setNewProjectOpen(false);
+      setNewName("");
+      setSelectedCampaignId(res.campaign_id);
+      setProjectNotice(`已建立並啟動專案：${newName || newProduct || res.campaign_id}`);
+      await refreshCampaigns();
+      await refreshAll();
+    } catch (caught) {
+      setProjectError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const currentScale = SCALE_OPTIONS.find((s) => s.id === scale) ?? SCALE_OPTIONS[0]!;
+
+  return (
+    <div className="stack">
+      <div className="page-bar">
+        <h1>Target ・ 標的與專案階層</h1>
+        <div className="row">
+          <button type="button" className="btn btn-grad btn-sm" onClick={() => { setNewProduct(products[0]?.product_id ?? ""); setNewProjectOpen(true); }}>
+            <IPlus width={14} height={14} /> 新增專案名稱
+          </button>
+        </div>
+      </div>
+
+      <div className="banner banner-red">
+        <div className="row">
+          <strong>品牌固定規範：</strong>
+          {bannedWords.length === 0 && <span className="tiny">尚無禁用詞</span>}
+          {bannedWords.map((word) => (
+            <span className="pill pill-red" key={word}>{word}</span>
+          ))}
+          {blockedChannels.map((ch) => (
+            <span className="pill pill-amber" key={`ch-${ch}`}>禁發 {ch}</span>
+          ))}
+          {tokenColors.slice(0, 4).map((c) => (
+            <span className="swatch" key={c} style={{ background: c }} title={c} />
+          ))}
+        </div>
+        <button type="button" className="btn btn-sm" onClick={openRedline}>
+          編輯品牌固定規範
+        </button>
+      </div>
+
+      {subjectError && <div className="banner banner-red"><span>{subjectError}</span></div>}
+      {subjectNotice && <div className="banner banner-green"><span>{subjectNotice}</span></div>}
+
+      <div className="card card-hl-exec stack">
+        <div className="between">
+          <div className="row">
+            <span className="pill pill-exec">父層・標的（市場總監建立）</span>
+            <h2>{brandDetail?.name || selectedBrandId}</h2>
+            {brandDetail?.sha256 && <span className="tiny inline-code">sha {brandDetail.sha256.slice(0, 8)}</span>}
+          </div>
+          <button type="button" className="btn btn-sm" onClick={() => setMode((m) => (m === "url" ? "product" : "url"))}>
+            切換：目前 {mode === "url" ? "網址模式" : "單品模式"}
+          </button>
+        </div>
+
+        <div className="grid-2">
+          <div className="field">
+            <label>業主年度目標規模（公司治理輸入・非市場總監決定預算）</label>
+            <select value={scale} onChange={(e) => setScale(e.target.value)}>
+              {SCALE_OPTIONS.map((option) => (
+                <option key={option.id} value={option.id}>{option.label}</option>
+              ))}
+            </select>
+            <span className="tiny">{currentScale.note}</span>
+          </div>
+          <div className="field">
+            <label>P0 網站探針（先拆解產品清單，再選定主打）</label>
+            <div className="row" style={{ flexWrap: "nowrap" }}>
+              <input
+                type="text"
+                value={baseUrl}
+                onChange={(e) => setBaseUrl(e.target.value)}
+                placeholder="貼上網站網址"
+                aria-label="網站網址"
+              />
+              <button type="button" className="btn btn-grad btn-sm" style={{ flexShrink: 0, height: 36 }} onClick={() => void runProbe()} disabled={probing}>
+                {probing ? "掃描中…" : "掃描拆品"}
+              </button>
+            </div>
+            <span className="tiny">模式：{mode} ｜ 官網：{baseUrl || "尚未設定"}</span>
+          </div>
+        </div>
+
+        {probeResult && (
+          <div className="card card-sm stack" style={{ gap: 6 }}>
+            <div className="between">
+              <strong>P0 探針結果</strong>
+              <span className="pill">{String(probeResult.status ?? "—")}</span>
+            </div>
+            <div className="sub">{String(probeResult.title ?? "未讀取到標題")}</div>
+            <div className="tiny">
+              連結 {String((probeResult.link_count as number | undefined) ?? 0)} 條 ｜ 標題 {Array.isArray(probeResult.headings) ? (probeResult.headings as string[]).slice(0, 4).join(" / ") : "—"}
+            </div>
+          </div>
+        )}
+
+        <div className="between" style={{ marginTop: 2 }}>
+          <span className="block-tag">產品清單與主打產品</span>
+          <button type="button" className="btn btn-sm" onClick={() => void saveSubject()} disabled={savingSubject}>
+            {savingSubject ? "儲存中…" : "儲存父層標的"}
+          </button>
+        </div>
+        <div className="grid-3">
+          {products.length === 0 && <div className="sub">尚未建立產品目錄，請先設定網站並掃描或新增產品。</div>}
+          {products.map((product) => {
+            const selected = Boolean(product.selected);
+            return (
+              <div className={`prod-card ${selected ? "active-prod" : ""}`} key={product.product_id}>
+                <div className="between">
+                  <input
+                    type="text"
+                    value={String(product.name ?? product.product_id)}
+                    onChange={(e) => updateProductField(product.product_id, "name", e.target.value)}
+                    aria-label="產品名稱"
+                  />
+                </div>
+                <input
+                  type="text"
+                  value={String(product.description ?? "")}
+                  onChange={(e) => updateProductField(product.product_id, "description", e.target.value)}
+                  placeholder="產品摘要"
+                  aria-label="產品摘要"
+                />
+                <div className="tiny">
+                  {product.product_id}
+                  {selected && " ｜ 本專案主打"}
+                </div>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${selected ? "btn-green" : ""}`}
+                  onClick={() => void setMainProduct(product.product_id)}
+                >
+                  {selected ? "✓ 本專案主打產品" : "設為主打產品"}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="tree-branch">
+        <div className="card stack">
+          <div className="between">
+            <div className="row">
+              <span className="pill pill-green">子層・專案名稱容器（保存後續各角色所有產出）</span>
+              <span className="tiny">共 {campaigns.length} 個專案</span>
+            </div>
+            <div className="field-row" style={{ maxWidth: 240 }}>
+              <ISearch width={14} height={14} />
+              <input
+                type="text"
+                placeholder="搜尋專案名稱…"
+                value={projectQuery}
+                onChange={(e) => setProjectQuery(e.target.value)}
+                style={{ padding: "5px 10px", fontSize: 13 }}
+              />
+            </div>
+          </div>
+          {projectError && <div className="banner banner-red"><span>{projectError}</span></div>}
+          {projectNotice && <div className="banner banner-green"><span>{projectNotice}</span></div>}
+          <table className="hist-table">
+            <thead>
+              <tr>
+                <th>專案名稱</th>
+                <th>對應主打產品</th>
+                <th>狀態</th>
+                <th>更新</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredCampaigns.map((campaign) => {
+                const isCur = campaign.campaign_id === selectedCampaignId;
+                const statusCls =
+                  campaign.status === "completed"
+                    ? "pill-exec"
+                    : campaign.status === "halted"
+                      ? "pill-red"
+                      : "pill-green";
+                return (
+                  <tr className={isCur ? "cur-row" : ""} key={campaign.campaign_id}>
+                    <td>
+                      <strong>{campaign.name || campaign.campaign_id}</strong>
+                      <div className="tiny">{campaign.note || campaign.campaign_id}</div>
+                    </td>
+                    <td className="sub">{campaign.product_id || "—"}</td>
+                    <td>
+                      <span className={`pill ${statusCls}`}>
+                        {campaign.status === "completed" ? "已結案" : campaign.status === "waiting_gate" ? "待審核" : campaign.status === "halted" ? "已停止" : "進行中"}
+                      </span>
+                    </td>
+                    <td className="sub">{formatDate(campaign.updated_at || campaign.created_at)}</td>
+                    <td>
+                      <div className="row" style={{ gap: 5 }}>
+                        {isCur ? (
+                          <span className="pill pill-green">目前</span>
+                        ) : (
+                          <button type="button" className="btn btn-sm" onClick={() => loadProject(campaign.campaign_id)}>
+                            載入
+                          </button>
+                        )}
+                        <button type="button" className="btn btn-sm" onClick={() => void cloneProject(campaign.campaign_id)}>
+                          複製檔期
+                        </button>
+                        <button type="button" className="btn btn-ghost btn-sm" style={{ color: "var(--red)" }} onClick={() => void deleteProject(campaign.campaign_id)}>
+                          刪除
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+              {filteredCampaigns.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="sub" style={{ textAlign: "center", padding: 18 }}>
+                    {projectQuery ? "找不到符合搜尋的專案。" : "尚未建立專案，請點右上角「新增專案名稱」。"}
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+          <div className="between" style={{ paddingTop: 4 }}>
+            <span className="tiny">同一個網址或產品，可依不同季節／活動建立多個專案名稱，產出結果互不覆蓋。</span>
+            <button type="button" className="btn btn-grad" onClick={() => navigate("/workflow")}>
+              下一步：確認接棒流程 →
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {redlineOpen && (
+        <div className="backdrop center-modal" onClick={(e) => e.target === e.currentTarget && setRedlineOpen(false)}>
+          <div className="modal stack modal-stack">
+            <div>
+              <h2>編輯品牌固定規範</h2>
+              <p className="sub">儲存後即時連動 Verify 與 Harness 後置安檢。</p>
+            </div>
+            <div className="field">
+              <label>禁用詞（逗號或換行分隔）</label>
+              <textarea rows={3} value={redlineWords} onChange={(e) => setRedlineWords(e.target.value)} />
+            </div>
+            <div className="field">
+              <label>禁發渠道</label>
+              <input type="text" value={redlineChannels} onChange={(e) => setRedlineChannels(e.target.value)} />
+            </div>
+            <div className="field">
+              <label>色票（#hex，逗號分隔）</label>
+              <input type="text" value={redlineColors} onChange={(e) => setRedlineColors(e.target.value)} />
+            </div>
+            <div className="field">
+              <label>語氣規範</label>
+              <input type="text" value={redlineTone} onChange={(e) => setRedlineTone(e.target.value)} />
+            </div>
+            <div className="field">
+              <label>字體備註</label>
+              <input type="text" value={redlineFontNote} onChange={(e) => setRedlineFontNote(e.target.value)} />
+            </div>
+            <div className="field">
+              <label>公開聯絡信箱（逗號分隔）</label>
+              <input type="text" value={redlineContacts} onChange={(e) => setRedlineContacts(e.target.value)} />
+            </div>
+            {redlineError && <div className="banner banner-red"><span>{redlineError}</span></div>}
+            <div className="row" style={{ justifyContent: "flex-end" }}>
+              <button type="button" className="btn" onClick={() => setRedlineOpen(false)}>取消</button>
+              <button type="button" className="btn btn-grad" onClick={() => void saveRedlines()} disabled={redlineSaving}>
+                {redlineSaving ? "儲存中…" : "儲存規範"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {newProjectOpen && (
+        <div className="backdrop center-modal" onClick={(e) => e.target === e.currentTarget && setNewProjectOpen(false)}>
+          <div className="modal stack modal-stack">
+            <div>
+              <h2>新增專案名稱</h2>
+              <p className="sub">在目前標的底下開立新專案，獨立保存後續所有角色的產出。</p>
+            </div>
+            <div className="field">
+              <label>專案名稱</label>
+              <input type="text" value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="例如：2026 雙 11 體驗促銷" />
+            </div>
+            <div className="field">
+              <label>對應主打產品</label>
+              <select value={newProduct} onChange={(e) => setNewProduct(e.target.value)}>
+                {products.map((p) => (
+                  <option key={p.product_id} value={p.product_id}>{String(p.name ?? p.product_id)}</option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label>執行模式</label>
+              <select value={newMode} onChange={(e) => setNewMode(e.target.value as "pro" | "lite")}>
+                <option value="pro">完整多關卡管線（Pro）</option>
+                <option value="lite">精簡策略確認單（Lite）</option>
+              </select>
+            </div>
+            {projectError && <div className="banner banner-red"><span>{projectError}</span></div>}
+            <div className="row" style={{ justifyContent: "flex-end" }}>
+              <button type="button" className="btn" onClick={() => setNewProjectOpen(false)}>取消</button>
+              <button type="button" className="btn btn-grad" onClick={() => void createProject()} disabled={creating}>
+                {creating ? "建立中…" : "建立專案"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -142,8 +142,14 @@ function assembleHarnessSnapshot(
   const lockedTruths: string[] = [];
   const pushTruth = (value: string | undefined) => {
     if (!value) return;
-    const text = value.trim();
-    if (text && !lockedTruths.includes(text)) lockedTruths.push(text);
+    const text = value
+      .replace(/\*\*/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!text) return;
+    if (text === "{}" || text === "[]" || text === "null" || text === "undefined") return;
+    if (/^[^：:]+[:：]\s*(?:\{\}|\[\]|null|undefined)$/.test(text)) return;
+    if (!lockedTruths.includes(text)) lockedTruths.push(text);
   };
   pushTruth(`品牌：${pickString(brand.display_name, brand.name, input.brand) ?? input.brand}`);
   pushTruth(brand.base_url ? `官網：${String(brand.base_url)}` : undefined);
@@ -181,13 +187,21 @@ function assembleHarnessSnapshot(
       }
       const macro = readJsonIfExists(path.join(campaignDir, "artifacts", "02a_macro_market.json"));
       if (macro.mental_gap !== undefined) {
-        pushTruth(`競品心智空缺：${typeof macro.mental_gap === "string" ? macro.mental_gap : JSON.stringify(macro.mental_gap)}`);
+        const gapText =
+          typeof macro.mental_gap === "string" ? macro.mental_gap : JSON.stringify(macro.mental_gap);
+        if (gapText && gapText !== "{}" && gapText !== "[]") {
+          pushTruth(`競品心智空缺：${gapText}`);
+        }
       }
       const plan = readJsonIfExists(path.join(campaignDir, "artifacts", "03_campaign_plan.json"));
       if (plan.creative_brief !== undefined) {
-        pushTruth(
-          `既有創意簡報：${typeof plan.creative_brief === "string" ? plan.creative_brief : JSON.stringify(plan.creative_brief)}`,
-        );
+        const briefText =
+          typeof plan.creative_brief === "string"
+            ? plan.creative_brief
+            : JSON.stringify(plan.creative_brief);
+        if (briefText && briefText !== "{}" && briefText !== "[]") {
+          pushTruth(`既有創意簡報：${briefText}`);
+        }
       }
     } catch {
       // ignore missing campaign artifacts
@@ -324,6 +338,7 @@ function guardProposal(
         title: "建立租戶技能",
         description: trimmed.slice(0, 200),
         slug: "scoped-ai-skill",
+        role_id: input.harness.role_id,
         skill_md: `---\nname: scoped-ai-skill\ndescription: ${trimmed.slice(0, 120)}\n---\n\n# 租戶技能\n\n${trimmed}\n`,
       },
     };

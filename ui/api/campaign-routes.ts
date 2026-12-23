@@ -116,6 +116,12 @@ function buildCampaignSummary(deps: ApiDeps, state: CampaignState): CampaignSumm
     updated_at: state.updated_at,
     url: state.url ?? null,
     product_id: state.product_id ?? null,
+    ...(typeof (state as unknown as Record<string, unknown>).name === "string"
+      ? { name: String((state as unknown as Record<string, unknown>).name) }
+      : {}),
+    ...(typeof (state as unknown as Record<string, unknown>).note === "string"
+      ? { note: String((state as unknown as Record<string, unknown>).note) }
+      : {}),
     waiting_stages: waiting,
     stages: Object.fromEntries(
       entries.map(([id, st]) => [

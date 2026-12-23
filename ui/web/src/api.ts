@@ -21,7 +21,60 @@ import type {
   StalePreviewResponse,
   TenantSummary,
   WorkflowsResponse,
+  BrandSubjectUpdateResponse,
+  BrandRedlinesUpdateResponse,
+  CampaignCloneRequest,
+  CampaignCloneResponse,
+  FunnelAttributionReport,
+  FunnelDiagnoseRequest,
+  FunnelDiagnoseResponse,
+  EvolutionAdoptResponse,
+  EvolutionsResponse,
+  HarnessApplyRequest,
+  HarnessApplyResponse,
+  HarnessChatRequest,
+  HarnessChatResponse,
+  RoleMetricsResponse,
+  RoleUpdateRequest,
+  RoleWriteResponse,
+  RoleWriteScope,
+  RejectUpstreamResponse,
+  SetupStorageInfo,
+  BackupCreateResponse,
+  BackupListResponse,
+  RestoreBackupResponse,
+  TargetProbeResponse,
+  CustomRoleCreateRequest,
+  RolePatchFields,
 } from "../../../shared/types";
+
+export interface AssetDto {
+  id: number;
+  sha256: string;
+  tenant_id: string;
+  brand_id: string;
+  campaign_id?: string | null;
+  brief_id?: string | null;
+  file_path: string;
+  media_type: string;
+  asset_type?: string | null;
+  aspect_ratio?: string | null;
+  width?: number | null;
+  height?: number | null;
+  duration_sec?: number | null;
+  generator_adapter?: string | null;
+  render_strategy?: string | null;
+  selling_axis?: string | null;
+  status: string;
+  human_score?: number | null;
+  human_notes?: string | null;
+  license_type: string;
+  commercial_cleared: boolean;
+  vlm_tags?: string[];
+  lineage?: Record<string, unknown>;
+  created_at?: string;
+  [key: string]: unknown;
+}
 
 export class ApiError extends Error {
   readonly status: number;
@@ -80,7 +133,7 @@ async function request<T = Json>(path: string, init?: RequestInit): Promise<T> {
   return (data ?? {}) as T;
 }
 
-function qs(params: Record<string, string | number | undefined | null>): string {
+function qs(params: Record<string, string | number | boolean | undefined | null>): string {
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (value === undefined || value === null || value === "") continue;
@@ -323,6 +376,224 @@ export const api = {
   async getWorkflows(tenant?: string): Promise<WorkflowsResponse> {
     return request<WorkflowsResponse>(`/api/workflows${qs({ tenant })}`);
   },
+
+  async getRoleMetrics(tenant: string): Promise<RoleMetricsResponse> {
+    return request<RoleMetricsResponse>(`/api/tenants/${seg(tenant)}/roles/metrics`);
+  },
+
+  async updateRole(
+    roleId: string,
+    tenant: string,
+    patch: RolePatchFields,
+    options: { expectedSha256?: string; scope?: RoleWriteScope; confirmEngineEdit?: boolean } = {},
+  ): Promise<RoleWriteResponse> {
+    const body: RoleUpdateRequest = {
+      tenant,
+      scope: options.scope ?? "tenant",
+      patch,
+      ...(options.expectedSha256 ? { expected_sha256: options.expectedSha256 } : {}),
+      ...(options.confirmEngineEdit ? { confirm_engine_edit: true } : {}),
+    };
+    return request<RoleWriteResponse>(`/api/roles/${seg(roleId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    });
+  },
+
+  async createRole(payload: CustomRoleCreateRequest): Promise<RoleWriteResponse> {
+    return request<RoleWriteResponse>("/api/roles", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async deleteRole(roleId: string, tenant: string): Promise<{ ok: true; deleted?: boolean; disabled?: boolean }> {
+    return request(`/api/roles/${seg(roleId)}${qs({ tenant })}`, { method: "DELETE" });
+  },
+
+  async restoreRoleDefaults(
+    tenant: string,
+    clearCustom = false,
+  ): Promise<{ ok: true; roles: RoleSummary[] }> {
+    return request(`/api/roles/restore-defaults`, {
+      method: "POST",
+      body: JSON.stringify({ tenant, clear_custom: clearCustom }),
+    });
+  },
+
+  async probeTarget(payload: { url: string; maxLinks?: number }): Promise<TargetProbeResponse> {
+    return request<TargetProbeResponse>("/api/targets/probe", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async updateBrandSubject(
+    tenant: string,
+    brand: string,
+    payload: {
+      owner_scale_goal?: string;
+      mode?: string;
+      base_url?: string;
+      products?: Array<Record<string, unknown>>;
+      expected_sha256?: string;
+    },
+  ): Promise<BrandSubjectUpdateResponse> {
+    return request<BrandSubjectUpdateResponse>(
+      `/api/brands/${seg(tenant)}/${seg(brand)}/subject`,
+      { method: "PUT", body: JSON.stringify(payload) },
+    );
+  },
+
+  async updateBrandRedlines(
+    tenant: string,
+    brand: string,
+    payload: {
+      banned_words?: string[];
+      blocked_channels?: string[];
+      tone?: string;
+      public_contacts?: string[];
+      colors?: string[];
+      font_note?: string;
+      expected_sha256?: string;
+    },
+  ): Promise<BrandRedlinesUpdateResponse> {
+    return request<BrandRedlinesUpdateResponse>(
+      `/api/brands/${seg(tenant)}/${seg(brand)}/redlines`,
+      { method: "PUT", body: JSON.stringify(payload) },
+    );
+  },
+
+  async cloneCampaign(
+    tenant: string,
+    brand: string,
+    campId: string,
+    payload: CampaignCloneRequest = {},
+  ): Promise<CampaignCloneResponse> {
+    return request<CampaignCloneResponse>(
+      `/api/campaigns/${seg(tenant)}/${seg(brand)}/${seg(campId)}/clone`,
+      { method: "POST", body: JSON.stringify(payload) },
+    );
+  },
+
+  async deleteCampaign(tenant: string, brand: string, campId: string): Promise<{ ok: true }> {
+    return request(`/api/campaigns/${seg(tenant)}/${seg(brand)}/${seg(campId)}`, {
+      method: "DELETE",
+    });
+  },
+
+  async rejectUpstream(
+    tenant: string,
+    brand: string,
+    campId: string,
+    stageId: string,
+    targetStageId: string,
+    reason: string,
+  ): Promise<RejectUpstreamResponse> {
+    return request<RejectUpstreamResponse>(
+      `/api/campaigns/${seg(tenant)}/${seg(brand)}/${seg(campId)}/stages/${seg(stageId)}/reject-upstream`,
+      { method: "POST", body: JSON.stringify({ target_stage_id: targetStageId, reason }) },
+    );
+  },
+
+  async diagnoseFunnel(
+    tenant: string,
+    brand: string,
+    campId: string,
+    payload: FunnelDiagnoseRequest,
+  ): Promise<FunnelDiagnoseResponse> {
+    return request<FunnelDiagnoseResponse>(
+      `/api/campaigns/${seg(tenant)}/${seg(brand)}/${seg(campId)}/funnel/diagnose`,
+      { method: "POST", body: JSON.stringify(payload) },
+    );
+  },
+
+  async getEvolutions(tenant: string): Promise<EvolutionsResponse> {
+    return request<EvolutionsResponse>(`/api/tenants/${seg(tenant)}/evolutions`);
+  },
+
+  async adoptEvolution(tenant: string, id: string): Promise<EvolutionAdoptResponse> {
+    return request<EvolutionAdoptResponse>(`/api/tenants/${seg(tenant)}/evolutions/${seg(id)}/adopt`, {
+      method: "POST",
+      body: "{}",
+    });
+  },
+
+  async harnessChat(payload: HarnessChatRequest): Promise<HarnessChatResponse> {
+    return request<HarnessChatResponse>("/api/harness/chat", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async harnessApply(payload: HarnessApplyRequest): Promise<HarnessApplyResponse> {
+    return request<HarnessApplyResponse>("/api/harness/apply", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async getSetupStorage(): Promise<SetupStorageInfo & { ok: true }> {
+    return request(`/api/setup/storage`);
+  },
+
+  async updateSetupStorage(tenantsRoot: string): Promise<SetupStorageInfo & { ok: true }> {
+    return request(`/api/setup/storage`, {
+      method: "PUT",
+      body: JSON.stringify({ tenantsRoot }),
+    });
+  },
+
+  async createBackup(payload: { tenant?: string; note?: string } = {}): Promise<BackupCreateResponse> {
+    return request<BackupCreateResponse>("/api/setup/backup", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async listBackups(): Promise<BackupListResponse> {
+    return request<BackupListResponse>("/api/setup/backups");
+  },
+
+  async restoreBackup(backupId: string): Promise<RestoreBackupResponse> {
+    return request<RestoreBackupResponse>("/api/setup/restore", {
+      method: "POST",
+      body: JSON.stringify({ backup_id: backupId }),
+    });
+  },
+
+  async getAssets(
+    tenant: string,
+    query: {
+      brand?: string;
+      axis?: string;
+      ratio?: string;
+      status?: string;
+      minScore?: number;
+      commercialOnly?: boolean;
+    } = {},
+  ): Promise<AssetDto[]> {
+    const data = await request<{ assets: AssetDto[] }>(
+      `/api/assets/${seg(tenant)}${qs(query)}`,
+    );
+    return data.assets ?? [];
+  },
+
+  async rateAsset(
+    tenant: string,
+    assetId: number,
+    payload: { score?: number; notes?: string; status?: string },
+  ): Promise<{ asset: AssetDto }> {
+    return request(`/api/assets/${seg(tenant)}/${assetId}/rate`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  assetFileUrl(tenant: string, filePath: string): string {
+    return `/files/${seg(tenant)}/${filePath.split("/").map(seg).join("/")}`;
+  },
+
 };
 
 export function gateChecksOf(detail: unknown): Array<{

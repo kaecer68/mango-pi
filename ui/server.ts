@@ -554,6 +554,12 @@ export function createUiApp(options: UiServerOptions = {}): Hono {
       "/roles",
       "/skills",
       "/workflows",
+      "/team",
+      "/target",
+      "/workflow",
+      "/verify",
+      "/assets",
+      "/setup",
       "/campaigns/:tenant/:brand/:campId",
     ]) {
       app.get(spaPath, (c) => serveSpaIndex(c));
