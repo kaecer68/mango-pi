@@ -75,6 +75,9 @@ stages:
     model_alias: reasoning-high
     instructions: |
       請完成 S2（行銷企劃）：行銷路徑與渠道矩陣，含 landing_wireframe（5 屏說服線框）、hooks、creative_brief 與 distribution_schedule；完成後整份策略確認單在此等待人類一次拍板。
+      1. 每個渠道必須指定具體平台（threads / facebook / linkedin / instagram / blog_seo / landing_page / line_oa 等）與 awareness_stage（冷流量 cold_unaware / cold_problem_aware、溫熱流量 warm_solution_aware / hot_product_aware），並填 single_goal 與 single_cta。
+      2. 必填 post_briefs[]：每則交給 S3 的貼文／圖卡／輪播／短影音要有 brief_id、platform、carrier_type、awareness_stage、cold_category_line（陌生人不用背景知識也看得懂的品類白話定義）、reader_pain_hook、single_goal、single_cta、max_links、forbidden_in_post，並以 Cold-Reader 3 秒盲測與陌生人視角自我檢查。
+      3. 社群貼文（social_post）的 max_links 必須為 0 或 1（最多 1 條連結），禁止隱私／法務連結塞入社群貼文，也不得要求雙重 CTA；隱私／條款／退款連結只放站內銷售頁與 FAQ。
   - id: S3_COPY
     name: 文案設計：依載體分流文案與腳本
     role: copywriter
@@ -91,6 +94,9 @@ stages:
     model_alias: creative-copy
     instructions: |
       請完成 S3（文案設計）：策略確認單核准後，依載體（carrier_type）與渠道場景產出分流文案草稿與索引；正向傳播彈藥優先，後置機械紅線安檢。
+      1. 嚴格遵守 Cold-Reader 3 秒盲測：前 3 行～中段需用白話交代品類（可沿用 S2 post_briefs 的 cold_category_line）與陌生人痛點，不得預設讀者知道品牌背景。
+      2. 每個 copy_items[] 必須填 platform、awareness_stage、single_goal、cold_category_statement、cta_count；並遵守 S2 post_briefs 的 single_goal、single_cta、max_links。
+      3. 每則社群貼文（social_post）只能有 1 個目的＋最多 1 條連結（max_links <= 1），禁止隱私／法務連結塞入社群貼文，不可同時塞教學頁＋註冊頁＋隱私頁或雙重 CTA。
   - id: S4_CREATIVE
     name: 視覺構想與 Art Brief
     role: art-director

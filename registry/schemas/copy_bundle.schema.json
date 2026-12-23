@@ -47,6 +47,31 @@
               "carousel_script",
               "short_video_script"
             ]
+          },
+          "platform": {
+            "type": "string",
+            "minLength": 1
+          },
+          "awareness_stage": {
+            "type": "string",
+            "enum": [
+              "cold_unaware",
+              "cold_problem_aware",
+              "warm_solution_aware",
+              "hot_product_aware"
+            ]
+          },
+          "single_goal": {
+            "type": "string",
+            "minLength": 1
+          },
+          "cold_category_statement": {
+            "type": "string",
+            "minLength": 1
+          },
+          "cta_count": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       }

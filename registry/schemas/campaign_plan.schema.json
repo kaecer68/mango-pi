@@ -53,6 +53,30 @@
           },
           "format": {
             "type": "string"
+          },
+          "platform": {
+            "type": "string",
+            "minLength": 1,
+            "description": "具體平台（如 threads / facebook / linkedin / instagram / blog_seo / landing_page / line_oa）"
+          },
+          "awareness_stage": {
+            "type": "string",
+            "enum": [
+              "cold_unaware",
+              "cold_problem_aware",
+              "warm_solution_aware",
+              "hot_product_aware"
+            ]
+          },
+          "single_goal": {
+            "type": "string",
+            "minLength": 1,
+            "description": "此渠道核心唯一轉換目的"
+          },
+          "single_cta": {
+            "type": "string",
+            "minLength": 1,
+            "description": "最多 1 個行動呼籲或純互動方式"
           }
         }
       }
@@ -112,6 +136,79 @@
         "object"
       ],
       "description": "宣傳分發排程"
+    },
+    "post_briefs": {
+      "type": "array",
+      "description": "交給 S3 文案的單篇任務單（具體平台、認知溫層、品類白話定義、唯一目的與連結上限）",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "brief_id",
+          "platform",
+          "carrier_type",
+          "awareness_stage",
+          "cold_category_line",
+          "reader_pain_hook",
+          "single_goal",
+          "single_cta"
+        ],
+        "properties": {
+          "brief_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "platform": {
+            "type": "string",
+            "minLength": 1
+          },
+          "carrier_type": {
+            "type": "string",
+            "enum": [
+              "social_post",
+              "poster_copy",
+              "carousel_script",
+              "short_video_script"
+            ]
+          },
+          "awareness_stage": {
+            "type": "string",
+            "enum": [
+              "cold_unaware",
+              "cold_problem_aware",
+              "warm_solution_aware",
+              "hot_product_aware"
+            ]
+          },
+          "cold_category_line": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reader_pain_hook": {
+            "type": "string",
+            "minLength": 1
+          },
+          "single_goal": {
+            "type": "string",
+            "minLength": 1
+          },
+          "single_cta": {
+            "type": "string",
+            "minLength": 1
+          },
+          "max_links": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2
+          },
+          "forbidden_in_post": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
     }
   }
 }

@@ -79,6 +79,9 @@ stages:
       請完成 S2（行銷企劃）：依定位契約設計 AARRR 漏斗路徑、渠道 × 場景矩陣與素材分流清單。
       1. 補齊 landing_wireframe（5 屏銷售頁說服線框）、hooks（3–5 組切角）、creative_brief（無廢話載體執行簡報）與 distribution_schedule（宣傳分發排程）。
       2. 不得規劃 blocked_channels 中的渠道；路徑需與主／副軸一致，並規劃後續市場反應回收。
+      3. 每個渠道必須指定具體平台（threads / facebook / linkedin / instagram / blog_seo / landing_page / line_oa 等）與 awareness_stage（冷流量 cold_unaware / cold_problem_aware、溫熱流量 warm_solution_aware / hot_product_aware），並填 single_goal 與 single_cta。
+      4. 必填 post_briefs[]：每則交給 S3 的貼文／圖卡／輪播／短影音要有 brief_id、platform、carrier_type、awareness_stage、cold_category_line（陌生人不用背景知識也看得懂的品類白話定義）、reader_pain_hook、single_goal、single_cta、max_links、forbidden_in_post，並以 Cold-Reader 3 秒盲測與陌生人視角自我檢查。
+      5. 社群貼文（social_post）的 max_links 必須為 0 或 1（最多 1 條連結），禁止隱私／法務連結塞入社群貼文，也不得要求雙重 CTA；隱私／條款／退款連結只放站內銷售頁與 FAQ。
   - id: S3_COPY
     name: 文案設計：依載體分流文案與腳本
     role: copywriter
@@ -95,8 +98,10 @@ stages:
     model_alias: creative-copy
     instructions: |
       請完成 S3（文案設計）：優先吸收 S1/S2 匯入的正向傳播彈藥（人群、主賣法、證據點、抗拒點、切角與載體指令），再依載體分流撰寫文案。
-      1. 每個 copy item 標明 carrier_type（social_post / poster_copy / carousel_script / short_video_script）與渠道，使用 write_draft 寫入 drafts/copy_<item_id>.md，再以 submit_contract 提交索引。
-      2. 正向傳播優先，品牌禁忌紅線交由後置機械安檢；必須通過 Gate 1A（品牌機械規則、渠道字數、連結）與 Gate 1B（Seven Sweeps 去 AI 味）。
+      1. 每個 copy item 標明 carrier_type（social_post / poster_copy / carousel_script / short_video_script）與渠道，使用 write_draft 寫入 drafts/copy_<item_id>.md，再以 submit_contract 提交索引；每個 copy_items[] 必須填 platform、awareness_stage、single_goal、cold_category_statement、cta_count。
+      2. 嚴格遵守 Cold-Reader 3 秒盲測：前 3 行～中段需用白話交代品類（可沿用 S2 post_briefs 的 cold_category_line）與陌生人痛點，不得預設讀者知道品牌背景。
+      3. 每則社群貼文（social_post）只能有 1 個目的＋最多 1 條連結（max_links <= 1；亦須遵守 S2 post_briefs 的 single_goal、single_cta、max_links）；禁止隱私／法務連結塞入社群貼文，不可同時塞教學頁＋註冊頁＋隱私頁或雙重 CTA。
+      4. 正向傳播優先，品牌禁忌紅線交由後置機械安檢；必須通過 Gate 1A（品牌機械規則、渠道字數、連結）與 Gate 1B（Seven Sweeps 去 AI 味）。
   - id: S4_CREATIVE
     name: 視覺構想與 Art Brief
     role: art-director

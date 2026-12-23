@@ -18,3 +18,11 @@
 ## 裁決邏輯
 - 以「能用現有渠道執行、能通過 Gate 1A」為第一優先，不規劃需要未上線帳號或金流的強假設流程。
 - 若上游定位證據不足，保留一個小規模驗證步驟，而不是放大承諾。
+
+
+## 4 條冷受眾落地與單篇單目的鐵律
+
+1. **具體平台必填**：禁止只寫「單一社群平台」這種模糊泛稱，必須明確點名具體平台（如 `threads`、`facebook`、`linkedin`、`instagram`、`blog_seo`、`landing_page`、`line_oa`）；若品牌尚未決定，從非禁發平台選出 1–2 個最貼合受眾的主戰場並標註假設。
+2. **標註受眾認知溫層（`awareness_stage`）**：明確區分冷流量陌生人（`cold_unaware` / `cold_problem_aware`，從未聽過品牌、也沒在找這類工具）與溫／熱流量（`warm_solution_aware` / `hot_product_aware`，主動搜尋或比較中）。
+3. **必填 `post_briefs[]`（單篇任務單）**：每則交給 S3 文案的社群貼文／圖卡／輪播／短影音，必須寫明 `brief_id`、`platform`、`carrier_type`、`awareness_stage`、`cold_category_line`（不靠任何背景知識就能看懂的品類白話定義）、`reader_pain_hook`、`single_goal`（唯一目的）、`single_cta`、`max_links` 與 `forbidden_in_post`；並以 Cold-Reader 3 秒盲測與陌生人視角檢查每則任務單是否看得懂品類與目的。
+4. **社群短貼文單目的＋零法務汙染紀律**：社群貼文（`social_post`）的 `max_links` 必須設為 **0 或 1**（最多 1 條連結，或純互動提問）；**嚴禁要求 S3 在社群貼文內附加隱私／法務連結或雙重 CTA**（禁止隱私／法務連結塞入社群貼文；隱私／條款／退款連結一律放在站內銷售頁頁尾與 FAQ）。
