@@ -8,6 +8,9 @@ import {
 } from "./utils";
 import {
   buildProviderCenterSnapshot,
+  createCustomProvider,
+  probeProviderModels,
+  providerExists,
   refreshProviderModels,
   resetProviderConfig,
   testProviderConnection,
@@ -31,8 +34,11 @@ function centerOptions(deps: ApiDeps): ProviderCenterOptions {
   };
 }
 
-function requireKnownProvider(providerId: string): void {
-  if (!getProviderDefinition(providerId)) {
+function requireKnownProvider(providerId: string, deps?: ApiDeps): void {
+  if (
+    !getProviderDefinition(providerId) &&
+    !(deps && providerExists(providerId, centerOptions(deps)))
+  ) {
     throw apiError(404, `找不到供應商：${providerId}`, "NOT_FOUND");
   }
 }
@@ -43,9 +49,31 @@ export function registerProviderRoutes(app: Hono, deps: ApiDeps): void {
     return c.json({ ok: true, ...snapshot, snapshot });
   });
 
+  app.post("/api/setup/providers/probe", async (c) => {
+    const body = await readJsonBody(c);
+    const result = await probeProviderModels(body as any, {
+      ...centerOptions(deps),
+      ...(deps.providerModelFetcher ? { providerModelFetcher: deps.providerModelFetcher } : {}),
+    });
+    return c.json({ ok: true, ...result });
+  });
+
+  app.post("/api/setup/providers", async (c) => {
+    const body = await readJsonBody(c);
+    const result = createCustomProvider(body as any, centerOptions(deps));
+    const apiKey = typeof body.api_key === "string" ? body.api_key.trim() : "";
+    if (apiKey) {
+      saveProviderCredential(result.provider_id, apiKey, deps.credentialsPath);
+    }
+    const snapshot = apiKey
+      ? { ...buildProviderCenterSnapshot(centerOptions(deps)), config_sha256: result.config_sha256 }
+      : result.snapshot;
+    return c.json({ ok: true, provider_id: result.provider_id, config_sha256: result.config_sha256, snapshot });
+  });
+
   app.put("/api/setup/providers/:id", async (c) => {
     const providerId = requireParam(c, "id", "providerId");
-    requireKnownProvider(providerId);
+    requireKnownProvider(providerId, deps);
     const body = await readJsonBody(c);
     const expected = readExpectedSha256(c, body);
     const result = updateProviderConfig(
@@ -72,7 +100,7 @@ export function registerProviderRoutes(app: Hono, deps: ApiDeps): void {
 
   app.post("/api/setup/providers/:id/refresh", async (c) => {
     const providerId = requireParam(c, "id", "providerId");
-    requireKnownProvider(providerId);
+    requireKnownProvider(providerId, deps);
     const result = await refreshProviderModels(providerId, {
       ...centerOptions(deps),
       ...(deps.providerModelFetcher ? { providerModelFetcher: deps.providerModelFetcher } : {}),
@@ -82,7 +110,7 @@ export function registerProviderRoutes(app: Hono, deps: ApiDeps): void {
 
   app.post("/api/setup/providers/:id/test", async (c) => {
     const providerId = requireParam(c, "id", "providerId");
-    requireKnownProvider(providerId);
+    requireKnownProvider(providerId, deps);
     const result = await testProviderConnection(providerId, {
       ...centerOptions(deps),
       ...(deps.providerModelFetcher ? { providerModelFetcher: deps.providerModelFetcher } : {}),
@@ -92,7 +120,7 @@ export function registerProviderRoutes(app: Hono, deps: ApiDeps): void {
 
   app.post("/api/setup/providers/:id/reset", async (c) => {
     const providerId = requireParam(c, "id", "providerId");
-    requireKnownProvider(providerId);
+    requireKnownProvider(providerId, deps);
     const body = await readJsonBody(c).catch(() => ({} as Record<string, unknown>));
     const expected = readExpectedSha256(c, body);
     const result = resetProviderConfig(

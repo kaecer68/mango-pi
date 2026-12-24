@@ -278,6 +278,11 @@ export function HarnessChatRail() {
   const readyKeyRef = useRef<string | null>(null);
   const seqRef = useRef(0);
   const [reloadNonce, setReloadNonce] = useState(0);
+  useEffect(() => {
+    const reload = () => setReloadNonce((value) => value + 1);
+    window.addEventListener("mango-harness-context-reload", reload);
+    return () => window.removeEventListener("mango-harness-context-reload", reload);
+  }, []);
 
   const boxRef = useRef<HTMLDivElement | null>(null);
   const railRef = useRef<HTMLElement | null>(null);

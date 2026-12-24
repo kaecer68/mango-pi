@@ -1266,6 +1266,10 @@ export interface ProviderSnapshotItem {
   region?: "cn" | "global" | string;
   env_vars: string[];
   enabled: boolean;
+  /** 使用者是否已把這個供應商加入設定；未加入者只作新增流程的目錄選項。 */
+  configured?: boolean;
+  /** 由使用者自訂 API 建立的供應商。 */
+  is_custom?: boolean;
   supports_refresh: boolean;
   refresh_strategy?: ProviderRefreshStrategy | string;
   models: ProviderModelView[];
@@ -1274,6 +1278,7 @@ export interface ProviderSnapshotItem {
   total_count: number;
   credential: ProviderCredentialStatus;
   requires_api_key: boolean;
+  display_name?: string;
   notes?: string;
   [key: string]: unknown;
 }
@@ -1356,6 +1361,7 @@ export interface ProviderUpdatePayload {
   visible_models?: string[] | null;
   hidden_models?: string[];
   custom_models?: ProviderCustomModelInput[];
+  display_name?: string;
   [key: string]: unknown;
 }
 

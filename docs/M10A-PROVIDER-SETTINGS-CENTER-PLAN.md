@@ -3,7 +3,9 @@
 > **狀態**：待派工實作（M10A）  
 > **目標**：在既有 `Setup` 頁面的「模型與供應商」分頁中，建立一套基於 `@mariozechner/pi-ai` 與 `@mariozechner/pi-agent-core` 的模型供應商管理中心，讓使用者只需選擇供應商、貼上金鑰、點擊「刷新模型列表」、開關要顯示的模型，並直接綁定至 5 個 LLM 職能槽位與生圖引擎槽位。
 
-> ⚠️ **2026-12-23 SSOT 覆蓋註記**：本文原本的「角色只選 5 個全域模型槽位」設計已被 `docs/CONSTITUTION-SSOT.md` §九「模型綁定與路由 SSOT」取代。5 個全域槽位保留作**設定範本／新建角色初始值**，不是角色 runtime 的隱式繼承；每個角色（含 checker/reviewer）必須有自己的明確 `model_binding`；右側 AI 助理另有獨立 `assistant_model`。UI 需提供完整模型能力提示與 Hugging Face／Ollama 連結。
+> ⚠️ **2026-12-24 覆蓋註記**：本頁原有「全部內建供應商卡片 + 5 全域槽位 + 能力矩陣」介面已被 `docs/CONSTITUTION-SSOT.md` §9.5 的 DSH 式收斂取代：主畫面只顯示已加入供應商、新增供應商目錄／自訂 API、已挑選模型與獨立助理模型；不再於主流程顯示設定檔路徑、sha256、環境變數、全域槽位、完整能力標籤與 HF／Ollama 連結。
+>
+> ⚠️ **2026-12-23 SSOT 覆蓋註記**：本文原本的「角色只選 5 個全域模型槽位」設計已被 `docs/CONSTITUTION-SSOT.md` §九「模型綁定與路由 SSOT」取代。5 個全域槽位保留作**設定範本／新建角色初始值**，不是角色 runtime 的隱式繼承；每個角色（含 checker/reviewer）必須有自己的明確 `model_binding`；右側 AI 助理另有獨立 `assistant_model`。（2026-12-24 起：能力提示已簡化；HF／Ollama 連結移出主要流程，詳見 §9.5。）
 
 ---
 

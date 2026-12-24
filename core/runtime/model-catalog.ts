@@ -11,6 +11,7 @@ import type {
   ModelSlotBinding,
   ModelSlotsUpdatePayload,
   ProviderCenterSnapshot,
+  ProviderCustomModelInput,
   ProviderModelCapability,
   ProviderModelView,
   ProviderRefreshResponse,
@@ -452,6 +453,70 @@ function readProviderUserConfig(parsed: Record<string, any>, providerId: string)
   return isPlainObject(providers[providerId]) ? providers[providerId] : {};
 }
 
+function refreshStrategyForApi(api: unknown): ProviderDefinition["refreshStrategy"] {
+  const value = typeof api === "string" ? api : "";
+  if (value === "anthropic-messages") return "anthropic_models";
+  if (value === "google-generative-ai") return "google_models";
+  if (value === "openai-completions" || value === "openai-responses") return "openai_models";
+  return "none";
+}
+
+/** 由設定檔內的使用者自訂供應商建立執行期 definition；不是內建目錄的一部分。 */
+export function customProviderDefinition(
+  providerId: string,
+  userConfig: Record<string, any>,
+): ProviderDefinition {
+  const api = typeof userConfig.api === "string" ? userConfig.api : "openai-completions";
+  const kind = userConfig.kind === "image" ? "image" : "llm";
+  return {
+    id: providerId,
+    name:
+      typeof userConfig.displayName === "string" && userConfig.displayName.trim()
+        ? userConfig.displayName.trim()
+        : typeof userConfig.display_name === "string" && userConfig.display_name.trim()
+          ? userConfig.display_name.trim()
+          : providerId,
+    kind,
+    api,
+    ...(typeof userConfig.baseUrl === "string" && userConfig.baseUrl.trim()
+      ? { baseUrl: userConfig.baseUrl.trim() }
+      : {}),
+    envVars: [],
+    refreshStrategy: refreshStrategyForApi(api),
+    supportsRefresh: api !== undefined,
+    requiresApiKey: userConfig.requiresApiKey === false ? false : true,
+  };
+}
+
+/** 內建定義或已在設定檔中的自訂供應商。 */
+export function resolveProviderDefinition(
+  providerId: string,
+  options: ProviderCenterOptions = {},
+): ProviderDefinition | undefined {
+  const builtin = getProviderDefinition(providerId);
+  if (builtin) return builtin;
+  try {
+    const parsed = parseConfigObject(readConfigRaw(options).raw);
+    const userConfig = readProviderUserConfig(parsed, providerId);
+    if (Object.keys(userConfig).length === 0) return undefined;
+    return customProviderDefinition(providerId, userConfig);
+  } catch {
+    return undefined;
+  }
+}
+
+export function providerExists(providerId: string, options: ProviderCenterOptions = {}): boolean {
+  return resolveProviderDefinition(providerId, options) !== undefined;
+}
+
+export function configuredCustomProviderIds(parsed: Record<string, any>): string[] {
+  const providers = isPlainObject(parsed.providers) ? parsed.providers : {};
+  const builtinIds = new Set(BUILTIN_PROVIDERS.map((item) => item.id));
+  return Object.keys(providers).filter(
+    (id) => !builtinIds.has(id) && isPlainObject(providers[id]),
+  );
+}
+
 function buildModelsForProvider(
   definition: ProviderDefinition,
   userConfig: Record<string, any>,
@@ -461,6 +526,8 @@ function buildModelsForProvider(
     string,
     { raw: ProviderModelSeedCache; source: string }
   >();
+  // 只呈現使用者挑選過的模型、線上查到的模型與手動新增模型。
+  // 不再把 registry 的預設模型種子當成已啟用清單，避免出現已下架或未挑選的模型。
   for (const model of builtinModelsFor(definition)) {
     map.set(model.id, {
       raw: {
@@ -475,6 +542,15 @@ function buildModelsForProvider(
       } as ProviderModelSeedCache,
       source: "builtin",
     });
+  }
+  const visibleIds = stringArray(userConfig.visible_models) ?? [];
+  for (const id of visibleIds) {
+    if (!map.has(id)) {
+      map.set(id, {
+        raw: { id, name: id } as ProviderModelSeedCache,
+        source: "configured",
+      });
+    }
   }
   for (const model of cacheEntry?.models ?? []) {
     const existing = map.get(model.id);
@@ -501,7 +577,7 @@ function buildModelsForProvider(
     });
   }
   const visibleSet = Array.isArray(userConfig.visible_models)
-    ? new Set(stringArray(userConfig.visible_models) ?? [])
+    ? new Set(visibleIds)
     : undefined;
   const hiddenSet = new Set(stringArray(userConfig.hidden_models) ?? []);
   return [...map.values()].map(({ raw, source }) => {
@@ -558,7 +634,7 @@ function credentialReadyFor(
     ...(options.env ? { env: options.env } : {}),
   });
   const status = toCredentialStatus(resolved);
-  const definition = getProviderDefinition(providerId);
+  const definition = resolveProviderDefinition(providerId, options);
   return {
     ready: status.configured || definition?.requiresApiKey === false,
     status,
@@ -611,8 +687,19 @@ export function buildProviderCenterSnapshot(
   const cache = loadModelCatalogCache(options.modelCatalogCachePath, options.env);
   const providers: ProviderSnapshotItem[] = [];
 
-  for (const definition of listProviderDefinitions()) {
+  const definitions: ProviderDefinition[] = [...listProviderDefinitions()];
+  for (const customId of configuredCustomProviderIds(parsed)) {
+    definitions.push(customProviderDefinition(customId, readProviderUserConfig(parsed, customId)));
+  }
+  for (const definition of definitions) {
     const userConfig = readProviderUserConfig(parsed, definition.id);
+    const configured = Object.keys(userConfig).length > 0;
+    const displayName =
+      typeof userConfig.displayName === "string" && userConfig.displayName.trim()
+        ? userConfig.displayName.trim()
+        : typeof userConfig.display_name === "string" && userConfig.display_name.trim()
+          ? userConfig.display_name.trim()
+          : definition.name;
     const cacheEntry = cache.providers[definition.id];
     const models = buildModelsForProvider(definition, userConfig, cacheEntry);
     const credentials = credentialReadyFor(definition.id, options);
@@ -631,13 +718,16 @@ export function buildProviderCenterSnapshot(
     const enabled = userConfig.enabled === false ? false : true;
     providers.push({
       id: definition.id,
-      name: definition.name,
+      name: displayName,
+      display_name: displayName,
       kind: definition.kind,
       ...(api ? { api } : {}),
       ...(baseUrl ? { base_url: baseUrl } : {}),
       ...(region ? { region } : {}),
       env_vars: [...definition.envVars],
       enabled,
+      configured,
+      is_custom: getProviderDefinition(definition.id) === undefined,
       supports_refresh: definition.supportsRefresh,
       refresh_strategy: definition.refreshStrategy,
       models,
@@ -712,7 +802,7 @@ export function buildProviderCenterSnapshot(
   const enabledLlmModels: EnabledModelOption[] = [];
   const enabledImageModels: EnabledModelOption[] = [];
   for (const provider of providers) {
-    if (!provider.enabled) continue;
+    if (!provider.enabled || !provider.configured) continue;
     for (const model of provider.models) {
       if (!model.visible) continue;
       const option: EnabledModelOption = {
@@ -773,13 +863,18 @@ export function updateProviderConfig(
   payload: ProviderUpdatePayload,
   options: ProviderCenterOptions = {},
 ): { config_sha256: string; snapshot: ProviderCenterSnapshot } {
-  const definition = getProviderDefinition(providerId);
+  const definition = resolveProviderDefinition(providerId, options);
   if (!definition) throw new Error(`未知供應商：${providerId}`);
   const read = readConfigRaw(options);
   const parsed = parseConfigObject(read.raw);
   const existing = readProviderUserConfig(parsed, providerId);
   const next: Record<string, any> = { ...existing };
   if (payload.enabled !== undefined) next.enabled = Boolean(payload.enabled);
+  if (payload.display_name !== undefined) {
+    const clean = String(payload.display_name).trim();
+    if (!clean) delete next.displayName;
+    else next.displayName = clean;
+  }
   if (payload.base_url !== undefined) {
     if (payload.base_url === null || String(payload.base_url).trim() === "") delete next.baseUrl;
     else next.baseUrl = String(payload.base_url).trim();
@@ -846,7 +941,7 @@ export function resetProviderConfig(
   payload: { expected_sha256?: string; clear_api_key?: boolean } = {},
   options: ProviderCenterOptions = {},
 ): { config_sha256: string; snapshot: ProviderCenterSnapshot } {
-  const definition = getProviderDefinition(providerId);
+  const definition = resolveProviderDefinition(providerId, options);
   if (!definition) throw new Error(`未知供應商：${providerId}`);
   const { rawAfter } = mutateCatalogConfig(options, payload.expected_sha256, (doc) => {
     if (doc.hasIn(["providers", providerId])) doc.deleteIn(["providers", providerId]);
@@ -1008,11 +1103,158 @@ function refreshUrlAndHeaders(
   return undefined;
 }
 
+export interface ProbeProviderModelsInput {
+  provider_id?: string;
+  display_name?: string;
+  api?: string;
+  base_url?: string;
+  api_key?: string;
+  kind?: "llm" | "image";
+}
+
+export interface ProbeProviderModelsResult {
+  refresh_mode: "live_api" | "catalog_fallback";
+  message: string;
+  models: ProviderModelSeedCache[];
+}
+
+/** 用表單目前的 URL／協定／金鑰向端點查詢可用模型，不先寫入設定。 */
+export async function probeProviderModels(
+  input: ProbeProviderModelsInput,
+  options: ProviderRefreshOptions = {},
+): Promise<ProbeProviderModelsResult> {
+  const providerId = input.provider_id?.trim() || "custom";
+  const baseUrl = (input.base_url ?? "").trim();
+  if (!baseUrl) {
+    return { refresh_mode: "catalog_fallback", message: "請先填入 API URL。", models: [] };
+  }
+  let apiKey = input.api_key?.trim();
+  if (!apiKey && input.provider_id) {
+    const resolved = resolveProviderApiKey(input.provider_id, {
+      credentialsPath: options.credentialsPath,
+      ...(options.env ? { env: options.env } : {}),
+    });
+    apiKey = resolved.apiKey;
+  }
+  const api = input.api?.trim() || "openai-completions";
+  const definition = customProviderDefinition(providerId, {
+    api,
+    baseUrl,
+    kind: input.kind === "image" ? "image" : "llm",
+    requiresApiKey: input.kind === "image" ? false : true,
+  });
+  const live = refreshUrlAndHeaders(definition, baseUrl, apiKey);
+  if (!live) {
+    return {
+      refresh_mode: "catalog_fallback",
+      message: "此 API 類型不支援自動取得模型，請手動新增模型。",
+      models: [],
+    };
+  }
+  const fetcher = options.providerModelFetcher ?? fetch;
+  try {
+    const response = await fetcher(live.url, { method: "GET", headers: live.headers });
+    if (response.status === 401 || response.status === 403) {
+      return { refresh_mode: "catalog_fallback", message: "API Key 無效或已過期，請重新確認。", models: [] };
+    }
+    if (response.status === 404 || response.status === 405) {
+      return { refresh_mode: "catalog_fallback", message: "此端點沒有模型清單，請手動新增模型。", models: [] };
+    }
+    if (!response.ok) {
+      return { refresh_mode: "catalog_fallback", message: `端點暫時無法查詢（HTTP ${response.status}），請手動新增模型。`, models: [] };
+    }
+    const payload = await response.json();
+    const models = parseLiveModels(providerId, payload);
+    if (models.length === 0) {
+      return { refresh_mode: "catalog_fallback", message: "端點沒有回傳模型，請手動新增模型。", models: [] };
+    }
+    return { refresh_mode: "live_api", message: `取得 ${models.length} 個可用模型。`, models };
+  } catch (error) {
+    return {
+      refresh_mode: "catalog_fallback",
+      message: sanitizeErrorMessage(
+        `查詢模型失敗：${error instanceof Error ? error.message : String(error)}`,
+      ),
+      models: [],
+    };
+  }
+}
+
+export interface CreateCustomProviderPayload {
+  id?: string;
+  display_name: string;
+  api?: string;
+  base_url: string;
+  api_key?: string;
+  requires_api_key?: boolean;
+  models: ProviderCustomModelInput[];
+  expected_sha256?: string;
+}
+
+export function createCustomProvider(
+  payload: CreateCustomProviderPayload,
+  options: ProviderCenterOptions = {},
+): { provider_id: string; config_sha256: string; snapshot: ProviderCenterSnapshot } {
+  const displayName = payload.display_name?.trim() ?? "";
+  if (!displayName) throw new ValidationError("請填寫供應商名稱");
+  const baseUrl = payload.base_url?.trim() ?? "";
+  if (!/^https?:\/\//i.test(baseUrl)) throw new ValidationError("請填寫有效的 API URL");
+  let providerId = payload.id?.trim().toLowerCase() || "";
+  if (!providerId) {
+    const slug = displayName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 32);
+    providerId = `custom-${slug || "api"}`;
+  }
+  if (!/^[a-z][a-z0-9-]{1,40}$/.test(providerId)) {
+    throw new ValidationError("供應商識別碼格式無效");
+  }
+  const read = readConfigRaw(options);
+  const parsed = parseConfigObject(read.raw);
+  const existingProviders = isPlainObject(parsed.providers) ? parsed.providers : {};
+  if (getProviderDefinition(providerId) || Object.prototype.hasOwnProperty.call(existingProviders, providerId)) {
+    if (!providerId.startsWith("custom-")) {
+      throw new ValidationError("此供應商識別碼已被使用");
+    }
+    // 產生 slug 時若撞名，加上後綴避免覆蓋既有自訂供應商。
+    let suffix = 2;
+    let candidate = `${providerId}-${suffix}`;
+    while (Object.prototype.hasOwnProperty.call(existingProviders, candidate)) {
+      suffix += 1;
+      candidate = `${providerId}-${suffix}`;
+    }
+    providerId = candidate;
+  }
+  const models = normalizeCustomModels(payload.models);
+  if (models.length === 0) throw new ValidationError("請至少加入一個模型");
+  const api = payload.api?.trim() || "openai-completions";
+  const requiresApiKey = payload.requires_api_key !== false;
+  const { rawAfter } = mutateCatalogConfig(options, payload.expected_sha256, (doc) => {
+    doc.setIn(["providers", providerId], {
+      kind: "llm",
+      displayName,
+      api,
+      baseUrl,
+      enabled: true,
+      requiresApiKey,
+      custom_models: models,
+      visible_models: models.map((model) => model.id),
+    });
+  });
+  return {
+    provider_id: providerId,
+    config_sha256: sha256Text(rawAfter),
+    snapshot: configResponseSnapshot(options, rawAfter),
+  };
+}
+
 export async function refreshProviderModels(
   providerId: string,
   options: ProviderRefreshOptions = {},
 ): Promise<ProviderRefreshResponse> {
-  const definition = getProviderDefinition(providerId);
+  const definition = resolveProviderDefinition(providerId, options);
   if (!definition) throw new Error(`未知供應商：${providerId}`);
   const read = readConfigRaw(options);
   const parsed = parseConfigObject(read.raw);
@@ -1165,7 +1407,7 @@ export async function testProviderConnection(
   options: ProviderRefreshOptions = {},
 ): Promise<ProviderTestResponse> {
   const startedAt = Date.now();
-  const definition = getProviderDefinition(providerId);
+  const definition = resolveProviderDefinition(providerId, options);
   if (!definition) throw new Error(`未知供應商：${providerId}`);
   const elapsed = (): number => Math.max(0, Date.now() - startedAt);
   const respond = (

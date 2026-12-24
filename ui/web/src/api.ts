@@ -470,6 +470,40 @@ export const api = {
     );
   },
 
+  async probeSetupProviderModels(payload: {
+    provider_id?: string;
+    api?: string;
+    base_url?: string;
+    api_key?: string;
+    kind?: "llm" | "image";
+  }): Promise<{
+    ok: boolean;
+    refresh_mode: "live_api" | "catalog_fallback";
+    message: string;
+    models: Array<{ id: string; name?: string }>;
+  }> {
+    return request("/api/setup/providers/probe", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async createCustomSetupProvider(payload: {
+    id?: string;
+    display_name: string;
+    api?: string;
+    base_url: string;
+    api_key?: string;
+    requires_api_key?: boolean;
+    models: Array<{ id: string; name?: string; vision?: boolean; reasoning?: boolean }>;
+    expected_sha256?: string;
+  }): Promise<ProviderUpdateResponse & { provider_id: string }> {
+    return request<ProviderUpdateResponse & { provider_id: string }>("/api/setup/providers", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
   async refreshSetupProvider(providerId: string): Promise<ProviderRefreshResponse> {
     return request<ProviderRefreshResponse>(
       `/api/setup/providers/${seg(providerId)}/refresh`,

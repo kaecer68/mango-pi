@@ -593,17 +593,22 @@ async function main(): Promise<void> {
     if (backupFiles.length === 0) throw new Error("Setup 未建立真實備份快照");
     await overflow("Setup");
 
-    // M10A Setup 模型與供應商管理中心
+    // M10A Setup 模型與供應商：DSH 式新增供應商 → 取得模型 → 儲存
     await page.getByRole("button", { name: "模型與供應商", exact: true }).click();
-    await page.waitForSelector("text=模型供應商與金鑰管理中心", { timeout: 10000 });
+    await page.waitForSelector("text=模型供應商", { timeout: 10000 });
+    await page.locator(".provider-empty-state").getByRole("button", { name: "新增模型供應商" }).click();
+    await page.locator(".provider-modal").waitFor({ state: "visible" });
     const secret = "sk-e2e-secret-1234567890";
-    await page.getByRole("button", { name: "展開 DeepSeek" }).click();
-    await page.getByLabel("DeepSeek API 金鑰").fill(secret);
-    await page.getByRole("button", { name: "儲存設定", exact: true }).first().click();
-    await page.waitForSelector("text=已儲存 DeepSeek 設定", { timeout: 5000 });
+    await page.getByLabel("API Key").fill(secret);
+    await page.getByRole("button", { name: "取得可用模型" }).click();
+    await page.waitForSelector("text=請勾選要開放的模型", { timeout: 5000 });
+    await page.locator(".provider-model-row", { hasText: "deepseek-v4-flash" }).locator("input[type=checkbox]").check();
+    await page.locator(".provider-model-row", { hasText: "deepseek-e2e-extra" }).locator("input[type=checkbox]").check();
+    await page.locator(".provider-modal-actions .btn-grad").click();
+    await page.locator(".provider-card", { hasText: "DeepSeek" }).waitFor({ state: "visible", timeout: 8000 });
     const setupText = await page.locator("main").innerText();
     if (setupText.includes(secret)) throw new Error("Setup 頁面洩漏明文 API 金鑰");
-    if (!setupText.includes("sk-e...7890")) throw new Error("Setup 未顯示遮罩金鑰提示");
+    if (!setupText.includes("2 個已選模型")) throw new Error("Setup 未顯示已選模型數");
     if (!fs.existsSync(credentialsPath)) throw new Error("M10A 未寫入隔離憑證檔");
     if (process.platform !== "win32" && (fs.statSync(credentialsPath).mode & 0o777) !== 0o600) {
       throw new Error("M10A 憑證檔權限不是 0o600");
@@ -611,21 +616,10 @@ async function main(): Promise<void> {
     if (!fs.readFileSync(configPath, "utf8").includes("# e2e 註解保留驗證")) {
       throw new Error("M10A 寫回設定時未保留 YAML 註解");
     }
-    await page.getByRole("button", { name: "測試連線", exact: true }).first().click();
-    await page.waitForSelector("text=連線成功", { timeout: 5000 });
-    await page.getByRole("button", { name: "刷新模型列表", exact: true }).click();
-    await page.waitForSelector("text=deepseek-e2e-extra", { timeout: 5000 });
-    await page.waitForSelector("text=已刷新 deepseek 模型列表", { timeout: 5000 });
-    if (!fs.existsSync(modelCatalogCachePath)) throw new Error("M10A 刷新模型列表未寫入快取");
-    await page.getByRole("button", { name: "切換 deepseek-e2e-extra 顯示" }).click();
-    await page.waitForSelector(
-      'button[aria-label="切換 deepseek-e2e-extra 顯示"]:has-text("已隱藏")',
-      { timeout: 5000 },
-    );
-    await page.locator(".card.card-sm", { hasText: "策略推理主力" }).locator("select").first()
-      .selectOption("deepseek::deepseek-v4-flash");
-    await page.getByRole("button", { name: "儲存全域模型範本", exact: true }).click();
-    await page.waitForSelector("text=已儲存全域模型範本與生圖引擎綁定", { timeout: 5000 });
+    const assistantOptions = await page.locator("#setup-assistant-model-picker-model option").allTextContents();
+    if (!assistantOptions.some((text) => text.includes("DeepSeek E2E Extra"))) {
+      throw new Error("新增供應商後，已選模型未出現在助理模型選擇器");
+    }
     if ((await page.locator('[data-testid="setup-assistant-model"]').count()) < 1) {
       throw new Error("Setup 缺少 AI 工作區助理模型區塊");
     }
@@ -635,9 +629,6 @@ async function main(): Promise<void> {
       !assistantSectionText.includes("不影響任何角色執行模型")
     ) {
       throw new Error("Setup AI 工作區助理模型區塊文案不完整");
-    }
-    if ((await page.locator('[data-testid="setup-assistant-model"] .model-picker-links a').count()) < 2) {
-      throw new Error("Setup AI 助理模型選擇器缺少 HF/Ollama 外部連結");
     }
     await page.screenshot({ path: path.join(shotsDir, "08-setup-provider-center.png") });
 
@@ -658,9 +649,6 @@ async function main(): Promise<void> {
     }
     if (!teamText.includes("全域模型範本") || !teamText.includes("只複製")) {
       throw new Error("Team 缺少只複製不連動的全域模型範本區塊");
-    }
-    if ((await page.locator(".model-picker-links a").count()) < 2) {
-      throw new Error("Team 模型選擇器缺少 HF/Ollama 外部連結");
     }
     if ((await page.getByRole("button", { name: "前往 Setup 設定供應商與模型" }).count()) < 1) {
       throw new Error("Team 缺少前往 Setup 設定供應商與模型按鈕");
