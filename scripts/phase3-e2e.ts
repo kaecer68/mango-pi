@@ -595,20 +595,20 @@ async function main(): Promise<void> {
 
     // M10A Setup 模型與供應商：DSH 式新增供應商 → 取得模型 → 儲存
     await page.getByRole("button", { name: "模型與供應商", exact: true }).click();
-    await page.waitForSelector("text=模型供應商", { timeout: 10000 });
-    await page.locator(".provider-empty-state").getByRole("button", { name: "新增模型供應商" }).click();
-    await page.locator(".provider-modal").waitFor({ state: "visible" });
+    await page.waitForSelector("text=填入各供應商的 API Key", { timeout: 10000 });
+    await page.getByRole("button", { name: "＋ 新增模型供應商" }).click();
+    await page.locator(".provider-editor-add").waitFor({ state: "visible" });
     const secret = "sk-e2e-secret-1234567890";
     await page.getByLabel("API Key").fill(secret);
     await page.getByRole("button", { name: "取得可用模型" }).click();
     await page.waitForSelector("text=請勾選要開放的模型", { timeout: 5000 });
     await page.locator(".provider-model-row", { hasText: "deepseek-v4-flash" }).locator("input[type=checkbox]").check();
     await page.locator(".provider-model-row", { hasText: "deepseek-e2e-extra" }).locator("input[type=checkbox]").check();
-    await page.locator(".provider-modal-actions .btn-grad").click();
-    await page.locator(".provider-card", { hasText: "DeepSeek" }).waitFor({ state: "visible", timeout: 8000 });
+    await page.locator(".provider-editor-add").getByRole("button", { name: "新增供應商", exact: true }).click();
+    await page.locator(".provider-row-card", { hasText: "DeepSeek" }).waitFor({ state: "visible", timeout: 8000 });
     const setupText = await page.locator("main").innerText();
     if (setupText.includes(secret)) throw new Error("Setup 頁面洩漏明文 API 金鑰");
-    if (!setupText.includes("2 個已選模型")) throw new Error("Setup 未顯示已選模型數");
+    if (!setupText.includes("已新增供應商「DeepSeek」")) throw new Error("Setup 未顯示新增供應商結果");
     if (!fs.existsSync(credentialsPath)) throw new Error("M10A 未寫入隔離憑證檔");
     if (process.platform !== "win32" && (fs.statSync(credentialsPath).mode & 0o777) !== 0o600) {
       throw new Error("M10A 憑證檔權限不是 0o600");
@@ -625,7 +625,7 @@ async function main(): Promise<void> {
     }
     const assistantSectionText = await page.locator('[data-testid="setup-assistant-model"]').innerText();
     if (
-      !assistantSectionText.includes("AI 工作區助理模型") ||
+      !assistantSectionText.includes("AI 工作區助理") ||
       !assistantSectionText.includes("不影響任何角色執行模型")
     ) {
       throw new Error("Setup AI 工作區助理模型區塊文案不完整");

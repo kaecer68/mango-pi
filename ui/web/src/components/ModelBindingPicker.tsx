@@ -9,7 +9,6 @@ import {
   findModelOption,
   groupModelOptions,
   isAllowedThinking,
-  modelBindingDetail,
   modelOptionKey,
   partitionByRequiredCapabilities,
 } from "../modelBindingUi";
@@ -191,14 +190,9 @@ export function ModelBindingPicker({
         <div className="tiny model-picker-error" id={errorId} role="alert">{missingReason}</div>
       )}
 
-      {hasSelection && (
-        <div className="model-picker-current" data-testid={`${prefix}-current`}>
-          <span>{modelBindingDetail(value)}</span>
-          {status.credentialReady !== undefined && (
-            <span className={`pill ${status.credentialReady ? "pill-green" : "pill-amber"}`}>
-              {status.credentialReady ? "金鑰就緒" : "金鑰未就緒"}
-            </span>
-          )}
+      {hasSelection && status.credentialReady === false && (
+        <div className="tiny model-picker-current" data-testid={`${prefix}-current`}>
+          <span className="pill pill-amber">金鑰未就緒</span>
         </div>
       )}
 

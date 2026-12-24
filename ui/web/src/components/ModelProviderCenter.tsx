@@ -98,7 +98,7 @@ function ProviderFormDialog({
   const [fetching, setFetching] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [advanced, setAdvanced] = useState(mode === "edit" && provider?.is_custom === true);
+  const [showManual, setShowManual] = useState(false);
 
   const catalogChoice = catalog.find((item) => item.id === catalogId);
   const selectedCatalog = mode === "add" && draftMode === "catalog" ? catalogChoice : undefined;
@@ -257,90 +257,126 @@ function ProviderFormDialog({
   };
 
   const currentReady = effectiveProvider ? providerIsReady(effectiveProvider) : false;
+  const showProfileFields = mode === "add" ? draftMode === "custom" : provider?.is_custom === true;
 
   return (
-    <div className="backdrop center-modal" role="presentation" onMouseDown={(event) => {
-      if (event.target === event.currentTarget && !busy) onClose();
-    }}>
-      <div className="modal provider-modal" role="dialog" aria-modal="true" aria-labelledby="provider-dialog-title">
-        <div className="provider-modal-head">
-          <div>
-            <h2 id="provider-dialog-title">
-              {mode === "add" ? "新增模型供應商" : `編輯 ${provider?.name ?? "供應商"}`}
-            </h2>
-            <p className="tiny">先連上供應商，再挑選要提供給角色與助理的模型。</p>
-          </div>
-          <button type="button" className="btn btn-sm" onClick={onClose} disabled={busy}>取消</button>
-        </div>
-
-        {mode === "add" && (
-          <div className="provider-add-modes" role="tablist" aria-label="新增方式">
+    <div className={`provider-editor ${mode === "add" ? "provider-editor-add" : ""}`}>
+      {mode === "add" && (
+        <>
+          <div className="provider-mode-tabs" role="tablist" aria-label="新增方式">
             <button
               type="button"
               role="tab"
               aria-selected={draftMode === "catalog"}
-              className={`provider-add-mode ${draftMode === "catalog" ? "active" : ""}`}
+              className={draftMode === "catalog" ? "active" : ""}
               onClick={() => { setDraftMode("catalog"); setError(null); }}
             >
-              <strong>第三方模型供應商</strong>
-              <span>從目錄選擇常見服務，填入 API Key。</span>
+              第三方模型供應商
             </button>
             <button
               type="button"
               role="tab"
               aria-selected={draftMode === "custom"}
-              className={`provider-add-mode ${draftMode === "custom" ? "active" : ""}`}
+              className={draftMode === "custom" ? "active" : ""}
               onClick={() => { setDraftMode("custom"); setError(null); }}
             >
-              <strong>自訂模型 API</strong>
-              <span>連接自架服務、代理或相容端點。</span>
+              自訂模型 API
             </button>
           </div>
-        )}
+          <p className="tiny provider-editor-hint">
+            {draftMode === "catalog"
+              ? "從內建目錄選擇服務，填入 API Key 即可使用。"
+              : "連接自架服務、代理或相容端點；需要 API 位址、協定與至少一個模型。"}
+          </p>
+        </>
+      )}
 
-        {mode === "add" && draftMode === "catalog" && (
-          <div className="provider-form-grid">
-            <label className="field provider-span-2">
-              <span>供應商</span>
-              <select value={catalogId} onChange={(event) => handleCatalogChange(event.target.value)}>
-                {catalog.length === 0 && <option value="">目錄中的供應商都已加入</option>}
-                {catalog.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.name}{item.kind === "image" ? "（生圖）" : ""}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="field provider-span-2">
-              <span>API Key</span>
+      {mode === "add" && draftMode === "catalog" && (
+        <div className="provider-form-grid">
+          <label className="field provider-span-2">
+            <span>供應商</span>
+            <select value={catalogId} onChange={(event) => handleCatalogChange(event.target.value)}>
+              {catalog.length === 0 && <option value="">目錄中的供應商都已加入</option>}
+              {catalog.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.name}{item.kind === "image" ? "（生圖）" : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      )}
+
+      {showProfileFields && (
+        <div className="provider-form-grid">
+          <label className="field">
+            <span>顯示名稱</span>
+            <input
+              type="text"
+              value={displayName}
+              onChange={(event) => setDisplayName(event.target.value)}
+              placeholder="例如：公司 AI 閘道"
+            />
+          </label>
+          <label className="field">
+            <span>API 類型</span>
+            <select value={apiProtocol} onChange={(event) => setApiProtocol(event.target.value)}>
+              {PROTOCOLS.map((protocol) => (
+                <option key={protocol.value} value={protocol.value}>{protocol.label}</option>
+              ))}
+            </select>
+          </label>
+          <label className="field provider-span-2">
+            <span>API URL</span>
+            <input
+              type="url"
+              value={baseUrl}
+              onChange={(event) => setBaseUrl(event.target.value)}
+              placeholder="https://gateway.example/v1"
+            />
+          </label>
+        </div>
+      )}
+
+      <div className="provider-key-block">
+        <label className="field">
+          <span>API Key</span>
+          <input
+            type="password"
+            autoComplete="new-password"
+            value={apiKey}
+            onChange={(event) => { setApiKey(event.target.value); setClearApiKey(false); }}
+            placeholder={
+              mode === "edit"
+                ? "留空保留目前金鑰；輸入新值即可替換"
+                : currentReady
+                  ? "已使用環境金鑰；可留空"
+                  : "輸入 API Key"
+            }
+          />
+        </label>
+        {mode === "edit" && provider?.requires_api_key && provider.credential.configured && (
+          <div className="provider-key-meta">
+            <span className="provider-status ok"><span className="provider-dot" aria-hidden="true" />已設定</span>
+            <label className="provider-clear-key">
               <input
-                type="password"
-                autoComplete="new-password"
-                value={apiKey}
-                onChange={(event) => setApiKey(event.target.value)}
-                placeholder={currentReady ? "已使用環境金鑰；可留空" : "貼上供應商提供給你的 API Key"}
+                type="checkbox"
+                checked={clearApiKey}
+                onChange={(event) => setClearApiKey(event.target.checked)}
               />
-              <span className="tiny">金鑰只會寫入本機受保護憑證，不會出現在畫面或 API 回應中。</span>
+              <span>儲存時清除 API Key</span>
             </label>
-            {selectedCatalog?.base_url && (
-              <div className="provider-endpoint provider-span-2">
-                <span>API 位址</span>
-                <code>{selectedCatalog.base_url}</code>
-              </div>
-            )}
           </div>
         )}
+      </div>
 
-        {(mode === "edit" || draftMode === "custom") && (
+      {mode === "edit" && !showProfileFields && (
+        <details className="provider-advanced">
+          <summary>進階設定</summary>
           <div className="provider-form-grid">
             <label className="field">
               <span>顯示名稱</span>
-              <input
-                type="text"
-                value={displayName}
-                onChange={(event) => setDisplayName(event.target.value)}
-                placeholder="例如：公司 AI 閘道"
-              />
+              <input type="text" value={displayName} onChange={(event) => setDisplayName(event.target.value)} />
             </label>
             <label className="field">
               <span>API 類型</span>
@@ -352,64 +388,43 @@ function ProviderFormDialog({
             </label>
             <label className="field provider-span-2">
               <span>API URL</span>
-              <input
-                type="url"
-                value={baseUrl}
-                onChange={(event) => setBaseUrl(event.target.value)}
-                placeholder="https://gateway.example/v1"
-              />
+              <input type="url" value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} />
             </label>
-            <label className="field provider-span-2">
-              <span>API Key</span>
-              <input
-                type="password"
-                autoComplete="new-password"
-                value={apiKey}
-                onChange={(event) => { setApiKey(event.target.value); setClearApiKey(false); }}
-                placeholder={mode === "edit" ? "留空保留目前金鑰；輸入新值即可替換" : "貼上 API Key"}
-              />
-            </label>
-            {mode === "edit" && provider?.requires_api_key && provider.credential.configured && (
-              <label className="provider-clear-key provider-span-2">
-                <input
-                  type="checkbox"
-                  checked={clearApiKey}
-                  onChange={(event) => setClearApiKey(event.target.checked)}
-                />
-                <span>儲存時清除目前 API Key</span>
-              </label>
-            )}
           </div>
-        )}
+        </details>
+      )}
 
-        <div className="provider-models-block">
-          <div className="between">
-            <div>
-              <strong>模型</strong>
-              <div className="tiny">只有勾選的模型會出現在角色與 AI 助理的選擇器。</div>
-            </div>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => void fetchModels()}
-              disabled={!canProbe || fetching || busy}
-            >
-              {fetching ? "正在取得…" : "取得可用模型"}
-            </button>
+      <div className="provider-models-block">
+        <div className="provider-models-head">
+          <strong>模型</strong>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => void fetchModels()}
+            disabled={!canProbe || fetching || busy}
+          >
+            {fetching ? "正在取得…" : "取得可用模型"}
+          </button>
+        </div>
+        <div className="tiny">只有勾選的模型會出現在角色與 AI 助理的選擇器。</div>
+        {choices.length > 4 && (
+          <input
+            type="search"
+            className="provider-model-search"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="搜尋模型"
+            aria-label="搜尋模型"
+          />
+        )}
+        {choices.length === 0 ? (
+          <div className="provider-model-empty-box">
+            尚未挑選模型。取得可用模型或手動新增後，只提供勾選的模型。
           </div>
-          {choices.length > 4 && (
-            <input
-              type="search"
-              className="provider-model-search"
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder="搜尋模型"
-              aria-label="搜尋模型"
-            />
-          )}
+        ) : (
           <div className="provider-model-list">
             {filteredChoices.length === 0 && (
-              <div className="provider-model-empty">尚未取得模型。按上方按鈕自動取得，或在下方手動新增。</div>
+              <div className="provider-model-empty">找不到符合搜尋的模型。</div>
             )}
             {filteredChoices.map((choice) => (
               <label key={choice.id} className="provider-model-row">
@@ -423,29 +438,36 @@ function ProviderFormDialog({
               </label>
             ))}
           </div>
+        )}
+        {showManual ? (
           <div className="provider-model-add">
             <input
               type="text"
               value={manualModel}
               onChange={(event) => setManualModel(event.target.value)}
               onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addManualModel(); } }}
-              placeholder="手動輸入模型 ID"
+              placeholder="輸入模型 ID"
               aria-label="手動輸入模型 ID"
             />
-            <button type="button" className="btn btn-sm" onClick={addManualModel} disabled={!manualModel.trim()}>新增模型</button>
+            <button type="button" className="btn btn-sm" onClick={addManualModel} disabled={!manualModel.trim()}>加入</button>
+            <button type="button" className="btn btn-sm" onClick={() => setShowManual(false)}>取消</button>
           </div>
-          <div className="tiny">已選 {selected.size} 個模型</div>
-        </div>
-
-        {message && <div className="provider-inline-note">{message}</div>}
-        {error && <div className="banner banner-red"><span>{error}</span></div>}
-
-        <div className="provider-modal-actions">
-          <button type="button" className="btn" onClick={onClose} disabled={busy}>取消</button>
-          <button type="button" className="btn btn-grad" onClick={() => void save()} disabled={busy}>
-            {busy ? "儲存中…" : mode === "add" ? "新增供應商" : "儲存"}
+        ) : (
+          <button type="button" className="provider-add-model-btn" onClick={() => setShowManual(true)}>
+            ＋ 新增模型
           </button>
-        </div>
+        )}
+        {selected.size > 0 && <div className="tiny">已選 {selected.size} 個模型</div>}
+      </div>
+
+      {message && <div className="provider-inline-note">{message}</div>}
+      {error && <div className="banner banner-red"><span>{error}</span></div>}
+
+      <div className="provider-editor-actions">
+        <button type="button" className="btn" onClick={onClose} disabled={busy}>取消</button>
+        <button type="button" className="btn btn-grad" onClick={() => void save()} disabled={busy}>
+          {busy ? "儲存中…" : mode === "add" ? "新增供應商" : "儲存"}
+        </button>
       </div>
     </div>
   );
@@ -462,6 +484,7 @@ export function ModelProviderCenter({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [dialog, setDialog] = useState<{ mode: "add" | "edit"; provider?: ProviderSnapshotItem } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<ProviderSnapshotItem | null>(null);
   const [assistantDraft, setAssistantDraft] = useState<ModelBinding | undefined>(undefined);
   const [assistantBusy, setAssistantBusy] = useState(false);
   const [assistantNotice, setAssistantNotice] = useState<string | null>(null);
@@ -555,13 +578,12 @@ export function ModelProviderCenter({
 
   const deleteProvider = async (provider: ProviderSnapshotItem): Promise<void> => {
     if (!snapshot) return;
+    setDeleteTarget(null);
     const usedBy = providerDependencies(provider.id);
     if (usedBy.length > 0) {
       setError(`「${provider.name}」正被 ${usedBy.join("、")} 使用，請先在 Team 或 AI 助理設定改用其他模型，再刪除供應商。`);
       return;
     }
-    const confirmed = window.confirm(`刪除「${provider.name}」會移除供應商設定與已存 API Key。確定刪除？`);
-    if (!confirmed) return;
     setRefreshing(true);
     setError(null);
     try {
@@ -624,8 +646,8 @@ export function ModelProviderCenter({
     <div className="stack provider-center">
       <div className="provider-heading">
         <div>
-          <h2>模型供應商</h2>
-          <p className="tiny">連接你要使用的 AI 服務，再挑選要開放的模型。這裡只顯示你已加入的供應商。</p>
+          <h2>模型</h2>
+          <p className="tiny">填入各供應商的 API Key 即可使用其模型。</p>
         </div>
         <div className="row">
           <button
@@ -637,148 +659,184 @@ export function ModelProviderCenter({
             {refreshing ? <span className="spin">◌</span> : <IRefresh width={13} height={13} />}
             {refreshing ? "重新載入中…" : "重新整理"}
           </button>
-          {configuredProviders.length > 0 && (
-            <button
-              type="button"
-              className="btn btn-grad btn-sm"
-              onClick={() => setDialog({ mode: "add" })}
-            >
-              ＋ 新增模型供應商
-            </button>
-          )}
         </div>
       </div>
 
       {error && <div className="banner banner-red"><span>{error}</span></div>}
       {notice && <div className="banner banner-green"><span>{notice}</span></div>}
 
-      {configuredProviders.length === 0 ? (
-        <div className="card provider-empty-state">
-          <div className="provider-empty-icon">＋</div>
-          <h3>尚未加入模型供應商</h3>
-          <p>加入一個供應商並輸入 API Key，就能取得可用模型。不需要手動編輯設定檔。</p>
-          <button type="button" className="btn btn-grad" onClick={() => setDialog({ mode: "add" })}>
-            新增模型供應商
-          </button>
-        </div>
-      ) : (
-        <div className="provider-cards">
+      {configuredProviders.length > 0 && (
+        <div className="provider-list">
           {configuredProviders.map((provider) => {
             const ready = providerIsReady(provider);
             const count = visibleModels(provider).length;
+            const open = dialog?.mode === "edit" && dialog.provider?.id === provider.id;
+            const disabledProvider = provider.enabled === false;
+            const statusText = disabledProvider
+              ? "已停用"
+              : !ready
+                ? "未設定 API Key"
+                : count === 0
+                  ? "尚未挑選模型"
+                  : "";
+            const statusOk = !disabledProvider && ready && count > 0;
             return (
-              <article className="provider-card" key={provider.id}>
-                <div className="provider-mark" aria-hidden="true">
-                  {(provider.name || provider.id).slice(0, 1).toUpperCase()}
-                </div>
-                <div className="provider-card-main">
-                  <div className="provider-card-title">
+              <div className={`provider-row-card ${open ? "open" : ""}`} key={provider.id}>
+                <div className="provider-row">
+                  <div className="provider-row-name">
                     <strong>{provider.name}</strong>
-                    {provider.is_custom && <span className="pill">自訂</span>}
-                    {provider.kind === "image" && <span className="pill">生圖</span>}
+                    {provider.is_custom && <span className="provider-tag">自訂</span>}
+                    {provider.kind === "image" && <span className="provider-tag">生圖</span>}
+                    <span
+                      className={`provider-status ${statusOk ? "ok" : "warn"}`}
+                      title={statusOk ? "已就緒" : statusText}
+                      aria-label={statusOk ? "已就緒" : statusText}
+                    >
+                      <span className="provider-dot" aria-hidden="true" />
+                      {statusText}
+                    </span>
                   </div>
-                  {provider.is_custom && (
-                    <div className="tiny provider-card-endpoint">
-                      {provider.base_url || "使用供應商預設端點"}
-                    </div>
-                  )}
-                  <div className="provider-card-models">
-                    {count > 0 ? `${count} 個已選模型` : "尚未挑選模型"}
-                    {!ready && <span className="provider-miss">・尚未設定 API Key</span>}
+                  <div className="provider-row-actions">
+                    <button
+                      type="button"
+                      className="provider-action"
+                      onClick={() => { setError(null); setDialog({ mode: "edit", provider }); }}
+                    >
+                      編輯
+                    </button>
+                    <button
+                      type="button"
+                      className="provider-action provider-action-danger"
+                      disabled={refreshing}
+                      onClick={() => {
+                        const usedBy = providerDependencies(provider.id);
+                        if (usedBy.length > 0) {
+                          setError(`「${provider.name}」正被 ${usedBy.join("、")} 使用，請先改用其他模型，再刪除供應商。`);
+                          return;
+                        }
+                        setError(null);
+                        setDeleteTarget(provider);
+                      }}
+                    >
+                      刪除
+                    </button>
                   </div>
                 </div>
-                <div className="provider-card-state">
-                  <span className={`pill ${ready && count > 0 ? "pill-green" : "pill-amber"}`}>
-                    {ready && count > 0 ? "可使用" : ready ? "待選模型" : "待設定"}
-                  </span>
-                </div>
-                <div className="provider-card-actions">
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => setDialog({ mode: "edit", provider })}
-                  >
-                    編輯
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm provider-delete"
-                    onClick={() => void deleteProvider(provider)}
-                    disabled={refreshing}
-                  >
-                    刪除
-                  </button>
-                </div>
-              </article>
+                {open && snapshot && (
+                  <ProviderFormDialog
+                    key={`edit-${provider.id}`}
+                    mode="edit"
+                    provider={provider}
+                    catalog={catalogProviders}
+                    snapshotSha={snapshot.config_sha256}
+                    onClose={() => setDialog(null)}
+                    onSaved={(next, message) => {
+                      setSnapshot(next);
+                      setAssistantDraft(assistantViewToBinding(next.assistant_model));
+                      setDialog(null);
+                      setError(null);
+                      setNotice(message);
+                      window.dispatchEvent(new CustomEvent("mango-harness-context-reload"));
+                    }}
+                  />
+                )}
+              </div>
             );
           })}
         </div>
       )}
 
+      {dialog?.mode === "add" && snapshot ? (
+        <div className="provider-add-editor">
+          <ProviderFormDialog
+            key="add"
+            mode="add"
+            catalog={catalogProviders}
+            snapshotSha={snapshot.config_sha256}
+            onClose={() => setDialog(null)}
+            onSaved={(next, message) => {
+              setSnapshot(next);
+              setAssistantDraft(assistantViewToBinding(next.assistant_model));
+              setDialog(null);
+              setError(null);
+              setNotice(message);
+              window.dispatchEvent(new CustomEvent("mango-harness-context-reload"));
+            }}
+          />
+        </div>
+      ) : (
+        <button
+          type="button"
+          className="provider-add-row"
+          onClick={() => { setError(null); setDialog({ mode: "add" }); }}
+        >
+          ＋ 新增模型供應商
+        </button>
+      )}
+
       <section
-        className="card stack provider-assistant"
+        className="card provider-assistant"
         id="assistant-model-section"
         data-testid="setup-assistant-model"
         ref={assistantRef as any}
         tabIndex={-1}
       >
-        <div>
-          <h2>AI 工作區助理模型</h2>
-          <p className="tiny">只用於右側 AI 工作區（Harness）對話，不影響任何角色執行模型；與角色模型完全分離。助理要協助看圖或修改視覺時，請選具備視覺能力的模型。</p>
+        <div className="provider-assistant-head">
+          <div>
+            <h2>AI 工作區助理</h2>
+            <p className="tiny">只用於右側 AI 工作區對話，不影響任何角色執行模型。要檢視或修改圖片成品時，請選具備視覺能力的模型。</p>
+          </div>
+          <span className="tiny provider-assistant-saved">
+            {snapshot?.assistant_model.configured
+              ? `已儲存：${snapshot.assistant_model.provider}/${snapshot.assistant_model.model}`
+              : "尚未設定"}
+          </span>
         </div>
         {assistantError && <div className="banner banner-red"><span>{assistantError}</span></div>}
         {assistantNotice && <div className="banner banner-green"><span>{assistantNotice}</span></div>}
-        {snapshot?.assistant_model.configured ? (
-          <div className="provider-inline-note">
-            目前已儲存助理模型：{snapshot.assistant_model.provider}/{snapshot.assistant_model.model}；thinking：{snapshot.assistant_model.thinking}
+        {(snapshot?.enabled_llm_models.length ?? 0) > 0 ? (
+          <div className="provider-assistant-form">
+            <div className="provider-assistant-picker">
+              <ModelBindingPicker
+                id="setup-assistant-model-picker"
+                label="AI 工作區助理模型"
+                options={snapshot?.enabled_llm_models ?? []}
+                value={assistantDraft}
+                onChange={(next) => setAssistantDraft(next)}
+              />
+            </div>
+            <button
+              type="button"
+              className="btn btn-grad btn-sm"
+              onClick={() => void saveAssistant()}
+              disabled={assistantBusy || !assistantDraft}
+            >
+              {assistantBusy ? "儲存中…" : "儲存"}
+            </button>
           </div>
         ) : (
-          <div className="provider-inline-note">
-            尚未設定助理模型。請先新增供應商並挑選模型。
-          </div>
-        )}
-        {(snapshot?.enabled_llm_models.length ?? 0) > 0 && (
-          <>
-            <ModelBindingPicker
-              id="setup-assistant-model-picker"
-              label="AI 工作區助理模型"
-              options={snapshot?.enabled_llm_models ?? []}
-              value={assistantDraft}
-              onChange={(next) => setAssistantDraft(next)}
-              suggestedCapabilities={["vision"]}
-              hint="只使用上方供應商已勾選的模型。"
-            />
-            <div className="provider-assistant-actions">
-              <button
-                type="button"
-                className="btn btn-grad btn-sm"
-                onClick={() => void saveAssistant()}
-                disabled={assistantBusy || !assistantDraft}
-              >
-                {assistantBusy ? "儲存中…" : "儲存助理模型"}
-              </button>
-            </div>
-          </>
+          <div className="provider-inline-note">請先新增供應商並挑選模型。</div>
         )}
       </section>
 
-      {dialog && snapshot && (
-        <ProviderFormDialog
-          key={`${dialog.mode}-${dialog.provider?.id ?? "new"}`}
-          mode={dialog.mode}
-          {...(dialog.provider ? { provider: dialog.provider } : {})}
-          catalog={catalogProviders}
-          snapshotSha={snapshot.config_sha256}
-          onClose={() => setDialog(null)}
-          onSaved={(next, message) => {
-            setSnapshot(next);
-            setAssistantDraft(assistantViewToBinding(next.assistant_model));
-            setDialog(null);
-            setError(null);
-            setNotice(message);
-            window.dispatchEvent(new CustomEvent("mango-harness-context-reload"));
-          }}
-        />
+      {deleteTarget && (
+        <div className="backdrop center-modal" role="presentation">
+          <div className="modal provider-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="delete-provider-title">
+            <h2 id="delete-provider-title">刪除「{deleteTarget.name}」？</h2>
+            <p>刪除會移除這位供應商的設定與已存 API Key。使用中的角色或助理必須先改用其他模型。</p>
+            <div className="provider-confirm-actions">
+              <button type="button" className="btn" onClick={() => setDeleteTarget(null)} disabled={refreshing}>取消</button>
+              <button
+                type="button"
+                className="btn provider-danger-btn"
+                onClick={() => void deleteProvider(deleteTarget)}
+                disabled={refreshing}
+              >
+                {refreshing ? "刪除中…" : "刪除供應商"}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
