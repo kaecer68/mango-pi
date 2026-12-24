@@ -430,12 +430,11 @@ async function main(): Promise<void> {
     // Harness intel backfill
     await page.waitForSelector('[data-testid="harness-card"]');
     const harnessText = await page.locator('[data-testid="harness-card"]').innerText();
-    if (
-      !harnessText.includes("角色執行模型") ||
-      !harnessText.includes("AI 助理模型") ||
-      !harnessText.includes("硬邊界")
-    ) {
-      throw new Error("Harness 邊界卡缺少欄位（角色執行模型／AI 助理模型／硬邊界）");
+    if (!harnessText.includes("角色執行模型") || !harnessText.includes("硬邊界")) {
+      throw new Error("Harness 邊界卡缺少欄位（角色執行模型／硬邊界）");
+    }
+    if ((await page.locator(".chat-input-wrap .assistant-model-trigger").count()) < 1) {
+      throw new Error("Harness 底部 composer 缺少 AI 助理模型選擇器");
     }
     const quickLabels = await page.locator(".quick-chip").allInnerTexts();
     const staleQuick = quickLabels.filter((label) => /沒磨豆機|大包豆子|99 元|超商聯名/.test(label));
@@ -616,20 +615,20 @@ async function main(): Promise<void> {
     if (!fs.readFileSync(configPath, "utf8").includes("# e2e 註解保留驗證")) {
       throw new Error("M10A 寫回設定時未保留 YAML 註解");
     }
-    const assistantOptions = await page.locator("#setup-assistant-model-picker-model option").allTextContents();
-    if (!assistantOptions.some((text) => text.includes("DeepSeek E2E Extra"))) {
-      throw new Error("新增供應商後，已選模型未出現在助理模型選擇器");
+    // AI 助理模型設定位置：右側 AI 工作區底部 composer（與 DSH 相同），不在 Setup 頁。
+    if ((await page.locator('[data-testid="setup-assistant-model"]').count()) > 0) {
+      throw new Error("AI 助理模型設定不應留在 Setup 頁");
     }
-    if ((await page.locator('[data-testid="setup-assistant-model"]').count()) < 1) {
-      throw new Error("Setup 缺少 AI 工作區助理模型區塊");
-    }
-    const assistantSectionText = await page.locator('[data-testid="setup-assistant-model"]').innerText();
-    if (
-      !assistantSectionText.includes("AI 工作區助理") ||
-      !assistantSectionText.includes("不影響任何角色執行模型")
-    ) {
-      throw new Error("Setup AI 工作區助理模型區塊文案不完整");
-    }
+    const assistantTrigger = page.locator(".assistant-model-trigger");
+    await assistantTrigger.waitFor({ state: "visible", timeout: 8000 });
+    await assistantTrigger.click();
+    await page.locator(".assistant-model-menu-row", { hasText: "模型" }).first().click();
+    await page.locator(".assistant-model-option", { hasText: "DeepSeek E2E Extra" }).click();
+    await page.waitForFunction(
+      () => document.querySelector(".assistant-model-trigger")?.textContent?.includes("DeepSeek E2E Extra"),
+      null,
+      { timeout: 8000 },
+    );
     await page.screenshot({ path: path.join(shotsDir, "08-setup-provider-center.png") });
 
     // Team 角色編輯：明確 model binding（無跟隨全域選項）、能力提示與跳轉

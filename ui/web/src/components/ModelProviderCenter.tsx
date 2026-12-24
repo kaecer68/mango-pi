@@ -774,51 +774,6 @@ export function ModelProviderCenter({
         </button>
       )}
 
-      <section
-        className="card provider-assistant"
-        id="assistant-model-section"
-        data-testid="setup-assistant-model"
-        ref={assistantRef as any}
-        tabIndex={-1}
-      >
-        <div className="provider-assistant-head">
-          <div>
-            <h2>AI 工作區助理</h2>
-            <p className="tiny">只用於右側 AI 工作區對話，不影響任何角色執行模型。要檢視或修改圖片成品時，請選具備視覺能力的模型。</p>
-          </div>
-          <span className="tiny provider-assistant-saved">
-            {snapshot?.assistant_model.configured
-              ? `已儲存：${snapshot.assistant_model.provider}/${snapshot.assistant_model.model}`
-              : "尚未設定"}
-          </span>
-        </div>
-        {assistantError && <div className="banner banner-red"><span>{assistantError}</span></div>}
-        {assistantNotice && <div className="banner banner-green"><span>{assistantNotice}</span></div>}
-        {(snapshot?.enabled_llm_models.length ?? 0) > 0 ? (
-          <div className="provider-assistant-form">
-            <div className="provider-assistant-picker">
-              <ModelBindingPicker
-                id="setup-assistant-model-picker"
-                label="AI 工作區助理模型"
-                options={snapshot?.enabled_llm_models ?? []}
-                value={assistantDraft}
-                onChange={(next) => setAssistantDraft(next)}
-              />
-            </div>
-            <button
-              type="button"
-              className="btn btn-grad btn-sm"
-              onClick={() => void saveAssistant()}
-              disabled={assistantBusy || !assistantDraft}
-            >
-              {assistantBusy ? "儲存中…" : "儲存"}
-            </button>
-          </div>
-        ) : (
-          <div className="provider-inline-note">請先新增供應商並挑選模型。</div>
-        )}
-      </section>
-
       {deleteTarget && (
         <div className="backdrop center-modal" role="presentation">
           <div className="modal provider-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="delete-provider-title">

@@ -7,10 +7,10 @@ import type {
 } from "../../../shared/types";
 import { ApiError, api } from "./api";
 import { useWorkspace } from "./WorkspaceContext";
-import { Link, usePathname } from "./router";
+import { usePathname } from "./router";
 import { IClose, ISend, ITrash } from "./icons3";
+import { AssistantModelSelect } from "./components/AssistantModelSelect";
 import {
-  ASSISTANT_MODEL_SETUP_HREF,
   applyBlockReason,
   assistantModelDisplay,
   buildChatHistory,
@@ -860,42 +860,6 @@ export function HarnessChatRail() {
                 </div>
               )}
               <div className="harness-row">
-                <span className="harness-k">AI 助理模型</span>
-                <span className="harness-v" data-testid="harness-assistant-model">
-                  {assistantDisplay?.value ?? "—"}
-                </span>
-              </div>
-              {assistantDisplay && assistantDisplay.notes.length > 0 && (
-                <div
-                  className="harness-warn"
-                  data-testid="harness-assistant-model-warnings"
-                  role="status"
-                >
-                  {assistantDisplay.notes.map((note, index) => (
-                    <div key={index}>{note}</div>
-                  ))}
-                </div>
-              )}
-              <div className="harness-row">
-                <span className="harness-k">助理設定</span>
-                <span className="harness-v">
-                  <Link
-                    to={ASSISTANT_MODEL_SETUP_HREF}
-                    className="harness-link"
-                    onClick={() => {
-                      if (pathname === "/setup") {
-                        window.setTimeout(
-                          () => window.dispatchEvent(new Event("mango-setup-focus")),
-                          0,
-                        );
-                      }
-                    }}
-                  >
-                    前往 Setup 設定 AI 工作區助理模型
-                  </Link>
-                </span>
-              </div>
-              <div className="harness-row">
                 <span className="harness-k">回應模式</span>
                 <span className="harness-v">
                   {responderMode === "model" ? "模型（model）" : "離線規則（offline_rules）"}
@@ -1077,7 +1041,7 @@ export function HarnessChatRail() {
         </div>
 
         <div className="chat-input-wrap">
-          <div className="chat-input-row">
+          <div className="chat-input-box">
             <textarea
               ref={textareaRef}
               value={input}
@@ -1094,18 +1058,20 @@ export function HarnessChatRail() {
               disabled={!contextReady || contextLoading}
               rows={2}
             />
-            <button
-              type="button"
-              className="btn btn-grad"
-              style={{ height: 44 }}
-              onClick={() => void send()}
-              disabled={busy || !contextReady || contextLoading || !input.trim()}
-              aria-busy={busy}
-              title="送出 (⌘/Ctrl+Enter)"
-              aria-label="送出訊息"
-            >
-              <ISend width={14} height={14} /> 送出
-            </button>
+            <div className="chat-input-footer">
+              <AssistantModelSelect warnings={assistantDisplay?.notes ?? []} />
+              <button
+                type="button"
+                className="btn btn-grad chat-send-btn"
+                onClick={() => void send()}
+                disabled={busy || !contextReady || contextLoading || !input.trim()}
+                aria-busy={busy}
+                title="送出 (⌘/Ctrl+Enter)"
+                aria-label="送出訊息"
+              >
+                <ISend width={14} height={14} /> 送出
+              </button>
+            </div>
           </div>
         </div>
       </aside>
