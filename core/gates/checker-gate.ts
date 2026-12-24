@@ -29,6 +29,8 @@ export interface CheckerGateOptions {
   skillMethodology: string;
   brandNonNegotiables: string;
   model: Model<any>;
+  /** checker 角色自己的 model_binding thinking（SSOT §9.2；缺省 off）。 */
+  thinkingLevel?: import("@mariozechner/pi-agent-core").ThinkingLevel;
   schema: Record<string, unknown>;
   upstreamContracts: Record<string, unknown>;
   currentContract: Record<string, unknown>;
@@ -143,6 +145,7 @@ export async function runCheckerGate(options: CheckerGateOptions): Promise<Check
     pricing: options.pricing,
     breakerConfig: options.breakerConfig,
     contractState,
+    thinkingLevel: options.thinkingLevel,
     attachments: options.attachments,
     onEvent: options.onEvent,
     abortSignal: options.abortSignal,

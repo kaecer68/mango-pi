@@ -158,7 +158,7 @@ export function loadMktConfig(configPath?: string): MktConfig {
   return parseConfigFile(defaultFile, "預設設定檔");
 }
 
-function providerDefaults(provider: string): { api: Api; baseUrl: string } {
+export function providerDefaults(provider: string): { api: Api; baseUrl: string } {
   switch (provider) {
     case "anthropic":
       return { api: "anthropic-messages", baseUrl: "https://api.anthropic.com" };
@@ -193,10 +193,10 @@ function providerDefaults(provider: string): { api: Api; baseUrl: string } {
   }
 }
 
-function fallbackModel(
+export function fallbackModel(
   provider: string,
   modelId: string,
-  entry?: ModelAliasConfig,
+  entry?: { api?: Api; baseUrl?: string },
 ): Model<any> {
   const defaults = providerDefaults(provider);
   const api: Api = entry?.api ?? defaults.api;

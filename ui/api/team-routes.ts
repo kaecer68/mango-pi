@@ -37,6 +37,7 @@ import type {
   RoleMetricsResponse,
   RoleSummary,
 } from "../../shared/types";
+import { normalizeModelBinding } from "../../shared/model-binding";
 
 const REVIEWER_LOCKED = ["write_draft", "bash", "edit"];
 
@@ -97,6 +98,7 @@ function roleSummaryFromDisk(
     has_override: result.hasOverride,
     default_model_alias:
       typeof profile.default_model_alias === "string" ? profile.default_model_alias : undefined,
+    model_binding: normalizeModelBinding((profile as Record<string, unknown>).model_binding),
     default_max_turns:
       typeof profile.default_max_turns === "number" ? profile.default_max_turns : undefined,
     ref_vlm_optional: profile.ref_vlm_optional === true,
@@ -300,6 +302,22 @@ export function registerTeamRoutes(app: Hono, deps: ApiDeps): void {
     if (!info.baseExists && !info.customExists) {
       throw apiError(404, `找不到角色：${roleRef}`, "NOT_FOUND");
     }
+    if (patch.model_binding !== undefined) {
+      if (patch.model_binding === null) {
+        throw apiError(
+          400,
+          "角色必須有明確 model_binding，不可清除（SSOT §9.1）",
+          "MODEL_BINDING_REQUIRED",
+        );
+      }
+      if (!normalizeModelBinding(patch.model_binding)) {
+        throw apiError(
+          400,
+          "model_binding 需要非空 provider 與 model（thinking/max_tokens 選填）",
+          "INVALID_MODEL_BINDING",
+        );
+      }
+    }
     const effectiveBefore = loadEffectiveRoleProfile(deps.registryDir, roleRef, tenantDir);
     const effectiveProfile = effectiveBefore.profile as unknown as Record<string, unknown>;
     const reviewer = isReviewerRole(roleRef, effectiveProfile);
@@ -401,6 +419,14 @@ export function registerTeamRoutes(app: Hono, deps: ApiDeps): void {
     if (!fs.existsSync(path.join(deps.registryDir, "schemas", schemaName))) {
       throw apiError(400, `找不到 schema：${schemaName}`, "SCHEMA_NOT_FOUND");
     }
+    const modelBinding = normalizeModelBinding(body.model_binding);
+    if (!modelBinding) {
+      throw apiError(
+        400,
+        "建立角色需要明確 model_binding（provider/model；thinking/max_tokens 選填）；角色不跟隨全域模型（SSOT §9.1）",
+        "MODEL_BINDING_REQUIRED",
+      );
+    }
     const displayName = pickString(body.display_name, body.name) ?? slug;
     const allowed = Array.isArray(body.allowed_tools) ? stringArray(body.allowed_tools) : [];
     const mustUse = Array.isArray(body.must_use_tools)
@@ -442,6 +468,7 @@ export function registerTeamRoutes(app: Hono, deps: ApiDeps): void {
       schema: schemaName,
       skills,
       default_model_alias: pickString(body.default_model_alias) ?? "balanced",
+      model_binding: modelBinding,
       default_max_turns:
         typeof body.default_max_turns === "number" && Number.isFinite(body.default_max_turns)
           ? body.default_max_turns

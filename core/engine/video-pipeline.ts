@@ -8,11 +8,10 @@ import { createContractState, createContractTools } from "../runtime/contract-to
 import {
   runIsolatedRole,
   loadMktConfig,
-  resolveModelAlias,
-  resolveAliasThinking,
   defaultMangoPiDir,
   type MktConfig,
 } from "../runtime/agent-factory";
+import { resolveBinding, resolveRoleModelBinding } from "../runtime/model-binding";
 import { composeSkills } from "../runtime/skill-composer";
 import { loadPricingTable, type PricingTable, type CircuitBreakerConfig } from "../runtime/circuit-breaker";
 import { runCheckerGate } from "../gates/checker-gate";
@@ -149,17 +148,24 @@ export class VideoPipelineEngine {
     return { db, close: () => db.close() };
   }
 
-  private resolveModel(): { model: Model<any>; thinking: ReturnType<typeof resolveAliasThinking>; label: string } {
+  /**
+   * 單一 resolver 收口（SSOT §9.2）：video-director / brief-auditor / vlm-visual-qa
+   * 各以自己的 model_binding 執行；modelOverride（測試注入）優先。
+   */
+  private resolveRoleModel(roleRef: string, tenantId: string): ReturnType<typeof resolveBinding> {
     if (this.modelOverride) {
       return {
         model: this.modelOverride,
         thinking: "off",
         label: `${this.modelOverride.provider}/${this.modelOverride.id}`,
+        binding: {
+          provider: this.modelOverride.provider,
+          model: this.modelOverride.id,
+        },
       };
     }
-    const alias = this.mktConfig.defaults?.model_alias ?? "reasoning-high";
-    const model = resolveModelAlias(alias, this.mktConfig);
-    return { model, thinking: resolveAliasThinking(alias, this.mktConfig), label: `${model.provider}/${model.id}` };
+    const profile = loadRoleProfile(this.registryDir, roleRef, this.workspace.tenantDir(tenantId));
+    return resolveRoleModelBinding(roleRef, profile, this.mktConfig);
   }
 
   private loadState(campaignDir: string): VideoState | null {
@@ -289,7 +295,7 @@ export class VideoPipelineEngine {
     const checkerOverlay = loadRoleOverlay(this.registryDir, "reviewers/brief-auditor");
     const checkerSkills = this.composeRoleSkills("reviewers/brief-auditor", ["image"], state.tenant_id);
     const reviewSchema = loadSchemaFile(this.registryDir, "review_verdict.schema.json");
-    const modelInfo = this.resolveModel();
+    const makerModelInfo = this.resolveRoleModel("video-director", state.tenant_id);
     const breakerConfig: CircuitBreakerConfig = {
       maxTurns: tenant.default_budget?.max_turns ?? 8,
       maxTokens: tenant.default_budget?.max_tokens ?? 150000,
@@ -328,7 +334,7 @@ export class VideoPipelineEngine {
       ].join("\n");
       const run = await runIsolatedRole({
         roleId: "video-director",
-        model: modelInfo.model,
+        model: makerModelInfo.model,
         tools: bundle.tools,
         userPrompt: prompt,
         brandNonNegotiables,
@@ -338,13 +344,13 @@ export class VideoPipelineEngine {
         pricing: this.pricing,
         breakerConfig,
         contractState,
-        thinkingLevel: modelInfo.thinking,
+        thinkingLevel: makerModelInfo.thinking,
       });
       db?.recordUsage({
         campaign_id: state.campaign_id,
         role_id: "video-director",
-        provider: modelInfo.model.provider,
-        model: modelInfo.model.id,
+        provider: makerModelInfo.model.provider,
+        model: makerModelInfo.model.id,
         input_tokens: run.circuit.inputTokens,
         cached_tokens: run.circuit.cachedTokens,
         output_tokens: run.circuit.outputTokens,
@@ -353,7 +359,7 @@ export class VideoPipelineEngine {
       trace.log({
         run_id: `${state.campaign_id}:video:v1:maker:${attempt}:${Date.now()}`,
         role_id: "video-director",
-        model: modelInfo.label,
+        model: makerModelInfo.label,
         skill_hashes: composed.hashes,
         input_hashes: {},
         turns: run.turns,
@@ -374,6 +380,8 @@ export class VideoPipelineEngine {
       const narrative = run.contract.data as Record<string, any>;
       sandbox.writeJson(artifactRel, narrative);
       const narrativeHash = sandbox.sha256(sandbox.readText(artifactRel));
+      // Checker 使用自己的 model_binding，不得沿用 maker 模型（SSOT §9.2）。
+      const checkerModelInfo = this.resolveRoleModel("reviewers/brief-auditor", state.tenant_id);
       const checker = await runCheckerGate({
         sandbox,
         roleId: "reviewers/brief-auditor",
@@ -381,7 +389,8 @@ export class VideoPipelineEngine {
         roleOverlay: checkerOverlay,
         skillMethodology: checkerSkills.combinedContent,
         brandNonNegotiables,
-        model: modelInfo.model,
+        model: checkerModelInfo.model,
+        thinkingLevel: checkerModelInfo.thinking,
         schema: reviewSchema,
         upstreamContracts: context as Record<string, unknown>,
         currentContract: narrative,
@@ -394,8 +403,8 @@ export class VideoPipelineEngine {
       db?.recordUsage({
         campaign_id: state.campaign_id,
         role_id: "reviewers/brief-auditor",
-        provider: modelInfo.model.provider,
-        model: modelInfo.model.id,
+        provider: checkerModelInfo.model.provider,
+        model: checkerModelInfo.model.id,
         input_tokens: checker.run.circuit.inputTokens,
         cached_tokens: checker.run.circuit.cachedTokens,
         output_tokens: checker.run.circuit.outputTokens,
@@ -404,7 +413,7 @@ export class VideoPipelineEngine {
       trace.log({
         run_id: `${state.campaign_id}:video:v1:checker:${attempt}:${Date.now()}`,
         role_id: "reviewers/brief-auditor",
-        model: modelInfo.label,
+        model: checkerModelInfo.label,
         skill_hashes: checkerSkills.hashes,
         input_hashes: { [artifactRel]: narrativeHash },
         turns: checker.run.turns,
@@ -456,7 +465,9 @@ export class VideoPipelineEngine {
     const vlmSkills = this.composeRoleSkills("reviewers/vlm-visual-qa", ["image"], state.tenant_id);
     const reviewSchema = loadSchemaFile(this.registryDir, "review_verdict.schema.json");
     const qaSchema = loadSchemaFile(this.registryDir, "visual_qa_verdict.schema.json");
-    const modelInfo = this.resolveModel();
+    const makerModelInfo = this.resolveRoleModel("video-director", state.tenant_id);
+    const checkerModelInfo = this.resolveRoleModel("reviewers/brief-auditor", state.tenant_id);
+    const vlmModelInfo = this.resolveRoleModel("reviewers/vlm-visual-qa", state.tenant_id);
     const breakerConfig: CircuitBreakerConfig = {
       maxTurns: tenant.default_budget?.max_turns ?? 8,
       maxTokens: tenant.default_budget?.max_tokens ?? 150000,
@@ -498,7 +509,7 @@ export class VideoPipelineEngine {
     ].join("\n");
     const run = await runIsolatedRole({
       roleId: "video-director",
-      model: modelInfo.model,
+      model: makerModelInfo.model,
       tools: bundle.tools,
       userPrompt: prompt,
       brandNonNegotiables,
@@ -508,13 +519,13 @@ export class VideoPipelineEngine {
       pricing: this.pricing,
       breakerConfig,
       contractState,
-      thinkingLevel: modelInfo.thinking,
+      thinkingLevel: makerModelInfo.thinking,
     });
     db?.recordUsage({
       campaign_id: state.campaign_id,
       role_id: "video-director",
-      provider: modelInfo.model.provider,
-      model: modelInfo.model.id,
+      provider: makerModelInfo.model.provider,
+      model: makerModelInfo.model.id,
       input_tokens: run.circuit.inputTokens,
       cached_tokens: run.circuit.cachedTokens,
       output_tokens: run.circuit.outputTokens,
@@ -523,7 +534,7 @@ export class VideoPipelineEngine {
     trace.log({
       run_id: `${state.campaign_id}:video:v2:maker:${Date.now()}`,
       role_id: "video-director",
-      model: modelInfo.label,
+      model: makerModelInfo.label,
       skill_hashes: composed.hashes,
       input_hashes: {},
       turns: run.turns,
@@ -545,6 +556,7 @@ export class VideoPipelineEngine {
     sandbox.writeJson(artifactRel, storyboard);
     const storyboardHash = sandbox.sha256(sandbox.readText(artifactRel));
 
+    // Checker 使用自己的 model_binding，不得沿用 maker 模型（SSOT §9.2）。
     const checker = await runCheckerGate({
       sandbox,
       roleId: "reviewers/brief-auditor",
@@ -552,7 +564,8 @@ export class VideoPipelineEngine {
       roleOverlay: checkerOverlay,
       skillMethodology: checkerSkills.combinedContent,
       brandNonNegotiables,
-      model: modelInfo.model,
+      model: checkerModelInfo.model,
+      thinkingLevel: checkerModelInfo.thinking,
       schema: reviewSchema,
       upstreamContracts: { narrative, ...(context as Record<string, unknown>) },
       currentContract: storyboard,
@@ -565,8 +578,8 @@ export class VideoPipelineEngine {
     db?.recordUsage({
       campaign_id: state.campaign_id,
       role_id: "reviewers/brief-auditor",
-      provider: modelInfo.model.provider,
-      model: modelInfo.model.id,
+      provider: checkerModelInfo.model.provider,
+      model: checkerModelInfo.model.id,
       input_tokens: checker.run.circuit.inputTokens,
       cached_tokens: checker.run.circuit.cachedTokens,
       output_tokens: checker.run.circuit.outputTokens,
@@ -575,7 +588,7 @@ export class VideoPipelineEngine {
     trace.log({
       run_id: `${state.campaign_id}:video:v2:checker:${Date.now()}`,
       role_id: "reviewers/brief-auditor",
-      model: modelInfo.label,
+      model: checkerModelInfo.label,
       skill_hashes: checkerSkills.hashes,
       input_hashes: { [artifactRel]: storyboardHash },
       turns: checker.run.turns,
@@ -659,7 +672,8 @@ export class VideoPipelineEngine {
           roleOverlay: vlmOverlay,
           skillMethodology: vlmSkills.combinedContent,
           brandNonNegotiables,
-          model: modelInfo.model,
+          model: vlmModelInfo.model,
+          thinkingLevel: vlmModelInfo.thinking,
           schema: qaSchema,
           schemaName: "visual_qa_verdict.schema.json",
           upstreamContracts: { shot, storyboard_id: state.storyboard_id },
@@ -674,8 +688,8 @@ export class VideoPipelineEngine {
         db?.recordUsage({
           campaign_id: state.campaign_id,
           role_id: "reviewers/vlm-visual-qa",
-          provider: modelInfo.model.provider,
-          model: modelInfo.model.id,
+          provider: vlmModelInfo.model.provider,
+          model: vlmModelInfo.model.id,
           input_tokens: qa.run.circuit.inputTokens,
           cached_tokens: qa.run.circuit.cachedTokens,
           output_tokens: qa.run.circuit.outputTokens,
@@ -684,7 +698,7 @@ export class VideoPipelineEngine {
         trace.log({
           run_id: `${state.campaign_id}:video:vlm:${shotId}:${frame.kind}:${Date.now()}`,
           role_id: "reviewers/vlm-visual-qa",
-          model: modelInfo.label,
+          model: vlmModelInfo.label,
           skill_hashes: vlmSkills.hashes,
           input_hashes: { [relPath]: fileHash },
           turns: qa.run.turns,

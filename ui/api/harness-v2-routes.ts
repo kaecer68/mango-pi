@@ -12,9 +12,12 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Hono } from "hono";
 import type {
+  AssistantModelBindingView,
+  HarnessAssistantModelView,
   HarnessProposalConfirmationV2,
   HarnessProposalTargetV2,
   HarnessProposalV2,
+  HarnessRoleExecutionModel,
   HarnessScopeV2,
   HarnessSnapshotV2,
   HarnessV2ApplyResponse,
@@ -33,6 +36,9 @@ import {
   type ResolvedHarnessScope,
 } from "../../shared/harness-scope";
 import { loadMktConfig } from "../../core/runtime/agent-factory";
+import { peekAssistantModelBinding } from "../../core/runtime/model-binding";
+import { buildProviderCenterSnapshot } from "../../core/runtime/model-catalog";
+import { normalizeModelBinding } from "../../shared/model-binding";
 import { loadEffectivePipeline, loadEffectiveRoleProfile } from "../../core/engine/override-resolver";
 import { resolveEffectiveHarness } from "../../core/runtime/harness-assembler";
 import { sha256Text } from "../../core/runtime/yaml-guard";
@@ -243,6 +249,137 @@ const VIRTUAL_ROLE_NAMES: Record<string, string> = {
   "asset-indexer": "素材入庫執行器",
 };
 
+/** 視覺工作區（SSOT §9.3）：助理需要看圖／檢視成品。 */
+const VISUAL_SCOPE_STAGE_IDS = new Set(["S4_CREATIVE", "S5_PRODUCTION"]);
+const VISUAL_SCOPE_ROLE_IDS = new Set([
+  "art-director",
+  "video-director",
+  "visual-production",
+  "asset-indexer",
+]);
+
+function isVisualScope(scope: ResolvedHarnessScope): boolean {
+  return (
+    (scope.stageId !== null && VISUAL_SCOPE_STAGE_IDS.has(scope.stageId)) ||
+    (scope.roleId !== null && VISUAL_SCOPE_ROLE_IDS.has(scope.roleId))
+  );
+}
+
+/** AI 工作區助理模型檢視（獨立全域 binding；SSOT §9.3）。 */
+function assistantModelViewFor(deps: ApiDeps): HarnessAssistantModelView {
+  let centerView: AssistantModelBindingView | undefined;
+  try {
+    centerView = buildProviderCenterSnapshot({
+      ...(deps.configPath ? { configPath: deps.configPath } : {}),
+      ...(deps.credentialsPath ? { credentialsPath: deps.credentialsPath } : {}),
+      ...(deps.modelCatalogCachePath
+        ? { modelCatalogCachePath: deps.modelCatalogCachePath }
+        : {}),
+      ...(deps.providerCenterEnv ? { env: deps.providerCenterEnv } : {}),
+    }).assistant_model;
+  } catch {
+    centerView = undefined;
+  }
+  if (!centerView || !centerView.configured) {
+    const peeked = (() => {
+      try {
+        return peekAssistantModelBinding(loadMktConfig(deps.configPath));
+      } catch {
+        return undefined;
+      }
+    })();
+    return {
+      provider: peeked?.provider ?? "",
+      model: peeked?.model ?? "",
+      thinking: peeked?.thinking ?? "off",
+      configured: false,
+      credential_ready: false,
+      vision_ready: false,
+      capabilities: [],
+      missing_reason:
+        "尚未設定 AI 工作區助理模型（assistant_model）；請至「設定 → 模型與供應商 → AI 工作區助理模型」選擇模型。",
+    };
+  }
+  const view: HarnessAssistantModelView = {
+    provider: centerView.provider,
+    model: centerView.model,
+    thinking: centerView.thinking,
+    configured: true,
+    credential_ready: centerView.credential_ready,
+    vision_ready: centerView.vision_ready,
+    capabilities: centerView.capabilities,
+  };
+  if (!centerView.credential_ready) {
+    view.missing_reason = `助理模型 ${centerView.provider}/${centerView.model} 的 API 金鑰未就緒；請先於設定中心儲存金鑰。`;
+  }
+  return view;
+}
+
+/** 此 scope 的「角色執行模型」：角色 → 明確 model_binding；virtual → stage/pipeline alias fallback。 */
+function roleExecutionModelFor(
+  deps: ApiDeps,
+  scope: ResolvedHarnessScope,
+  facts: GatheredFacts,
+): { execution: HarnessRoleExecutionModel | null; warnings: string[] } {
+  const warnings: string[] = [];
+  if (scope.actorType === "virtual") {
+    const source: HarnessRoleExecutionModel["source"] =
+      scope.model.source === "stage"
+        ? "stage_alias"
+        : scope.model.source === "pipeline"
+          ? "pipeline_alias"
+          : scope.model.source === "config"
+            ? "config_alias"
+            : "none";
+    return {
+      execution: {
+        role_id: scope.roleId,
+        provider: null,
+        model: null,
+        resolved:
+          source === "none" ? null : `alias:${scope.model.resolved}`,
+        source,
+      },
+      warnings,
+    };
+  }
+  if (scope.actorType !== "role" || !scope.roleId || !facts.tenantDir) {
+    return { execution: null, warnings };
+  }
+  let profile: Record<string, unknown> = {};
+  try {
+    profile = loadEffectiveRoleProfile(deps.registryDir, scope.roleId, facts.tenantDir)
+      .profile as unknown as Record<string, unknown>;
+  } catch {
+    warnings.push(`角色執行模型：找不到角色 profile（${scope.roleId}）。`);
+    return {
+      execution: { role_id: scope.roleId, provider: null, model: null, resolved: null, source: "none" },
+      warnings,
+    };
+  }
+  const binding = normalizeModelBinding(profile.model_binding);
+  if (!binding) {
+    warnings.push(
+      `角色「${scope.roleId}」尚未設定明確模型綁定（model_binding）；請至 Team 角色設定選擇模型（不再跟隨全域模型）。`,
+    );
+    return {
+      execution: { role_id: scope.roleId, provider: null, model: null, resolved: null, source: "none" },
+      warnings,
+    };
+  }
+  return {
+    execution: {
+      role_id: scope.roleId,
+      provider: binding.provider,
+      model: binding.model,
+      ...(binding.thinking ? { thinking: binding.thinking } : {}),
+      resolved: `${binding.provider}/${binding.model}`,
+      source: "role_binding",
+    },
+    warnings,
+  };
+}
+
 function buildV2Snapshot(deps: ApiDeps, scope: ResolvedHarnessScope, facts: GatheredFacts): HarnessSnapshotV2 {
   const brandDir =
     scope.brand && facts.tenantDir
@@ -286,6 +423,28 @@ function buildV2Snapshot(deps: ApiDeps, scope: ResolvedHarnessScope, facts: Gath
       // harness 設定無效時不阻擋 snapshot
     }
   }
+  const roleExecution = roleExecutionModelFor(deps, scope, facts);
+  const assistantView = assistantModelViewFor(deps);
+  const assistantWarnings: string[] = [];
+  if (!assistantView.configured) {
+    assistantWarnings.push(
+      assistantView.missing_reason ??
+        "尚未設定 AI 工作區助理模型（assistant_model）。",
+    );
+  } else if (!assistantView.credential_ready) {
+    assistantWarnings.push(
+      assistantView.missing_reason ?? "助理模型 API 金鑰未就緒。",
+    );
+  }
+  if (
+    isVisualScope(scope) &&
+    assistantView.configured &&
+    !assistantView.vision_ready
+  ) {
+    assistantWarnings.push(
+      "目前助理模型不支援視覺，無法檢視圖片成品；請改用具 vision 能力的模型（SSOT §9.3）。",
+    );
+  }
   return {
     role_id: scope.roleId,
     role_name: roleName,
@@ -293,6 +452,10 @@ function buildV2Snapshot(deps: ApiDeps, scope: ResolvedHarnessScope, facts: Gath
     page: scope.page,
     stage_id: scope.stageId,
     model: scope.model,
+    role_execution_model: roleExecution.execution,
+    assistant_model: assistantView,
+    assistant_warnings: assistantWarnings,
+    model_warnings: roleExecution.warnings,
     locked_truths: lockedTruths,
     hard_boundaries: hardBoundaries,
     active_skills: activeSkills,

@@ -141,3 +141,58 @@ MANGO-PI 的右側 AI 欄不同於一般無邊界對話框：
   5. **`simplifier`（極簡圖解／四格漫畫拆解）**：將複雜資訊壓縮成一眼看懂的步驟或四格分鏡。
 - **反重複記憶庫（Anti-Fatigue Ledger）**：長在 **Assets** 資產樹上，記錄每份產出的 `pillar`、`target_scene_id`、`selling_axis`、`perspective_lens` 與 `topic_fingerprint`；後續週期產出前，系統自動將近 **14 天已使用題材**注入 Exclude List，硬性防止重複。
 - **時事借勢（Newsjacking）原則**：對齊 David Meerman Scott 黃金窗口原則——**只在熱點起漲期切入，嚴禁消費天災或人倫悲劇**。熱點僅作為搶奪前 3 秒停頓感的鉤子，正文必須將新聞翻譯成「對目標受眾明天生活的真實影響或情緒共鳴」以贏得認同，並直接產出**「借勢版故事母本」**，無縫接軌 8.5 的多載體派生資產樹。
+
+---
+
+## 九、模型綁定與路由 SSOT（Model Binding & Routing）
+
+> 2026-12-23 業主定案：角色模型與 AI 工作區助理模型必須分離；每個角色一律使用自己的明確模型設定，不允許「跟隨全域模型」的隱式繼承；模型能力提示必須可讀且可查外部最新資料。
+
+### 9.1 角色模型（Role Model Binding）
+- **每個可由 UI 選取的角色（含執行專家、審查官／Checker、自訂角色）都必須有自己的明確模型綁定**：
+  - `provider`（供應商 id）
+  - `model`（模型 id）
+  - `thinking`（若供應商／模型支援）
+  - `max_tokens`（選填）
+- **禁止角色 Follow Global／Inherit Global 模式**：不得在角色 UI 提供「跟隨全域模型」選項，也不得在執行時因角色缺少設定而默默回退到全域模型槽位。角色設定沒有明確模型時，UI 必須阻止儲存或顯示明確錯誤，執行路徑不得猜測。
+- 既有 5 個全域槽位（`reasoning-high`／`creative-copy`／`balanced`／`fast-cheap`／`vision-qa`）保留為 **設定範本（presets）**，可用於新建角色初始值或批次套用；套用後必須立即複製成該角色的明確 binding，之後與全域槽位**不再連動**。
+- 既有角色升級時，必須以當時可解析的有效模型一次性 materialize 成明確 binding；不保留 runtime 的 alias 繼承。
+
+### 9.2 單一模型解析器（Single Resolver）
+- 角色執行（maker、checker/reviewer、task、video、eval 等所有以角色身分執行的路徑）必須收斂到**同一個 model resolver**：
+  1. 讀取該角色 effective role profile 的明確 `model_binding`。
+  2. 使用該 binding 呼叫模型；不再讓 pipeline/stage 的 `model_alias` 覆蓋角色明確設定。
+  3. `pipeline/stage model_alias` 只作 **無角色 profile 的內部 virtual executor**（例如 visual-production／asset-indexer）的後備，不應用於 12 位 UI 角色。
+  4. 若角色缺少 `model_binding`，回傳明確錯誤（例如 `ROLE_MODEL_NOT_CONFIGURED`），不默默使用全域 alias。
+- **Checker/reviewer 使用自己的角色模型設定**，不得沿用 maker 模型；若 checker 角色未設定模型，阻止該 checker 執行並提示設定。
+- 視覺硬限制：`vlm-visual-qa` 及任何需要看圖的角色只能選擇具備 `vision` 能力的模型；UI 必須過濾或阻止不具備該能力的選擇。
+- 角色模型設定儲存於 tenant role override（保留 YAML 註解、樂觀鎖）；不得把 API key 寫入角色設定。
+
+### 9.3 AI 工作區助理模型（Harness Assistant Model）
+- 右側 AI 工作區必須有**獨立的全域 assistant model binding**（`assistant_model`），與所有角色執行模型完全分離。
+- Harness chat／responder 只使用 assistant model；不得使用當前角色、stage、pipeline 或全域角色槽位的模型設定。
+- 右側 Harness 卡必須清楚分別顯示：
+  - `角色執行模型`（目前 scope 的 role/executor model，若該 scope 有角色）
+  - `AI 助理模型`（assistant binding）
+  - 助理模型設定入口（連結至 Setup 助理模型區塊）
+- 美術設計／影音導演等視覺工作區需要助理看圖或檢視成品時，若 assistant model 不具備 `vision` 能力，UI 必須顯示明確提示（例如「目前助理模型不支援視覺，無法檢視圖片成品，請改用具 vision 能力的模型」），不得假裝已看圖。
+- assistant model 缺少設定或金鑰未就緒時，Harness 必須回傳明確繁中錯誤；不得偷偷改用角色模型。
+
+### 9.4 模型能力提示與外部連結
+- 模型能力不再只顯示 `text / reasoning / vision / image_gen`；UI 必須提供可讀的能力標籤與簡短用途提示，至少涵蓋以下分類（依模型目錄／供應商 metadata／保守推估填值，無資料時顯示「未標示」）：
+  - 模態／功能：`text` 文字、`reasoning` 推理、`vision` 視覺理解、`image_gen` 圖像生成、`video_gen` 影音生成、`audio` 音訊、`tool_calling` 工具呼叫／代理、`long_context` 長上下文、`structured_output` 結構化輸出
+  - 任務傾向：`coding` 程式、`frontend_ui` 前端介面、`zh_tw` 繁體中文、`creative_copy` 創意文案、`visual_design` 視覺設計、`video_storyboard` 影音腳本／分鏡、`strategy` 策略、`fast_cheap` 高速低成本
+- 能力標籤屬**選擇提示**，不代表評測保證；UI 必須註明並提供連往最新公開模型資訊的連結：
+  - Hugging Face Models：`https://huggingface.co/models`
+  - Ollama Library：`https://ollama.com/library`
+  - 可另附依模型名稱搜尋的連結（例如 HF search / Ollama search）。
+- 每個角色與 AI 助理的模型選擇器都必須顯示「這類角色／用途建議具備什麼能力」的簡短提示（例如文案：繁體中文／創意文案；視覺品檢：必須具備視覺；美術／影音：視覺／影音分鏡），避免使用者因不了解模型而卡住。
+- 模型目錄與 provider 設定仍是 capacity 的來源；自訂模型允許使用者補上 capability 標籤，但不允許偽造已完成能力驗證。
+
+### 9.5 UI 操作面（前端優先原則）
+- **Team → 角色設定**：唯一管理「此角色用什麼模型」的地方；每個角色顯示明確 provider/model、thinking、能力標籤與用途提示；不得出現「跟隨全域模型」選項；提供「重設／套用全域範本（複製後不再連動）」時必須明示是一般複製，不可誤導為繼承。
+- **Setup → 模型與供應商**：
+  - 管理供應商、金鑰、啟用模型清單與全域範本（presets）。
+  - 新增獨立「AI 工作區助理模型」區塊，使用同一個 model picker 元件與能力提示；與角色模型設定分離。
+- **右側 AI 工作區**：顯示角色執行模型與 AI 助理模型兩個獨立欄位；提供助理模型設定連結；若視覺工作缺少 vision 能力，顯示可行動的提示。
+- 所有模型選擇器共用同一元件／資料契約，避免 Team、Setup、Harness 各寫一套能力標籤與 fallback 規則。

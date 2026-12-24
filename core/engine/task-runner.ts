@@ -8,11 +8,10 @@ import { createContractState, createContractTools } from "../runtime/contract-to
 import {
   runIsolatedRole,
   loadMktConfig,
-  resolveModelAlias,
-  resolveAliasThinking,
   defaultMangoPiDir,
   type MktConfig,
 } from "../runtime/agent-factory";
+import { resolveBinding, resolveRoleModelBinding } from "../runtime/model-binding";
 import { composeSkills } from "../runtime/skill-composer";
 import { loadPricingTable, type PricingTable } from "../runtime/circuit-breaker";
 import {
@@ -160,26 +159,21 @@ export class TaskRunner {
     this.recordToCatalog = options.recordToCatalog !== false;
   }
 
-  private resolveTaskModel(task: TaskDefinition): {
-    model: Model<any>;
-    thinking: ReturnType<typeof resolveAliasThinking>;
-    label: string;
-  } {
+  /** Task 以 task.role 角色身分執行：一律使用該角色的明確 model_binding（SSOT §9.2）。 */
+  private resolveTaskModel(task: TaskDefinition, tenantDir?: string): ReturnType<typeof resolveBinding> {
     if (this.modelOverride) {
       return {
         model: this.modelOverride,
         thinking: "off",
         label: `${this.modelOverride.provider}/${this.modelOverride.id}`,
+        binding: {
+          provider: this.modelOverride.provider,
+          model: this.modelOverride.id,
+        },
       };
     }
-    const alias =
-      task.model_alias ?? this.mktConfig.defaults?.model_alias ?? "reasoning-high";
-    const model = resolveModelAlias(alias, this.mktConfig);
-    return {
-      model,
-      thinking: resolveAliasThinking(alias, this.mktConfig),
-      label: `${model.provider}/${model.id}`,
-    };
+    const profile = loadRoleProfile(this.registryDir, task.role, tenantDir);
+    return resolveRoleModelBinding(task.role, profile, this.mktConfig);
   }
 
   async runTask(options: RunTaskOptions): Promise<RunTaskResult> {
@@ -300,7 +294,7 @@ export class TaskRunner {
       homeSkillsDir: this.homeSkillsDir,
       names: skillsToLoad,
     });
-    const makerModel = this.resolveTaskModel(taskDef);
+    const makerModel = this.resolveTaskModel(taskDef, this.workspace.tenantDir(options.tenantId));
     const breakerConfig = {
       maxTurns: tenant.default_budget?.max_turns,
       maxTokens: tenant.default_budget?.max_tokens,

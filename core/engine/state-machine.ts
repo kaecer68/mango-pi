@@ -27,6 +27,10 @@ import {
   type MktConfig,
   type RoleExecutionEvent,
 } from "../runtime/agent-factory";
+import {
+  resolveBinding,
+  resolveRoleModelBinding,
+} from "../runtime/model-binding";
 import { composeSkills } from "../runtime/skill-composer";
 import { loadPricingTable, type PricingTable } from "../runtime/circuit-breaker";
 import { sanitizeErrorMessage } from "../runtime/error-sanitize";
@@ -949,7 +953,11 @@ export class CampaignEngine {
     return hashPaths(sandbox, paths);
   }
 
-  private resolveStageModel(stage: StageDefinition, pipeline: PipelineDefinition): {
+  /**
+   * Virtual executor（visual-production / asset-indexer 等無角色 profile 的內部執行器）：
+   * pipeline/stage model_alias 僅在此作 fallback（SSOT §9.2）。
+   */
+  private resolveExecutorStageModel(stage: StageDefinition, pipeline: PipelineDefinition): {
     model: Model<any>;
     thinking: ReturnType<typeof resolveAliasThinking>;
     label: string;
@@ -972,6 +980,45 @@ export class CampaignEngine {
       thinking: resolveAliasThinking(alias, this.mktConfig),
       label: `${model.provider}/${model.id}`,
     };
+  }
+
+  /** Maker：一律使用 stage 角色自己的明確 model_binding（SSOT §9.1/§9.2）。 */
+  private resolveMakerStageModel(
+    stage: StageDefinition,
+    tenantDir?: string,
+  ): ReturnType<typeof resolveBinding> {
+    if (this.modelOverride) {
+      return {
+        model: this.modelOverride,
+        thinking: "off",
+        label: `${this.modelOverride.provider}/${this.modelOverride.id}`,
+        binding: {
+          provider: this.modelOverride.provider,
+          model: this.modelOverride.id,
+        },
+      };
+    }
+    const profile = this.resolveRoleProfile(stage.role, tenantDir);
+    return resolveRoleModelBinding(stage.role, profile, this.mktConfig);
+  }
+
+  /** Checker/reviewer：使用 checker 角色自己的 model_binding，不得沿用 maker 模型（SSOT §9.2）。 */
+  private resolveCheckerModel(
+    checkerRole: string,
+    checkerProfile: { model_binding?: unknown } | null | undefined,
+  ): ReturnType<typeof resolveBinding> {
+    if (this.modelOverride) {
+      return {
+        model: this.modelOverride,
+        thinking: "off",
+        label: `${this.modelOverride.provider}/${this.modelOverride.id}`,
+        binding: {
+          provider: this.modelOverride.provider,
+          model: this.modelOverride.id,
+        },
+      };
+    }
+    return resolveRoleModelBinding(checkerRole, checkerProfile, this.mktConfig);
   }
 
   private buildStageUserPrompt(
@@ -1185,7 +1232,7 @@ export class CampaignEngine {
         state: contractState,
       });
       const prompt = this.buildStageUserPrompt(stageDef, state, sources, brand, localFeedback, sandbox);
-      const makerSpecial = this.resolveStageModel(stageDef, pipeline);
+      const makerSpecial = this.resolveMakerStageModel(stageDef, tenantDir);
       const warnStart = sandbox.warnings.length;
       const run = await runIsolatedRole({
         roleId: stageDef.role,
@@ -1444,6 +1491,8 @@ export class CampaignEngine {
           names: checkerSkills,
         });
         const checkerOverlay = this.resolveRoleOverlay(stageDef.checker_role, tenantDir);
+        // Checker 使用自己的 model_binding，不得沿用 maker 模型（SSOT §9.2）。
+        const checkerSpecial = this.resolveCheckerModel(stageDef.checker_role, checkerProfile);
         const reviewSchema = loadSchemaFile(this.registryDir, "review_verdict.schema.json");
         const drafts: CheckerDraft[] = collectFilesFromPointers(contract, stageDef.pointer_fields).map(
           (p) => ({ path: p, content: sandbox.readText(p) }),
@@ -1458,7 +1507,8 @@ export class CampaignEngine {
           roleOverlay: checkerOverlay,
           skillMethodology: checkerComposed.combinedContent,
           brandNonNegotiables,
-          model: makerSpecial.model,
+          model: checkerSpecial.model,
+          thinkingLevel: checkerSpecial.thinking,
           schema: reviewSchema,
           upstreamContracts,
           currentContract: contract,
@@ -1473,8 +1523,8 @@ export class CampaignEngine {
         db?.recordUsage({
           campaign_id: state.campaign_id,
           role_id: stageDef.checker_role,
-          provider: makerSpecial.model.provider,
-          model: makerSpecial.model.id,
+          provider: checkerSpecial.model.provider,
+          model: checkerSpecial.model.id,
           input_tokens: checkerResult.run.circuit.inputTokens,
           cached_tokens: checkerResult.run.circuit.cachedTokens,
           output_tokens: checkerResult.run.circuit.outputTokens,
@@ -1485,7 +1535,7 @@ export class CampaignEngine {
           trace.log({
             run_id: `${state.campaign_id}:${stageDef.id}:checker:${attempt}:${Date.now()}`,
             role_id: stageDef.checker_role,
-            model: makerSpecial.label,
+            model: checkerSpecial.label,
             skill_hashes: checkerComposed.hashes,
             input_hashes: outputHashes,
             turns: checkerResult.run.turns,
@@ -1511,7 +1561,7 @@ export class CampaignEngine {
         trace.log({
           run_id: `${state.campaign_id}:${stageDef.id}:checker:${attempt}:${Date.now()}`,
           role_id: stageDef.checker_role,
-          model: makerSpecial.label,
+          model: checkerSpecial.label,
           skill_hashes: checkerComposed.hashes,
           input_hashes: outputHashes,
           turns: checkerResult.run.turns,
@@ -1651,7 +1701,7 @@ export class CampaignEngine {
       maxTokens: tenant.default_budget?.max_tokens,
       maxCostUsd: maxCostOverride ?? tenant.default_budget?.max_cost_usd,
     };
-    const stageSpecial = this.resolveStageModel(stageDef, pipeline);
+    const stageSpecial = this.resolveExecutorStageModel(stageDef, pipeline);
 
     if (stageDef.executor === "visual-production") {
       const brief = sources.byName["art_brief"]?.json as Record<string, unknown> | undefined;
@@ -2367,7 +2417,7 @@ export class CampaignEngine {
       maxTokens: tenant.default_budget?.max_tokens,
       maxCostUsd: tenant.default_budget?.max_cost_usd,
     };
-    const makerSpecial = this.resolveStageModel(stageDef, pipeline);
+    const makerSpecial = this.resolveMakerStageModel(stageDef, tenantDir);
     const contractState = createContractState();
     const contractBundle = createContractTools({
       sandbox,
@@ -2543,6 +2593,8 @@ export class CampaignEngine {
       names: checkerSkills,
     });
     const checkerOverlay = this.resolveRoleOverlay(checkerRole, tenantDir);
+    // Checker 使用自己的 model_binding，不得沿用 maker 模型（SSOT §9.2）。
+    const checkerSpecial = this.resolveCheckerModel(checkerRole, checkerProfile);
     const reviewSchema = loadSchemaFile(this.registryDir, "review_verdict.schema.json");
     const drafts_ = collectFilesFromPointers(mergedBrief, stageDef.pointer_fields)
       .filter((rel) => sandbox.exists(rel))
@@ -2566,7 +2618,8 @@ export class CampaignEngine {
       roleOverlay: checkerOverlay,
       skillMethodology: checkerComposed.combinedContent,
       brandNonNegotiables,
-      model: makerSpecial.model,
+      model: checkerSpecial.model,
+      thinkingLevel: checkerSpecial.thinking,
       schema: reviewSchema,
       upstreamContracts,
       currentContract: mergedBrief,
@@ -2594,7 +2647,7 @@ export class CampaignEngine {
     trace.log({
       run_id: `${state.campaign_id}:S4_CREATIVE:revise-checker:${Date.now()}`,
       role_id: checkerRole,
-      model: makerSpecial.label,
+      model: checkerSpecial.label,
       skill_hashes: checkerComposed.hashes,
       input_hashes: outputHashes,
       turns: checkerResult.run.turns,

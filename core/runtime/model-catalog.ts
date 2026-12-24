@@ -38,6 +38,7 @@ import {
   ValidationError,
 } from "./yaml-guard";
 import { sanitizeErrorMessage } from "./error-sanitize";
+import { normalizeModelBinding } from "../../shared/model-binding";
 
 export interface ProviderCenterOptions {
   configPath?: string;
@@ -60,6 +61,8 @@ export interface ProviderModelSeedCache {
   image_gen?: boolean;
   context_window?: number;
   max_tokens?: number;
+  /** 自訂／供應商標示的能力標籤（SSOT §9.4；自訂模型可補，不代表已驗證）。 */
+  capabilities?: string[];
 }
 
 export interface ModelCatalogCacheProvider {
@@ -231,10 +234,68 @@ export function saveModelCatalogCache(
   writeJsonAtomic(file, { version: 1, providers: cache.providers });
 }
 
+export interface ModelCapabilityFlags {
+  text: boolean;
+  reasoning: boolean;
+  vision: boolean;
+  image_gen: boolean;
+  video_gen: boolean;
+  audio: boolean;
+  tool_calling: boolean;
+  long_context: boolean;
+  structured_output: boolean;
+  coding: boolean;
+  frontend_ui: boolean;
+  zh_tw: boolean;
+  creative_copy: boolean;
+  visual_design: boolean;
+  video_storyboard: boolean;
+  strategy: boolean;
+  fast_cheap: boolean;
+  [label: string]: boolean | undefined;
+}
+
+/** 已知能力標籤的穩定輸出順序（其餘自訂標籤附加在後）。 */
+export const KNOWN_MODEL_CAPABILITIES: readonly string[] = [
+  "text",
+  "reasoning",
+  "vision",
+  "image_gen",
+  "video_gen",
+  "audio",
+  "tool_calling",
+  "long_context",
+  "structured_output",
+  "coding",
+  "frontend_ui",
+  "zh_tw",
+  "creative_copy",
+  "visual_design",
+  "video_storyboard",
+  "strategy",
+  "fast_cheap",
+];
+
+/**
+ * 保守模型家族提示：依模型 id 字樣推估任務傾向（SSOT §9.4），
+ * 不捏造精確 benchmark；有明確標示（vision/reasoning/...）時以標示為準。
+ */
+const FAMILY_HINT_PATTERNS: Array<[string, RegExp]> = [
+  ["fast_cheap", /flash|mini|haiku|lite|nano|gemma|turbo|8b|4b/i],
+  ["coding", /claude|gpt-|codex|deepseek|kimi|qwen|glm|gemini|sonnet|opus|\bo[134]\b/i],
+  ["frontend_ui", /claude|gpt-4|gpt-5|gemini/i],
+  ["zh_tw", /claude|gpt|gemini|deepseek|kimi|minimax|glm|qwen|sonnet|command/i],
+  ["creative_copy", /claude|gpt-4|gpt-5|gemini|deepseek|command/i],
+  ["structured_output", /claude|gpt-4|gpt-5|gemini|deepseek|glm|kimi|command/i],
+  ["tool_calling", /claude|gpt|gemini|deepseek|kimi|glm|qwen|minimax|command/i],
+  ["video_gen", /veo|sora|video|kling|runway|pika|\bwan\b|luma|hailuo/i],
+  ["audio", /audio|whisper|tts|voice|sonic/i],
+];
+
 export function inferCapabilities(
   providerId: string,
   rawModel: Record<string, any>,
-): { text: boolean; reasoning: boolean; vision: boolean; image_gen: boolean } {
+): ModelCapabilityFlags {
   const kind = getProviderDefinition(providerId)?.kind ?? "llm";
   const input = Array.isArray(rawModel?.input) ? rawModel.input.map(String) : [];
   const hasExplicitVision = rawModel?.vision !== undefined || input.length > 0;
@@ -252,33 +313,64 @@ export function inferCapabilities(
     !hasExplicitReasoning &&
     /reason|r1|\bo[134]\b|thinking|v4|m2\.7|m3|k2/i.test(modelId);
   const visionFlag = Boolean(rawModel?.vision) || input.includes("image") || inferredVision;
-  if (kind === "image") {
-    return {
-      text: false,
-      reasoning: false,
-      vision: false,
-      image_gen: rawModel?.image_gen === false ? false : true,
-    };
-  }
-  return {
+  const reasoningFlag = Boolean(rawModel?.reasoning) || inferredReasoning;
+  const flags: ModelCapabilityFlags = {
     text: input.length === 0 ? rawModel?.text !== false : input.includes("text"),
-    reasoning: Boolean(rawModel?.reasoning) || inferredReasoning,
+    reasoning: reasoningFlag,
     vision: visionFlag,
     image_gen: Boolean(rawModel?.image_gen),
+    video_gen: false,
+    audio: input.includes("audio"),
+    tool_calling: false,
+    long_context:
+      typeof rawModel?.context_window === "number" && rawModel.context_window >= 128_000,
+    structured_output: false,
+    coding: false,
+    frontend_ui: false,
+    zh_tw: false,
+    creative_copy: false,
+    visual_design: false,
+    video_storyboard: false,
+    strategy: false,
+    fast_cheap: false,
   };
+  if (kind === "image") {
+    flags.text = false;
+    flags.reasoning = false;
+    flags.vision = false;
+    flags.image_gen = rawModel?.image_gen === false ? false : true;
+    flags.visual_design = flags.image_gen;
+  } else {
+    // 任務傾向：保守家族提示（僅在未有明確標示時補）。
+    for (const [capability, pattern] of FAMILY_HINT_PATTERNS) {
+      if (!flags[capability] && pattern.test(modelId)) flags[capability] = true;
+    }
+    flags.visual_design = flags.visual_design || visionFlag;
+    flags.video_storyboard = flags.video_storyboard || (visionFlag && reasoningFlag);
+    flags.strategy = flags.strategy || reasoningFlag;
+    flags.long_context =
+      flags.long_context ||
+      (typeof rawModel?.context_window === "number" && rawModel.context_window >= 128_000);
+  }
+  // 自訂／供應商明確標示的能力標籤（SSOT §9.4：允許補上，不偽造驗證）。
+  if (Array.isArray(rawModel?.capabilities)) {
+    for (const label of rawModel.capabilities) {
+      if (typeof label === "string" && label.trim()) flags[label.trim()] = true;
+    }
+  }
+  return flags;
 }
 
-function capabilitiesList(flags: {
-  text: boolean;
-  reasoning: boolean;
-  vision: boolean;
-  image_gen: boolean;
-}): ProviderModelCapability[] {
+export function capabilitiesList(flags: ModelCapabilityFlags): ProviderModelCapability[] {
   const out: ProviderModelCapability[] = [];
-  if (flags.text) out.push("text");
-  if (flags.reasoning) out.push("reasoning");
-  if (flags.vision) out.push("vision");
-  if (flags.image_gen) out.push("image_gen");
+  for (const capability of KNOWN_MODEL_CAPABILITIES) {
+    if (flags[capability]) out.push(capability as ProviderModelCapability);
+  }
+  for (const [label, enabled] of Object.entries(flags)) {
+    if (enabled === true && !KNOWN_MODEL_CAPABILITIES.includes(label)) {
+      out.push(label as ProviderModelCapability);
+    }
+  }
   return out;
 }
 
@@ -338,6 +430,19 @@ function normalizeCustomModels(value: unknown): ProviderModelSeedCache[] {
       ...(typeof item.vision === "boolean" ? { vision: item.vision } : {}),
       ...(typeof item.reasoning === "boolean" ? { reasoning: item.reasoning } : {}),
       ...(typeof item.image_gen === "boolean" ? { image_gen: item.image_gen } : {}),
+      ...(Array.isArray(item.capabilities)
+        ? {
+            capabilities: item.capabilities
+              .filter((label): label is string => typeof label === "string" && label.trim().length > 0)
+              .map((label) => label.trim()),
+          }
+        : {}),
+      ...(typeof item.context_window === "number" && Number.isFinite(item.context_window)
+        ? { context_window: item.context_window }
+        : {}),
+      ...(typeof item.max_tokens === "number" && Number.isFinite(item.max_tokens)
+        ? { max_tokens: item.max_tokens }
+        : {}),
     }))
     .filter((item) => item.id);
 }
@@ -460,6 +565,44 @@ function credentialReadyFor(
   };
 }
 
+/** AI 工作區助理模型檢視（SSOT §9.3）：獨立全域 binding，不是角色槽位 alias。 */
+export function buildAssistantModelView(
+  parsed: Record<string, any>,
+  providerItems: ProviderSnapshotItem[],
+  options: ProviderCenterOptions,
+): import("../../shared/types").AssistantModelBindingView {
+  const binding = normalizeModelBinding(parsed.assistant_model);
+  if (!binding) {
+    return {
+      slot: "assistant",
+      label: "AI 工作區助理模型",
+      description: "右側 AI 工作區助理專用；與角色執行模型完全分離（SSOT §9.3）。",
+      provider: "",
+      model: "",
+      thinking: "off",
+      configured: false,
+      credential_ready: false,
+      vision_ready: false,
+      capabilities: [],
+    };
+  }
+  const credential = credentialReadyFor(binding.provider, options);
+  const capabilities = findModelCapabilities(providerItems, binding.provider, binding.model);
+  return {
+    slot: "assistant",
+    label: "AI 工作區助理模型",
+    description: "右側 AI 工作區助理專用；與角色執行模型完全分離（SSOT §9.3）。",
+    provider: binding.provider,
+    model: binding.model,
+    thinking: binding.thinking ?? "off",
+    ...(binding.max_tokens !== undefined ? { max_tokens: binding.max_tokens } : {}),
+    configured: true,
+    credential_ready: credential.ready,
+    vision_ready: capabilities.includes("vision"),
+    capabilities,
+  };
+}
+
 export function buildProviderCenterSnapshot(
   options: ProviderCenterOptions = {},
 ): ProviderCenterSnapshot {
@@ -542,6 +685,8 @@ export function buildProviderCenterSnapshot(
     } as ModelSlotBinding;
   });
 
+  const assistantModel = buildAssistantModelView(parsed, providers, options);
+
   const configuredAdapter =
     typeof parsed.image_adapter === "string" && parsed.image_adapter.trim()
       ? parsed.image_adapter.trim()
@@ -589,6 +734,7 @@ export function buildProviderCenterSnapshot(
     credentials_path_hint: resolveCredentialsPath(options.credentialsPath),
     providers,
     llm_slots: llmSlots,
+    assistant_model: assistantModel,
     image_slot: imageSlot,
     enabled_llm_models: enabledLlmModels,
     enabled_image_models: enabledImageModels,
@@ -759,12 +905,26 @@ export function updateModelSlots(
   const imageSlot = isPlainObject(payload.image_slot)
     ? (payload.image_slot as ImageSlotUpdateItem)
     : undefined;
-  if (updates.size === 0 && !imageSlot) {
+  const assistantSlot = isPlainObject(payload.assistant_model)
+    ? normalizeModelBinding(payload.assistant_model)
+    : undefined;
+  if (isPlainObject(payload.assistant_model) && !assistantSlot) {
+    throw new ValidationError("assistant_model 需要非空 provider 與 model");
+  }
+  if (updates.size === 0 && !imageSlot && !assistantSlot) {
     throw new ValidationError("沒有可更新的槽位");
   }
   const { rawAfter } = mutateCatalogConfig(options, payload.expected_sha256, (doc) => {
     for (const [alias, value] of updates) {
       doc.setIn(["model_aliases", alias], value);
+    }
+    if (assistantSlot) {
+      doc.set("assistant_model", {
+        provider: assistantSlot.provider,
+        model: assistantSlot.model,
+        ...(assistantSlot.thinking ? { thinking: assistantSlot.thinking } : {}),
+        ...(assistantSlot.max_tokens !== undefined ? { max_tokens: assistantSlot.max_tokens } : {}),
+      });
     }
     if (imageSlot) {
       const adapter = typeof imageSlot.adapter === "string" ? imageSlot.adapter.trim() : "";

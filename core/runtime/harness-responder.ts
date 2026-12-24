@@ -10,7 +10,12 @@
  */
 import { complete as piComplete } from "@mariozechner/pi-ai";
 import type { AssistantMessage, Context, Model } from "@mariozechner/pi-ai";
-import { loadMktConfig, resolveModelAlias } from "./agent-factory";
+import type { ModelBinding } from "../../shared/types";
+import { loadMktConfig, type MktConfig } from "./agent-factory";
+import {
+  readAssistantModelBinding,
+  resolveModelBinding,
+} from "./model-binding";
 import { resolveProviderApiKey } from "./credentials-store";
 import { sanitizeErrorMessage } from "./error-sanitize";
 
@@ -36,8 +41,13 @@ export interface HarnessResponderFactoryConfig {
   localMockOnly?: boolean;
   /** 注入 complete 實作（測試用）；預設 pi-ai complete。 */
   completeImpl?: CompleteFn;
-  /** 注入 model resolver（測試用）；預設 resolveModelAlias。 */
-  resolveModelImpl?: (alias: string) => Model<any>;
+  /**
+   * 注入 assistant binding 讀取（測試用）；預設 readAssistantModelBinding。
+   * Harness 助理只使用獨立全域 assistant_model（SSOT §9.3），不使用角色模型。
+   */
+  readAssistantBindingImpl?: (config: MktConfig) => ModelBinding;
+  /** 注入 model resolver（測試用）；預設 resolveModelBinding（明確 binding 直接解析）。 */
+  resolveModelImpl?: (binding: ModelBinding) => Model<any>;
 }
 
 export interface HarnessResponderHistoryItem {
@@ -265,8 +275,10 @@ export function createHarnessResponder(
   const env = config.env ?? {};
   const timeoutMs = config.timeoutMs ?? 60_000;
   const doComplete: CompleteFn = config.completeImpl ?? ((model, context, options) => piComplete(model, context, options));
+  const readAssistantBinding =
+    config.readAssistantBindingImpl ?? ((cfg: MktConfig) => readAssistantModelBinding(cfg));
   const resolveModel =
-    config.resolveModelImpl ?? ((alias: string) => resolveModelAlias(alias, loadMktConfig(config.configPath)));
+    config.resolveModelImpl ?? ((binding: ModelBinding) => resolveModelBinding(binding, loadMktConfig(config.configPath)));
   const stats = { calls: 0 };
 
   const responder = async (input: HarnessResponderV2Input): Promise<HarnessResponderV2Result> => {
@@ -274,11 +286,10 @@ export function createHarnessResponder(
     if (config.maxCalls !== undefined && stats.calls > config.maxCalls) {
       throw new Error(`harness responder 超過呼叫次數上限（maxCalls=${config.maxCalls}）`);
     }
-    const alias =
-      input.scope?.model?.resolved ??
-      (typeof input.harness?.model_alias === "string" ? input.harness.model_alias : undefined) ??
-      "balanced";
-    const model = resolveModel(alias);
+    // SSOT §9.3：Harness chat/responder 只使用獨立全域 assistant_model；
+    // 明確忽略 scope 角色模型／stage／pipeline／legacy alias，不得偷偷改用角色模型。
+    const assistantBinding = readAssistantBinding(loadMktConfig(config.configPath));
+    const model = resolveModel(assistantBinding);
     if (config.localMockOnly && !isLoopbackBaseUrl(model.baseUrl)) {
       throw new Error(
         `localMockOnly 模式拒絕非 loopback baseUrl：${model.baseUrl ?? "(unset)"}（provider=${model.provider}）`,

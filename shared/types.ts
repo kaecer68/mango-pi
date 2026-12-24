@@ -345,6 +345,8 @@ export interface RoleSummary {
   skills: string[];
   has_override: boolean;
   default_model_alias?: string;
+  /** legacy/相容欄位：runtime 角色執行不再使用（SSOT §9.1）。 */
+  model_binding?: ModelBinding;
   default_max_turns?: number;
   ref_vlm_optional?: boolean;
   internal_probe?: boolean;
@@ -369,6 +371,7 @@ export interface RoleProfileFields {
   description?: string;
   skills?: string[];
   default_model_alias?: string;
+  model_binding?: ModelBinding;
   default_max_turns?: number;
   ref_vlm_optional?: boolean;
   ref_vlm?: boolean;
@@ -582,6 +585,7 @@ export type RoleWriteScope = "tenant" | "engine";
 export interface RolePatchFields {
   display_name?: string;
   description?: string;
+  model_binding?: ModelBinding;
   default_model_alias?: string;
   default_max_turns?: number;
   ref_vlm_optional?: boolean;
@@ -622,6 +626,7 @@ export interface CustomRoleCreateRequest {
   schema?: string;
   stage?: string;
   skills?: string[];
+  model_binding?: ModelBinding;
   default_model_alias?: string;
   default_max_turns?: number;
   forbidden_tools?: string[];
@@ -828,10 +833,16 @@ export interface EvolutionAdoptResponse {
   applied?: Record<string, unknown>;
 }
 
+/** legacy v1 snapshot（相容保留；新 UI 請用 HarnessSnapshotV2）。 */
 export interface HarnessSnapshot {
   role_id: string;
   role_name: string;
   model_alias: string;
+  /**
+   * legacy v1 相容：responder 實際使用獨立全域 assistant_model（SSOT §9.3），
+   * 此欄僅為解析後顯示名（provider/model）；未設定時省略。
+   */
+  assistant_model?: string;
   locked_truths: string[];
   active_skills: string[];
   hard_boundaries: string[];
@@ -1190,7 +1201,26 @@ export interface ProductionManifestItemDto {
 
 export type ProviderKind = "llm" | "image";
 export type CredentialSource = "credentials" | "env" | "mmx_config" | "none";
-export type ProviderModelCapability = "text" | "reasoning" | "vision" | "image_gen";
+/** 能力標籤為選擇提示（SSOT §9.4），不代表評測保證；無資料時前端顯示「未標示」。 */
+export type ProviderModelCapability =
+  | "text"
+  | "reasoning"
+  | "vision"
+  | "image_gen"
+  | "video_gen"
+  | "audio"
+  | "tool_calling"
+  | "long_context"
+  | "structured_output"
+  | "coding"
+  | "frontend_ui"
+  | "zh_tw"
+  | "creative_copy"
+  | "visual_design"
+  | "video_storyboard"
+  | "strategy"
+  | "fast_cheap"
+  | (string & {});
 export type ProviderRefreshStrategy =
   | "openai_models"
   | "anthropic_models"
@@ -1222,6 +1252,8 @@ export interface ProviderCustomModelInput {
   vision?: boolean;
   reasoning?: boolean;
   image_gen?: boolean;
+  /** 自訂能力標籤（SSOT §9.4 允許使用者補上；不代表已完成能力驗證）。 */
+  capabilities?: string[];
   [key: string]: unknown;
 }
 
@@ -1244,6 +1276,17 @@ export interface ProviderSnapshotItem {
   requires_api_key: boolean;
   notes?: string;
   [key: string]: unknown;
+}
+
+/**
+ * 明確模型綁定（SSOT §9.1）：角色與 AI 工作區助理一律使用自己的 binding，
+ * 禁止 runtime follow global alias fallback。
+ */
+export interface ModelBinding {
+  provider: string;
+  model: string;
+  thinking?: string;
+  max_tokens?: number;
 }
 
 export interface ModelSlotBinding {
@@ -1275,12 +1318,28 @@ export interface EnabledModelOption {
   region?: string;
 }
 
+/** AI 工作區助理模型（SSOT §9.3）：獨立全域 binding，不是角色槽位 alias。 */
+export interface AssistantModelBindingView {
+  slot: "assistant";
+  label: string;
+  description?: string;
+  provider: string;
+  model: string;
+  thinking: string;
+  max_tokens?: number;
+  configured: boolean;
+  credential_ready: boolean;
+  vision_ready: boolean;
+  capabilities: ProviderModelCapability[];
+}
+
 export interface ProviderCenterSnapshot {
   config_path: string;
   config_sha256: string;
   credentials_path_hint: string;
   providers: ProviderSnapshotItem[];
   llm_slots: ModelSlotBinding[];
+  assistant_model: AssistantModelBindingView;
   image_slot: ImageSlotBinding;
   enabled_llm_models: EnabledModelOption[];
   enabled_image_models: EnabledModelOption[];
@@ -1335,6 +1394,8 @@ export interface ImageSlotUpdateItem {
 export interface ModelSlotsUpdatePayload {
   expected_sha256?: string;
   llm_slots?: Record<string, ModelSlotUpdateItem> | ModelSlotUpdateItem[];
+  /** AI 工作區助理模型（獨立全域 binding；SSOT §9.3）。 */
+  assistant_model?: ModelSlotUpdateItem;
   image_slot?: ImageSlotUpdateItem;
   [key: string]: unknown;
 }
@@ -1568,13 +1629,42 @@ export interface HarnessProposalV2 {
   confirmation: HarnessProposalConfirmationV2;
 }
 
+/** 此 scope 的「角色執行模型」（SSOT §9.3 與助理模型分欄顯示）。 */
+export interface HarnessRoleExecutionModel {
+  role_id: string | null;
+  provider: string | null;
+  model: string | null;
+  thinking?: string;
+  /** 解析後顯示名（provider/model）；無法解析時 null。 */
+  resolved: string | null;
+  source: "role_binding" | "stage_alias" | "pipeline_alias" | "config_alias" | "none";
+}
+
+/** AI 工作區助理模型檢視（獨立全域 binding；不得用角色模型代替）。 */
+export interface HarnessAssistantModelView {
+  provider: string;
+  model: string;
+  thinking: string;
+  configured: boolean;
+  credential_ready: boolean;
+  vision_ready: boolean;
+  capabilities: ProviderModelCapability[];
+  /** 未設定／金鑰未就緒時的繁中原因。 */
+  missing_reason?: string;
+}
+
 export interface HarnessSnapshotV2 {
   role_id: string | null;
   role_name: string;
   actor_type: HarnessActorType;
   page: HarnessPageKey;
   stage_id: CanonicalStageId | null;
+  /** legacy alias 顯示（virtual executor fallback 用）；角色執行模型見 role_execution_model。 */
   model: { requested: string | null; resolved: string; source: ModelAliasSource };
+  role_execution_model?: HarnessRoleExecutionModel | null;
+  assistant_model?: HarnessAssistantModelView | null;
+  assistant_warnings?: string[];
+  model_warnings?: string[];
   locked_truths: string[];
   hard_boundaries: string[];
   active_skills: string[];

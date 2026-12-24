@@ -7,6 +7,9 @@ export interface MockCall {
   role?: string;
   stage?: string;
   task?: string;
+  /** 實際送出的模型（provider/model）；SSOT §9.2 maker/checker 各自 binding 驗證用。 */
+  modelProvider?: string;
+  modelId?: string;
   userPrompt: string;
   systemPrompt: string;
   messageCount: number;
@@ -92,6 +95,8 @@ export function createMockLLM(options?: { s3CopyRevisions?: number }): MockLLM {
 
   const streamFn: StreamFn = (model, context, streamOptions) => {
     const systemPrompt = context.systemPrompt ?? "";
+    const modelProvider = (model as { provider?: string } | undefined)?.provider;
+    const modelId = (model as { id?: string } | undefined)?.id;
     const userPrompt = lastUserText(context.messages as any[]);
     const isChecker = userPrompt.includes("[CHECKER_GATE]");
     const stageMatch =
@@ -107,6 +112,8 @@ export function createMockLLM(options?: { s3CopyRevisions?: number }): MockLLM {
       role,
       stage,
       task,
+      modelProvider,
+      modelId,
       userPrompt,
       systemPrompt,
       messageCount: context.messages.length,

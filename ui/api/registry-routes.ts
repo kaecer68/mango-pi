@@ -20,6 +20,7 @@ import {
 import { ConflictError, sha256Text } from "../../core/runtime/yaml-guard";
 import { loadTaskDefinition } from "../../core/engine/shared";
 import { CatalogDb } from "../../core/db/catalog-db";
+import { normalizeModelBinding } from "../../shared/model-binding";
 import type {
   BrandDetail,
   BrandSummary,
@@ -643,6 +644,7 @@ export function registerRegistryRoutes(app: Hono, deps: ApiDeps): void {
         has_override: result.hasOverride,
         default_model_alias:
           typeof profile.default_model_alias === "string" ? profile.default_model_alias : undefined,
+        model_binding: normalizeModelBinding((profile as Record<string, unknown>).model_binding),
         default_max_turns:
           typeof profile.default_max_turns === "number" ? profile.default_max_turns : undefined,
         ref_vlm_optional: profile.ref_vlm_optional === true,
@@ -678,6 +680,7 @@ export function registerRegistryRoutes(app: Hono, deps: ApiDeps): void {
       has_override: profileResult.hasOverride,
       default_model_alias:
         typeof profile.default_model_alias === "string" ? profile.default_model_alias : undefined,
+      model_binding: normalizeModelBinding((profile as Record<string, unknown>).model_binding),
       default_max_turns:
         typeof profile.default_max_turns === "number" ? profile.default_max_turns : undefined,
       ref_vlm_optional: profile.ref_vlm_optional === true,

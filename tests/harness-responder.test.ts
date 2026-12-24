@@ -50,6 +50,16 @@ function inputStub(overrides: Record<string, unknown> = {}) {
   };
 }
 
+const assistantBindingStub = { provider: "openai", model: "gpt-4.1" };
+
+function responderWithStubs(extra: Record<string, unknown> = {}) {
+  return createHarnessResponder({
+    resolveModelImpl: () => modelStub,
+    readAssistantBindingImpl: () => assistantBindingStub,
+    ...extra,
+  } as any);
+}
+
 const modelStub = {
   id: "mock-model",
   name: "Mock Model",
@@ -140,7 +150,7 @@ describe("harness responder factory：fake completion（無真實付費 API）",
       seenContext = context;
       return runFake('{"reply":"已建議","proposal":{"kind":"backfill_objection","payload":{"objection":"太貴"}}}') as any;
     };
-    const handle = createHarnessResponder({ resolveModelImpl: () => modelStub, env: { OPENAI_API_KEY: "sk-fake" }, completeImpl: complete });
+    const handle = responderWithStubs({ env: { OPENAI_API_KEY: "sk-fake" }, completeImpl: complete });
     const result = await handle.responder(inputStub());
     expect(result.reply).toBe("已建議");
     expect(result.proposal?.kind).toBe("backfill_objection");
@@ -149,7 +159,7 @@ describe("harness responder factory：fake completion（無真實付費 API）",
   });
 
   it("malformed JSON → 繁中 fallback，不顯示 raw JSON", async () => {
-    const handle = createHarnessResponder({ resolveModelImpl: () => modelStub, env: { OPENAI_API_KEY: "sk-fake" }, completeImpl: fakeComplete("@@@not-json@@@") });
+    const handle = responderWithStubs({ env: { OPENAI_API_KEY: "sk-fake" }, completeImpl: fakeComplete("@@@not-json@@@") });
     const result = await handle.responder(inputStub());
     expect(result.reply).toContain("不是合法 JSON");
     expect(result.reply).not.toContain("@@@");
@@ -169,7 +179,7 @@ describe("harness responder factory：fake completion（無真實付費 API）",
         errorMessage: "401 unauthorized key sk-ABCDEF1234567890XYZ",
         timestamp: Date.now(),
       }) as any;
-    const handle = createHarnessResponder({ resolveModelImpl: () => modelStub, env: { OPENAI_API_KEY: "sk-fake" }, completeImpl: complete });
+    const handle = responderWithStubs({ env: { OPENAI_API_KEY: "sk-fake" }, completeImpl: complete });
     await expect(handle.responder(inputStub())).rejects.toThrow(/\[REDACTED_API_KEY\]/);
   });
 
@@ -180,7 +190,7 @@ describe("harness responder factory：fake completion（無真實付費 API）",
         if (!signal) return reject(new Error("missing signal"));
         signal.addEventListener("abort", () => reject(new Error("aborted by timeout")), { once: true });
       }) as any;
-    const handle = createHarnessResponder({ resolveModelImpl: () => modelStub, env: { OPENAI_API_KEY: "sk-fake" }, completeImpl: complete, timeoutMs: 50 });
+    const handle = responderWithStubs({ env: { OPENAI_API_KEY: "sk-fake" }, completeImpl: complete, timeoutMs: 50 });
     await expect(handle.responder(inputStub())).rejects.toThrow(/aborted by timeout/);
   });
 
@@ -189,7 +199,7 @@ describe("harness responder factory：fake completion（無真實付費 API）",
       new Promise((resolve, reject) => {
         options?.signal?.addEventListener("abort", () => reject(new Error("caller abort")), { once: true });
       }) as any;
-    const handle = createHarnessResponder({ resolveModelImpl: () => modelStub, env: { OPENAI_API_KEY: "sk-fake" }, completeImpl: complete, timeoutMs: 10_000 });
+    const handle = responderWithStubs({ env: { OPENAI_API_KEY: "sk-fake" }, completeImpl: complete, timeoutMs: 10_000 });
     const controller = new AbortController();
     const pending = handle.responder(inputStub({ signal: controller.signal }));
     setTimeout(() => controller.abort(), 30);
@@ -197,7 +207,7 @@ describe("harness responder factory：fake completion（無真實付費 API）",
   });
 
   it("maxCalls：超過呼叫次數上限即丟錯", async () => {
-    const handle = createHarnessResponder({ resolveModelImpl: () => modelStub, env: { OPENAI_API_KEY: "sk-fake" }, completeImpl: fakeComplete('{"reply":"ok"}'), maxCalls: 2 });
+    const handle = responderWithStubs({ env: { OPENAI_API_KEY: "sk-fake" }, completeImpl: fakeComplete('{"reply":"ok"}'), maxCalls: 2 });
     await handle.responder(inputStub());
     await handle.responder(inputStub());
     await expect(handle.responder(inputStub())).rejects.toThrow(/maxCalls/);
@@ -255,6 +265,12 @@ describe("harness responder factory：loopback mock（驗證 pi-ai 呼叫路徑�
         `    baseUrl: ${baseUrl}`,
         "defaults:",
         "  model_alias: mock-local",
+        "providers:",
+        `  ${provider}:`,
+        `    baseUrl: ${baseUrl}`,
+        "assistant_model:",
+        `  provider: ${provider}`,
+        "  model: mock-model",
         "",
       ].join("\n"),
       "utf8",
@@ -325,6 +341,12 @@ describe("harness responder factory：生產 factory 以 fake complete 驗證（
         "    provider: openai",
         "    model: mock-model",
         "    baseUrl: http://127.0.0.1:9/v1",
+        "providers:",
+        "  openai:",
+        "    baseUrl: http://127.0.0.1:9/v1",
+        "assistant_model:",
+        "  provider: openai",
+        "  model: mock-model",
         "",
       ].join("\n"),
       "utf8",
@@ -338,5 +360,74 @@ describe("harness responder factory：生產 factory 以 fake complete 驗證（
     const result = await handle.responder(inputStub({ scope: scopeStub({ model: { resolved: "balanced", requested: null, source: "config" } }) }));
     expect(result.reply).toBe("done");
     temp.cleanup();
+  });
+});
+
+describe("harness responder：assistant_model 契約（SSOT §9.3）", () => {
+  it("即使 scope 帶角色模型，responder 只使用獨立 assistant binding（不用角色/stage/alias 模型）", async () => {
+    const seen: Array<{ provider: string; model: string }> = [];
+    const handle = createHarnessResponder({
+      readAssistantBindingImpl: () => ({ provider: "anthropic", model: "claude-sonnet-4-5", thinking: "high" }),
+      resolveModelImpl: (binding: any) => {
+        seen.push({ provider: binding.provider, model: binding.model });
+        return modelStub;
+      },
+      env: { OPENAI_API_KEY: "sk-fake" },
+      completeImpl: fakeComplete('{"reply":"assistant-only"}'),
+    } as any);
+    // scope 明確帶角色模型與 legacy alias —— 都必須被忽略。
+    const result = await handle.responder(
+      inputStub({
+        scope: scopeStub({ model: { requested: "balanced", resolved: "copywriter-alias", source: "role" } }),
+        harness: { ...harnessStub(), model_alias: "creative-copy" },
+      }),
+    );
+    expect(result.reply).toBe("assistant-only");
+    expect(seen).toEqual([{ provider: "anthropic", model: "claude-sonnet-4-5" }]);
+  });
+
+  it("缺少 assistant_model：明確繁中錯誤（ASSISTANT_MODEL_NOT_CONFIGURED），不 fallback 角色模型", async () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "mango-resp-noassistant-"));
+    const configPath = path.join(tempRoot, "mkt.config.yaml");
+    fs.writeFileSync(
+      configPath,
+      ["model_aliases:", "  balanced:", "    provider: openai", "    model: mock-model", ""].join("\n"),
+      "utf8",
+    );
+    let resolved = 0;
+    const handle = createHarnessResponder({
+      configPath,
+      env: { OPENAI_API_KEY: "sk-fake" },
+      resolveModelImpl: () => {
+        resolved += 1;
+        return modelStub;
+      },
+      completeImpl: fakeComplete('{"reply":"不應到達"}'),
+    } as any);
+    await expect(handle.responder(inputStub())).rejects.toThrow(/assistant_model/);
+    expect(resolved).toBe(0);
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  });
+
+  it("助理模型 API 金鑰未就緒：明確繁中錯誤", async () => {
+    const baseUrl = "http://127.0.0.1:9/v1";
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "mango-resp-nokey-"));
+    const configPath = path.join(tempRoot, "mkt.config.yaml");
+    fs.writeFileSync(
+      configPath,
+      [
+        "providers:",
+        "  openai:",
+        `    baseUrl: ${baseUrl}`,
+        "assistant_model:",
+        "  provider: openai",
+        "  model: mock-model",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    const handle = createHarnessResponder({ configPath, env: {}, completeImpl: fakeComplete("{}") } as any);
+    await expect(handle.responder(inputStub())).rejects.toThrow(/尚未設定 API 金鑰/);
+    fs.rmSync(tempRoot, { recursive: true, force: true });
   });
 });

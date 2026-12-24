@@ -3,7 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import type { StreamFn } from "@mariozechner/pi-agent-core";
 import type { Model } from "@mariozechner/pi-ai";
-import { loadMktConfig, resolveModelAlias, resolveAliasThinking, defaultMangoPiDir, type MktConfig } from "../runtime/agent-factory";
+import { loadMktConfig, defaultMangoPiDir, type MktConfig } from "../runtime/agent-factory";
+import { resolveBindingThinking, resolveRoleModelBinding } from "../runtime/model-binding";
 import { SandboxFs } from "../runtime/sandbox-fs";
 import { createContractState, createContractTools } from "../runtime/contract-tool";
 import { runIsolatedRole } from "../runtime/agent-factory";
@@ -80,6 +81,8 @@ export interface EvalRunnerOptions {
   pricing?: PricingTable;
   assertionJudge?: AssertionJudge;
   timeoutMs?: number;
+  /** 租戶目錄（讀 effective role profile 的 tenant override 用；選填）。 */
+  tenantDir?: string;
 }
 
 const EVAL_CONTRACT_SCHEMA = {
@@ -234,11 +237,13 @@ export async function runEvalFile(options: EvalRunnerOptions): Promise<EvalRepor
   const registryDir = options.registryDir ?? defaultRegistryDir();
   const mktConfig = options.mktConfig ?? loadMktConfig();
   let model = options.model;
-  let thinking: ReturnType<typeof resolveAliasThinking> = "off";
+  let thinking: ReturnType<typeof resolveBindingThinking> = "off";
   if (!model) {
-    const alias = mktConfig.defaults?.model_alias ?? "reasoning-high";
-    model = resolveModelAlias(alias, mktConfig);
-    thinking = resolveAliasThinking(alias, mktConfig);
+    // eval 以角色身分執行：一律走角色自己的明確 model_binding（SSOT §9.2）。
+    const profile = loadRoleProfile(registryDir, options.roleId, options.tenantDir);
+    const resolved = resolveRoleModelBinding(options.roleId, profile, mktConfig);
+    model = resolved.model;
+    thinking = resolved.thinking;
   }
   let pricing = options.pricing;
   if (pricing === undefined) {

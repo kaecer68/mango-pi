@@ -67,6 +67,8 @@ export interface RoleProfile {
   description?: string;
   skills?: string[];
   default_model_alias?: string;
+  /** 明確模型綁定（SSOT §9.1）；runtime 角色執行唯一依據，缺則報 ROLE_MODEL_NOT_CONFIGURED。 */
+  model_binding?: import("../../shared/types").ModelBinding;
   default_max_turns?: number;
   ref_vlm_optional?: boolean;
   ref_vlm?: boolean;

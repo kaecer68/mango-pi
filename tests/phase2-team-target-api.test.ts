@@ -180,11 +180,14 @@ describe("Phase 2 Team API", () => {
         kind: "review",
         schema: "positioning.schema.json",
         skills: ["copy-editing"],
+        model_binding: { provider: "openai", model: "gpt-4.1", thinking: "medium" },
       }),
     });
     expect(createRes.status).toBe(200);
     const created = await json(createRes);
     expect(created.role.display_name).toBe("自訂審查官");
+    expect(created.role.model_binding?.provider).toBe("openai");
+    expect(created.role.model_binding?.model).toBe("gpt-4.1");
     expect(created.role.role_meta).toBeUndefined();
     const customDir = path.join(
       temp.tenantsRoot,
@@ -195,6 +198,8 @@ describe("Phase 2 Team API", () => {
     );
     const profileText = fs.readFileSync(path.join(customDir, "profile.yaml"), "utf8");
     expect(profileText).toContain("review_verdict.schema.json");
+    expect(profileText).toContain("model_binding");
+    expect(profileText).toContain("gpt-4.1");
     expect(profileText).toContain("write_draft");
     expect(profileText).toContain("bash");
     expect(profileText).toContain("edit");
@@ -203,7 +208,12 @@ describe("Phase 2 Team API", () => {
     const dup = await app.request("/api/roles", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ tenant: "demo-tenant", slug: "custom-reviewer", schema: "positioning.schema.json" }),
+      body: JSON.stringify({
+        tenant: "demo-tenant",
+        slug: "custom-reviewer",
+        schema: "positioning.schema.json",
+        model_binding: { provider: "openai", model: "gpt-4.1" },
+      }),
     });
     expect(dup.status).toBe(409);
 
