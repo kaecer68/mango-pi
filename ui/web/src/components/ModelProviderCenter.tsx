@@ -485,6 +485,7 @@ export function ModelProviderCenter({
   const [notice, setNotice] = useState<string | null>(null);
   const [dialog, setDialog] = useState<{ mode: "add" | "edit"; provider?: ProviderSnapshotItem } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ProviderSnapshotItem | null>(null);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [assistantDraft, setAssistantDraft] = useState<ModelBinding | undefined>(undefined);
   const [assistantBusy, setAssistantBusy] = useState(false);
   const [assistantNotice, setAssistantNotice] = useState<string | null>(null);
@@ -646,7 +647,18 @@ export function ModelProviderCenter({
     <div className="stack provider-center">
       <div className="provider-heading">
         <div>
-          <h2>模型</h2>
+          <div className="provider-title-row">
+            <h2>模型</h2>
+            <button
+              type="button"
+              className="help-dot"
+              onClick={() => setHelpOpen(true)}
+              aria-label="模型設定說明"
+              title="模型設定說明"
+            >
+              ?
+            </button>
+          </div>
           <p className="tiny">填入各供應商的 API Key 即可使用其模型。</p>
         </div>
         <div className="row">
@@ -772,6 +784,23 @@ export function ModelProviderCenter({
         >
           ＋ 新增模型供應商
         </button>
+      )}
+
+      {helpOpen && (
+        <div className="backdrop center-modal" role="presentation">
+          <div className="modal provider-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="model-help-title">
+            <h2 id="model-help-title">模型設定</h2>
+            <div className="provider-help-copy">
+              <p>1. 新增或編輯供應商，填入 API Key。</p>
+              <p>2. 按「取得可用模型」或「新增模型」，只勾選要開放的模型。</p>
+              <p>3. 角色與右側 AI 工作區只會列出這些已勾選的模型。</p>
+              <p className="tiny">API Key 只存本機受保護憑證，不會顯示在畫面或 API 回應中。</p>
+            </div>
+            <div className="provider-confirm-actions">
+              <button type="button" className="btn" onClick={() => setHelpOpen(false)}>知道了</button>
+            </div>
+          </div>
+        </div>
       )}
 
       {deleteTarget && (

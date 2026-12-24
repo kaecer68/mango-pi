@@ -114,7 +114,6 @@ export function AssistantModelSelect({ warnings = [] }: { warnings?: string[] })
         assistant_model: input,
       });
       setSnapshot(res.snapshot);
-      setOpen(false);
       setPane("root");
       setQuery("");
       window.dispatchEvent(new CustomEvent("mango-assistant-model-updated"));

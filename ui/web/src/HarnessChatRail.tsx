@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
+import type { DragEvent as ReactDragEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import type {
   HarnessProposalV2,
   HarnessScopeV2,
@@ -32,6 +32,17 @@ import {
 
 type ChatMode = "intel" | "collab";
 
+interface AttachedAsset {
+  id: string;
+  label: string;
+  file_path?: string;
+  media_type?: string;
+  asset_type?: string;
+  campaign_id?: string;
+  brief_id?: string;
+  tenant_id?: string;
+}
+
 interface ChatMessage {
   id: string;
   role: "user" | "ai";
@@ -45,6 +56,7 @@ interface ChatMessage {
   error?: boolean;
   note?: string;
   retryText?: string;
+  attachments?: AttachedAsset[];
 }
 
 interface ContextState {
@@ -242,6 +254,7 @@ export function HarnessChatRail() {
     selectedTenantId,
     selectedBrandId,
     selectedCampaignId,
+    selectedRoleRef,
     scopeIntent,
     dataVersion,
     refreshAll,
@@ -262,6 +275,8 @@ export function HarnessChatRail() {
   useEffect(() => {
     inputValueRef.current = input;
   }, [input]);
+  const [attachedAssets, setAttachedAssets] = useState<AttachedAsset[]>([]);
+  const [dropActive, setDropActive] = useState(false);
 
   const [busyBuckets, setBusyBuckets] = useState<Record<string, boolean>>({});
   const [bucketErrors, setBucketErrors] = useState<Record<string, string | null>>({});
@@ -502,6 +517,66 @@ export function HarnessChatRail() {
     };
   }, [isNarrowViewport, harnessDrawerOpen, setHarnessDrawerOpen]);
 
+  const insertCurrentContext = (): void => {
+    if (!scope) return;
+    const tenant = tenants.find((item) => item.tenant_id === selectedTenantId);
+    const brand = tenant?.brands.find((item) => item.brand_id === selectedBrandId);
+    const campaign = campaigns.find((item) => item.campaign_id === selectedCampaignId);
+    const role = roles.find((item) => item.ref === selectedRoleRef);
+    const page = scope.stageId ? `${pageLabel(scope.page)} · ${scope.stageId}` : pageLabel(scope.page);
+    const parts = [`頁面：${page}`];
+    const roleName = role?.display_name || role?.name || role?.ref;
+    if (roleName) parts.push(`角色：${roleName}`);
+    if (tenant) parts.push(`客戶：${tenant.name || tenant.tenant_id}`);
+    if (brand) parts.push(`品牌：${brand.display_name || brand.name || brand.brand_id}`);
+    if (campaign) parts.push(`專案：${campaign.name || campaign.campaign_id}`);
+    const line = `【目前畫面】${parts.join("｜")}`;
+    setInput((previous) => {
+      const base = previous.trimEnd();
+      return `${base ? `${base}\n` : ""}${line}\n`;
+    });
+    window.requestAnimationFrame(() => {
+      const textarea = textareaRef.current;
+      if (!textarea) return;
+      textarea.focus();
+      textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+    });
+  };
+
+  const handleAssetDragOver = (event: ReactDragEvent<HTMLDivElement>): void => {
+    if (!Array.from(event.dataTransfer.types).includes("application/x-mango-asset")) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    setDropActive(true);
+  };
+
+  const handleAssetDrop = (event: ReactDragEvent<HTMLDivElement>): void => {
+    const raw = event.dataTransfer.getData("application/x-mango-asset");
+    if (!raw) return;
+    event.preventDefault();
+    setDropActive(false);
+    try {
+      const parsed = JSON.parse(raw) as Partial<AttachedAsset>;
+      if (parsed.id === undefined || parsed.id === null || String(parsed.id) === "") return;
+      const asset: AttachedAsset = {
+        id: String(parsed.id),
+        label: parsed.label || `asset ${String(parsed.id)}`,
+        ...(parsed.file_path ? { file_path: parsed.file_path } : {}),
+        ...(parsed.media_type ? { media_type: parsed.media_type } : {}),
+        ...(parsed.asset_type ? { asset_type: parsed.asset_type } : {}),
+        ...(parsed.campaign_id ? { campaign_id: parsed.campaign_id } : {}),
+        ...(parsed.brief_id ? { brief_id: parsed.brief_id } : {}),
+        ...(parsed.tenant_id ? { tenant_id: parsed.tenant_id } : {}),
+      };
+      setAttachedAssets((previous) =>
+        previous.some((item) => item.id === asset.id) ? previous : [...previous, asset],
+      );
+      window.requestAnimationFrame(() => textareaRef.current?.focus());
+    } catch {
+      // 非資產拖曳內容，忽略。
+    }
+  };
+
   const send = async (
     preset?: string,
     options: { retryErrorId?: string; fromQuick?: boolean } = {},
@@ -512,6 +587,23 @@ export function HarnessChatRail() {
       return;
     }
     if (busyBuckets[bucketKey]) return;
+    const currentAttachments = !preset && !options.retryErrorId && !options.fromQuick
+      ? attachedAssets
+      : [];
+    const attachmentContext = currentAttachments
+      .map((asset) =>
+        [
+          `[目標資產] ${asset.label}`,
+          `asset_id=${asset.id}`,
+          asset.asset_type ? `type=${asset.asset_type}` : null,
+          asset.brief_id ? `brief=${asset.brief_id}` : null,
+          asset.campaign_id ? `campaign=${asset.campaign_id}` : null,
+        ]
+          .filter(Boolean)
+          .join("｜"),
+      )
+      .join("\n");
+    const outgoingText = [attachmentContext, text].filter(Boolean).join("\n");
     const capture = {
       bucketKey,
       scope,
@@ -537,7 +629,12 @@ export function HarnessChatRail() {
 
     setBucketErrors((prev) => ({ ...prev, [capture.bucketKey]: null }));
     if (!retryErrorId) {
-      const userMsg: ChatMessage = { id: newMessageId("u"), role: "user", text };
+      const userMsg: ChatMessage = {
+        id: newMessageId("u"),
+        role: "user",
+        text,
+        ...(currentAttachments.length > 0 ? { attachments: currentAttachments } : {}),
+      };
       setChats((prev) => ({
         ...prev,
         [capture.bucketKey]: [...(prev[capture.bucketKey] ?? []), userMsg],
@@ -561,7 +658,7 @@ export function HarnessChatRail() {
         ...(capture.scopeInput.roleIntent ? { roleIntent: capture.scopeInput.roleIntent } : {}),
         ...(capture.scopeInput.workflowId ? { workflowId: capture.scopeInput.workflowId } : {}),
         mode: capture.scopeInput.mode,
-        message: text,
+        message: outgoingText,
         history,
         sourceScope: capture.scope,
         contextKey: capture.contextKey,
@@ -606,6 +703,7 @@ export function HarnessChatRail() {
         };
       });
       if (inputValueRef.current.trim() === text) setInput("");
+      if (currentAttachments.length > 0) setAttachedAssets([]);
     } catch (error) {
       const message = apiErrorMessage(error);
       const failure: ChatMessage = {
@@ -613,7 +711,7 @@ export function HarnessChatRail() {
         role: "ai",
         text: `無法取得回覆：${message}（已保留輸入內容，可重試）`,
         error: true,
-        retryText: text,
+        retryText: outgoingText,
       };
       setChats((prev) => ({
         ...prev,
@@ -826,6 +924,21 @@ export function HarnessChatRail() {
               <div className={`msg ${msg.role}`} key={msg.id}>
                 <div className="msg-label">{msg.role === "user" ? "你" : "AI 工作區"}</div>
                 <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{msg.text}</div>
+                {msg.attachments && msg.attachments.length > 0 && (
+                  <div className="chat-attachment-list msg-attachments">
+                    {msg.attachments.map((asset) => (
+                      <span className="chat-attachment" key={asset.id}>
+                        {asset.file_path && (
+                          <img
+                            src={api.assetFileUrl(asset.tenant_id || selectedTenantId || "", asset.file_path)}
+                            alt=""
+                          />
+                        )}
+                        <span>{asset.label}</span>
+                      </span>
+                    ))}
+                  </div>
+                )}
                 {msg.note && <div className="tiny msg-note">{msg.note}</div>}
                 {msg.error && msg.retryText && (
                   <div className="row" style={{ marginTop: 6 }}>
@@ -898,7 +1011,37 @@ export function HarnessChatRail() {
         </div>
 
         <div className="chat-input-wrap">
-          <div className="chat-input-box">
+          <div
+            className={`chat-input-box ${dropActive ? "drop-active" : ""}`}
+            onDragOver={handleAssetDragOver}
+            onDragLeave={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropActive(false);
+            }}
+            onDrop={handleAssetDrop}
+          >
+            {attachedAssets.length > 0 && (
+              <div className="chat-attachment-list" aria-label="已加入的資產">
+                {attachedAssets.map((asset) => (
+                  <span className="chat-attachment" key={asset.id}>
+                    {asset.file_path && (
+                      <img
+                        src={api.assetFileUrl(asset.tenant_id || selectedTenantId || "", asset.file_path)}
+                        alt=""
+                      />
+                    )}
+                    <span title={asset.label}>{asset.label}</span>
+                    <button
+                      type="button"
+                      aria-label={`移除資產 ${asset.label}`}
+                      onClick={() => setAttachedAssets((previous) => previous.filter((item) => item.id !== asset.id))}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+            {dropActive && <div className="chat-drop-hint">放開即可把這個資產指定給 AI 助理</div>}
             <textarea
               ref={textareaRef}
               value={input}
@@ -916,6 +1059,16 @@ export function HarnessChatRail() {
               rows={2}
             />
             <div className="chat-input-footer">
+              <button
+                type="button"
+                className="chat-plus-btn"
+                onClick={insertCurrentContext}
+                title="加入目前畫面資訊到訊息"
+                aria-label="加入目前畫面資訊到訊息"
+                disabled={!contextReady || contextLoading}
+              >
+                ＋
+              </button>
               <AssistantModelSelect warnings={assistantDisplay?.notes ?? []} />
               <button
                 type="button"

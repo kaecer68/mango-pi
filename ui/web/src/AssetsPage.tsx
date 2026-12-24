@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import type { DragEvent as ReactDragEvent } from "react";
 import type { AssetDto } from "./api";
 import type { AssetTreeResponse, StoryMasterTreeDto } from "../../../shared/types";
 import { api } from "./api";
@@ -7,6 +8,29 @@ import { useRouter } from "./router";
 import { roleLabel } from "./roleMeta";
 import { formatDate, formatUsd } from "./stageMeta";
 import { collectUnboundVisualAssets } from "./assetTree";
+
+function startAssetDrag(event: ReactDragEvent<HTMLDivElement>, asset: AssetDto | Record<string, unknown>): void {
+  const record = asset as Record<string, unknown>;
+  const filePath = typeof record.file_path === "string" ? record.file_path : "";
+  const label =
+    (typeof record.brief_id === "string" && record.brief_id) ||
+    filePath.split("/").pop() ||
+    String(record.id ?? "asset");
+  event.dataTransfer.effectAllowed = "copy";
+  event.dataTransfer.setData(
+    "application/x-mango-asset",
+    JSON.stringify({
+      id: record.id,
+      label,
+      ...(filePath ? { file_path: filePath } : {}),
+      ...(typeof record.media_type === "string" ? { media_type: record.media_type } : {}),
+      ...(typeof record.asset_type === "string" ? { asset_type: record.asset_type } : {}),
+      ...(typeof record.campaign_id === "string" ? { campaign_id: record.campaign_id } : {}),
+      ...(typeof record.brief_id === "string" ? { brief_id: record.brief_id } : {}),
+      ...(typeof record.tenant_id === "string" ? { tenant_id: record.tenant_id } : {}),
+    }),
+  );
+}
 
 const CARRIER_LABELS: Record<string, string> = {
   social_post: "社群短貼文",
@@ -391,7 +415,14 @@ export function AssetsPage() {
                   const isVideo = typeof asset.media_type === "string" && asset.media_type.startsWith("video/");
                   const label = String(asset.brief_id ?? "") || filePath.split("/").pop() || `asset ${idx + 1}`;
                   return (
-                    <div className="card card-sm stack" key={`${String(asset.id ?? filePath)}-${idx}`} style={{ gap: 8 }}>
+                    <div
+                      className="card card-sm stack asset-card-draggable"
+                      key={`${String(asset.id ?? filePath)}-${idx}`}
+                      style={{ gap: 8 }}
+                      draggable
+                      title="拖曳到右側 AI 工作區，指定要交給 AI 助理處理的資產"
+                      onDragStart={(event) => startAssetDrag(event, asset)}
+                    >
                       {isVideo ? (
                         <video className="asset-card-img" src={imageUrl} controls preload="metadata" />
                       ) : (
@@ -477,7 +508,14 @@ export function AssetsPage() {
           const imageUrl = selectedTenantId ? api.assetFileUrl(selectedTenantId, asset.file_path) : "";
           const isVideo = asset.media_type?.startsWith("video/");
           return (
-            <div className="card card-sm stack" key={asset.id} style={{ gap: 8 }}>
+            <div
+              className="card card-sm stack asset-card-draggable"
+              key={asset.id}
+              style={{ gap: 8 }}
+              draggable
+              title="拖曳到右側 AI 工作區，指定要交給 AI 助理處理的資產"
+              onDragStart={(event) => startAssetDrag(event, asset)}
+            >
               <div className="between">
                 <div className="lineage-mini">
                   {lineageStages.map((sid, idx) => (
