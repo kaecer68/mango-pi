@@ -7,10 +7,12 @@ import type {
 } from "../../../shared/types";
 import { ApiError, api } from "./api";
 import { useWorkspace } from "./WorkspaceContext";
-import { usePathname } from "./router";
+import { Link, usePathname } from "./router";
 import { IClose, ISend, ITrash } from "./icons3";
 import {
+  ASSISTANT_MODEL_SETUP_HREF,
   applyBlockReason,
+  assistantModelDisplay,
   buildChatHistory,
   buildQuickChips,
   contextGreeting,
@@ -21,6 +23,7 @@ import {
   proposalKindLabel,
   proposalScopeMatches,
   resolveHarnessScopeReadiness,
+  roleExecutionModelDisplay,
   safeDisplayText,
   scopeBucketKey,
   shortSha,
@@ -51,14 +54,6 @@ interface ContextState {
   data?: HarnessV2ContextResponse;
   error?: string;
 }
-
-const MODEL_SOURCE_LABELS: Record<string, string> = {
-  stage: "stage",
-  pipeline: "pipeline",
-  role: "role",
-  config: "config",
-  default: "default",
-};
 
 function apiErrorMessage(error: unknown): string {
   if (error instanceof ApiError) return safeDisplayText(error.message) || `請求失敗（HTTP ${error.status}）`;
@@ -727,6 +722,8 @@ export function HarnessChatRail() {
     snapshot && snapshot.hard_boundaries.length > 0
       ? snapshot.hard_boundaries.join("｜")
       : "未設定";
+  const roleModelDisplay = snapshot ? roleExecutionModelDisplay(snapshot) : null;
+  const assistantDisplay = snapshot ? assistantModelDisplay(snapshot) : null;
 
   return (
     <>
@@ -841,11 +838,56 @@ export function HarnessChatRail() {
                 </span>
               </div>
               <div className="harness-row">
-                <span className="harness-k">模型槽</span>
+                <span className="harness-k">角色執行模型</span>
+                <span className="harness-v" data-testid="harness-role-model">
+                  {roleModelDisplay?.value ?? "—"}
+                </span>
+              </div>
+              {roleModelDisplay && roleModelDisplay.notes.length > 0 && (
+                <div
+                  className="harness-warn"
+                  data-testid="harness-role-model-warnings"
+                  role="status"
+                >
+                  {roleModelDisplay.notes.map((note, index) => (
+                    <div key={index}>{note}</div>
+                  ))}
+                </div>
+              )}
+              <div className="harness-row">
+                <span className="harness-k">AI 助理模型</span>
+                <span className="harness-v" data-testid="harness-assistant-model">
+                  {assistantDisplay?.value ?? "—"}
+                </span>
+              </div>
+              {assistantDisplay && assistantDisplay.notes.length > 0 && (
+                <div
+                  className="harness-warn"
+                  data-testid="harness-assistant-model-warnings"
+                  role="status"
+                >
+                  {assistantDisplay.notes.map((note, index) => (
+                    <div key={index}>{note}</div>
+                  ))}
+                </div>
+              )}
+              <div className="harness-row">
+                <span className="harness-k">助理設定</span>
                 <span className="harness-v">
-                  {snapshot.model.resolved}（來源：
-                  {MODEL_SOURCE_LABELS[snapshot.model.source] ?? snapshot.model.source}
-                  {snapshot.model.requested ? `；請求：${snapshot.model.requested}` : "；請求：未指定"}）
+                  <Link
+                    to={ASSISTANT_MODEL_SETUP_HREF}
+                    className="harness-link"
+                    onClick={() => {
+                      if (pathname === "/setup") {
+                        window.setTimeout(
+                          () => window.dispatchEvent(new Event("mango-setup-focus")),
+                          0,
+                        );
+                      }
+                    }}
+                  >
+                    前往 Setup 設定 AI 工作區助理模型
+                  </Link>
                 </span>
               </div>
               <div className="harness-row">

@@ -1,9 +1,18 @@
 import { useEffect, useMemo, useState } from "react";
-import type { ProviderCenterSnapshot, RoleDetail } from "../../../shared/types";
+import type { ModelBinding, ProviderCenterSnapshot, RoleDetail } from "../../../shared/types";
+import { normalizeModelBinding } from "../../../shared/model-binding";
+import { suggestionForRole } from "../../../shared/model-capabilities";
 import { ApiError, api } from "./api";
 import { useWorkspace } from "./WorkspaceContext";
 import { useRouter } from "./router";
-import { roleKind, roleLabel, MODEL_SLOTS, skillLabel } from "./roleMeta";
+import { roleKind, roleLabel, skillLabel } from "./roleMeta";
+import { ModelBindingPicker } from "./components/ModelBindingPicker";
+import {
+  cleanModelBinding,
+  modelBindingDetail,
+  slotBindingToBinding,
+  validateModelBindingForSave,
+} from "./modelBindingUi";
 import { stagePlainLabel } from "./stageMeta";
 import { ICheck, ILock, IPersonExec, IPersonReview, IPlus, ITrash } from "./icons3";
 
@@ -34,7 +43,8 @@ export function TeamPage() {
 
   const [displayName, setDisplayName] = useState("");
   const [description, setDescription] = useState("");
-  const [modelAlias, setModelAlias] = useState("balanced");
+  const [modelBinding, setModelBinding] = useState<ModelBinding | undefined>(undefined);
+  const [templateSlot, setTemplateSlot] = useState("");
   const [refVlmOptional, setRefVlmOptional] = useState(false);
   const [skillDraft, setSkillDraft] = useState<SkillDraftState>({ skills: [] });
   const [maxTurns, setMaxTurns] = useState(10);
@@ -45,6 +55,24 @@ export function TeamPage() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<"mounted" | "catalog">("catalog");
   const [restoring, setRestoring] = useState(false);
+
+  const applyRoleDetail = (res: RoleDetail): void => {
+    setDetail(res);
+    const profile = res.profile ?? {};
+    setDisplayName(String(res.display_name || res.name || res.id || ""));
+    setDescription(String(profile.description || res.description || ""));
+    setModelBinding(normalizeModelBinding(res.model_binding ?? profile.model_binding));
+    setTemplateSlot("");
+    setRefVlmOptional(Boolean(profile.ref_vlm_optional ?? res.ref_vlm_optional));
+    setSkillDraft({ skills: [...(res.skills ?? [])] });
+    setMaxTurns(Number(profile.default_max_turns ?? res.default_max_turns ?? 10));
+    const meta = (res.role_meta ?? {}) as Record<string, unknown>;
+    setMaxCost(String(profile.max_cost_usd ?? meta.max_cost_usd ?? "0.08"));
+    setAllowSearch(Boolean(profile.allow_web_search ?? meta.allow_web_search));
+    setRetryCap(Number(profile.max_retries ?? meta.max_retries ?? 2));
+    setVlmMin(Number(profile.vlm_min_score ?? meta.vlm_min_score ?? 0));
+    setDrawerOpen(false);
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -83,20 +111,7 @@ export function TeamPage() {
       .getRoleDetail(selectedRoleRef, selectedTenantId)
       .then((res) => {
         if (cancelled) return;
-        setDetail(res);
-        const profile = res.profile ?? {};
-        setDisplayName(String(res.display_name || res.name || res.id || ""));
-        setDescription(String(profile.description || res.description || ""));
-        setModelAlias(String(profile.default_model_alias || res.default_model_alias || "balanced"));
-        setRefVlmOptional(Boolean(profile.ref_vlm_optional ?? res.ref_vlm_optional));
-        setSkillDraft({ skills: [...(res.skills ?? [])] });
-        setMaxTurns(Number(profile.default_max_turns ?? res.default_max_turns ?? 10));
-        const meta = (res.role_meta ?? {}) as Record<string, unknown>;
-        setMaxCost(String(profile.max_cost_usd ?? meta.max_cost_usd ?? "0.08"));
-        setAllowSearch(Boolean(profile.allow_web_search ?? meta.allow_web_search));
-        setRetryCap(Number(profile.max_retries ?? meta.max_retries ?? 2));
-        setVlmMin(Number(profile.vlm_min_score ?? meta.vlm_min_score ?? 0));
-        setDrawerOpen(false);
+        applyRoleDetail(res);
       })
       .catch((caught) => {
         if (!cancelled) setError(caught instanceof Error ? caught.message : String(caught));
@@ -117,6 +132,15 @@ export function TeamPage() {
         : "exec"
       : "exec";
   const isVisionLocked = (detail?.ref ?? selectedRoleRef ?? "").includes("vlm-visual-qa");
+  const roleSuggestion = suggestionForRole(detail?.ref ?? selectedRoleRef ?? "");
+  const roleModelValidation = validateModelBindingForSave(
+    modelBinding,
+    providerSnapshot?.enabled_llm_models ?? [],
+    roleSuggestion.required,
+  );
+  const templateSlots = (providerSnapshot?.llm_slots ?? []).filter(
+    (slot) => Boolean(slot.provider && slot.model),
+  );
   const lockedTools = detail?.forbidden_tools_locked ?? [];
   const mountedSkills = skillDraft.skills;
   const availableSkills = useMemo(() => {
@@ -136,8 +160,36 @@ export function TeamPage() {
     }));
   };
 
+  const copyTemplateToRole = () => {
+    if (!templateSlot) return;
+    const slot = providerSnapshot?.llm_slots.find((item) => item.slot === templateSlot);
+    const copied = slotBindingToBinding(slot);
+    if (!copied) {
+      setError("此全域模型範本尚未綁定 provider / model，無法複製。");
+      return;
+    }
+    setModelBinding(copied);
+    setTemplateSlot("");
+    setError(null);
+    setNotice(
+      `已複製全域模型範本「${slot?.label ?? copied.model}」到本角色；只寫入此角色自己的 model_binding，之後與全域模型範本不連動（請按儲存角色設定生效）。`,
+    );
+  };
+
   const save = async () => {
     if (!selectedRoleRef || !selectedTenantId || !detail || saving) return;
+    const suggestion = suggestionForRole(detail.ref ?? selectedRoleRef);
+    const validationError = validateModelBindingForSave(
+      modelBinding,
+      providerSnapshot?.enabled_llm_models ?? [],
+      suggestion.required,
+    );
+    if (validationError) {
+      setNotice(null);
+      setError(validationError);
+      return;
+    }
+    if (!modelBinding) return;
     setSaving(true);
     setError(null);
     setNotice(null);
@@ -146,13 +198,14 @@ export function TeamPage() {
       const added = mountedSkills.filter((s) => !original.includes(s));
       const removed = original.filter((s) => !mountedSkills.includes(s));
       const baseMeta = (detail.role_meta ?? {}) as Record<string, unknown>;
+      const binding = cleanModelBinding(modelBinding);
       const res = await api.updateRole(
         selectedRoleRef,
         selectedTenantId,
         {
           display_name: displayName.trim(),
           description: description.trim(),
-          default_model_alias: isVisionLocked ? "vision-qa" : modelAlias,
+          model_binding: binding,
           default_max_turns: Number(maxTurns) || 10,
           ref_vlm_optional: isVisionLocked ? true : refVlmOptional,
           ...(added.length > 0 ? { skills_add: added } : {}),
@@ -171,7 +224,7 @@ export function TeamPage() {
       await refreshAll();
       await refreshSkills();
       const fresh = await api.getRoleDetail(selectedRoleRef, selectedTenantId);
-      setDetail(fresh);
+      applyRoleDetail(fresh);
       if (res.role?.display_name) setDisplayName(res.role.display_name);
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 409) {
@@ -179,7 +232,7 @@ export function TeamPage() {
         if (selectedTenantId) {
           try {
             const fresh = await api.getRoleDetail(selectedRoleRef, selectedTenantId);
-            setDetail(fresh);
+            applyRoleDetail(fresh);
           } catch {
             // ignore reload error
           }
@@ -296,69 +349,109 @@ export function TeamPage() {
             <div className="tiny inline-code">ref: {detail.ref} ｜ 檔案 sha256: {detail.sha256?.slice(0, 12) ?? "—"}</div>
           </div>
 
-          <div className="grid-2">
-            <div className="card stack">
-              <h3>2. 模型槽位</h3>
-              <div className="field">
-                <label>G13 模型槽位</label>
-                <select value={isVisionLocked ? "vision-qa" : modelAlias} disabled={isVisionLocked} onChange={(e) => setModelAlias(e.target.value)}>
-                  {MODEL_SLOTS.map((slot) => {
-                    const binding = providerSnapshot?.llm_slots.find(
-                      (item) => item.slot === slot.alias,
-                    );
-                    return (
-                      <option key={slot.alias} value={slot.alias}>
-                        {slot.label}（{slot.alias}）
-                        {binding ? ` — ${binding.provider} / ${binding.model}` : " — 尚未綁定"}
-                      </option>
-                    );
-                  })}
+          <div className="card stack">
+            <div className="between">
+              <h3>2. 模型設定</h3>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => navigate("/setup?tab=models")}
+              >
+                前往 Setup 設定供應商與模型
+              </button>
+            </div>
+            {!modelBinding && (
+              <div className="banner banner-amber" style={{ margin: 0 }} role="status">
+                <span>
+                  此角色尚未設定明確模型綁定；儲存前必須選擇 provider / model（角色不會自動繼承全域模型範本）。
+                </span>
+              </div>
+            )}
+            <ModelBindingPicker
+              id="team-role-model-picker"
+              label="角色模型（供應商 / 模型）"
+              options={providerSnapshot?.enabled_llm_models ?? []}
+              value={modelBinding}
+              onChange={(next) => {
+                setModelBinding(next);
+                if (notice) setNotice(null);
+              }}
+              requiredCapabilities={roleSuggestion.required}
+              suggestedCapabilities={roleSuggestion.suggested}
+              hint={roleSuggestion.hint}
+            />
+            {modelBinding && roleModelValidation && providerSnapshot && (
+              <div className="banner banner-red" style={{ margin: 0 }} role="alert">
+                <span>{roleModelValidation}</span>
+              </div>
+            )}
+            <div className="field">
+              <label htmlFor="team-template-slot">
+                套用全域模型範本（只複製一次，之後不連動）
+              </label>
+              <div className="field-row">
+                <select
+                  id="team-template-slot"
+                  aria-label="選擇要複製的全域模型範本"
+                  value={templateSlot}
+                  onChange={(event) => setTemplateSlot(event.target.value)}
+                >
+                  <option value="">選擇全域模型範本…</option>
+                  {templateSlots.map((slot) => (
+                    <option key={slot.slot} value={slot.slot}>
+                      {slot.label}（{slot.slot}）— {slot.provider} / {slot.model}
+                      {slot.thinking ? `（thinking：${slot.thinking}）` : ""}
+                    </option>
+                  ))}
                 </select>
                 <button
                   type="button"
                   className="btn btn-sm"
-                  style={{ marginTop: 8 }}
-                  onClick={() => navigate("/setup?tab=models")}
+                  onClick={copyTemplateToRole}
+                  disabled={!templateSlot}
                 >
-                  前往 Setup 設定供應商與模型
+                  複製到本角色
                 </button>
               </div>
-              <div className="check-row">
-                <span>讀參考圖時自動切換 VLM</span>
-                <button
-                  type="button"
-                  className={`btn btn-sm ${refVlmOptional || isVisionLocked ? "btn-green" : ""}`}
-                  disabled={isVisionLocked}
-                  onClick={() => setRefVlmOptional((v) => !v)}
-                >
-                  {isVisionLocked ? "固定 VLM" : refVlmOptional ? "已開" : "已關"}
-                </button>
-              </div>
-              <div className="tiny">
-                {isVisionLocked
-                  ? "成品品檢官須實際看圖，固定綁定 vision-qa 槽位。"
-                  : "其餘角色預設使用文字槽位以節省成本；讀參考圖可自動切 VLM。"}
-              </div>
+              <span className="tiny">
+                只會複製 provider / model / thinking 到本角色自己的 model_binding；複製後與全域模型範本完全分離、不再連動。
+              </span>
             </div>
+            <div className="check-row">
+              <span>讀參考圖時自動切換 VLM</span>
+              <button
+                type="button"
+                className={`btn btn-sm ${refVlmOptional || isVisionLocked ? "btn-green" : ""}`}
+                disabled={isVisionLocked}
+                onClick={() => setRefVlmOptional((v) => !v)}
+              >
+                {isVisionLocked ? "固定 VLM" : refVlmOptional ? "已開" : "已關"}
+              </button>
+            </div>
+            <div className="tiny">
+              {isVisionLocked
+                ? "成品品檢官須實際看圖，只能選擇具備視覺理解能力的模型。"
+                : "其餘角色可選用文字模型以節省成本；需要看圖時請改選具 vision 能力的模型。"}
+            </div>
+          </div>
 
-            <div className="card stack">
-              <div className="between">
-                <h3>3. 技能組合（{mountedSkills.length}）</h3>
-                <button type="button" className="btn btn-grad btn-sm" onClick={() => { setDrawerOpen(true); setDrawerTab("catalog"); void refreshSkills(); }}>
-                  <IPlus width={13} height={13} /> 掛載技能
-                </button>
-              </div>
-              <div className="chip-wrap">
-                {mountedSkills.length === 0 && <span className="sub">尚未掛載技能</span>}
-                {mountedSkills.map((skill) => (
-                  <span className="chip" key={skill}>
-                    {skillLabel(skill)}
-                    <button type="button" title="卸載" onClick={() => toggleSkill(skill)}>×</button>
-                  </span>
-                ))}
-              </div>
-              <span className="tiny">技能來源為 GET /api/skills 的真實技能庫；也可從右側 Harness 直接建立租戶專屬技能。</span>
+          <div className="card stack">
+            <div className="between">
+              <h3>3. 技能組合（{mountedSkills.length}）</h3>
+              <button type="button" className="btn btn-grad btn-sm" onClick={() => { setDrawerOpen(true); setDrawerTab("catalog"); void refreshSkills(); }}>
+                <IPlus width={13} height={13} /> 掛載技能
+              </button>
             </div>
+            <div className="chip-wrap">
+              {mountedSkills.length === 0 && <span className="sub">尚未掛載技能</span>}
+              {mountedSkills.map((skill) => (
+                <span className="chip" key={skill}>
+                  {skillLabel(skill)}
+                  <button type="button" title="卸載" onClick={() => toggleSkill(skill)}>×</button>
+                </span>
+              ))}
+            </div>
+            <span className="tiny">技能來源為 GET /api/skills 的真實技能庫；也可從右側 Harness 直接建立租戶專屬技能。</span>
           </div>
 
           <div className="card stack">
@@ -387,8 +480,10 @@ export function TeamPage() {
                 <input type="number" min={0} max={100} value={vlmMin} onChange={(e) => setVlmMin(Number(e.target.value))} />
               </div>
               <div className="field">
-                <label>目前模型槽位</label>
-                <div className="pill" style={{ height: 36, justifyContent: "center" }}>{isVisionLocked ? "vision-qa" : modelAlias}</div>
+                <label>目前生效模型</label>
+                <div className="pill" style={{ height: "auto", minHeight: 36, justifyContent: "center", whiteSpace: "normal" }}>
+                  {modelBinding ? modelBindingDetail(modelBinding) : "尚未設定"}
+                </div>
               </div>
             </div>
             {kind === "review" ? (

@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   BackupSnapshotMeta,
+  ModelBinding,
   ProviderCenterSnapshot,
   ProviderModelCapability,
   ProviderSnapshotItem,
@@ -13,7 +14,15 @@ import type {
 import { ApiError, api } from "./api";
 import { useWorkspace } from "./WorkspaceContext";
 import { formatDate, formatUsd, formatNumber } from "./stageMeta";
+import { capabilityLabelZh } from "../../../shared/model-capabilities";
 import { roleLabel } from "./roleMeta";
+import { ModelBindingPicker } from "./components/ModelBindingPicker";
+import {
+  assistantViewToBinding,
+  cleanModelBinding,
+  modelBindingDetail,
+  validateModelBindingForSave,
+} from "./modelBindingUi";
 import { IRefresh } from "./icons3";
 
 type SetupTab = "storage" | "models" | "harness" | "isolation" | "ledger";
@@ -26,12 +35,20 @@ const TABS: Array<{ id: SetupTab; label: string }> = [
   { id: "ledger", label: "費用帳本" },
 ];
 
-const CAPABILITY_LABELS: Record<ProviderModelCapability, string> = {
-  text: "文字",
-  reasoning: "推理",
-  vision: "視覺",
-  image_gen: "生圖",
-};
+function parseSetupQuery(): { tab: SetupTab; focusAssistant: boolean } {
+  if (typeof window === "undefined") return { tab: "storage", focusAssistant: false };
+  const params = new URLSearchParams(window.location.search);
+  const tabParam = params.get("tab");
+  const tab: SetupTab =
+    tabParam === "storage" ||
+    tabParam === "models" ||
+    tabParam === "harness" ||
+    tabParam === "isolation" ||
+    tabParam === "ledger"
+      ? tabParam
+      : "storage";
+  return { tab, focusAssistant: params.get("focus") === "assistant" };
+}
 
 const MODEL_SOURCE_LABELS: Record<string, string> = {
   builtin: "內建",
@@ -146,18 +163,17 @@ function providerCredentialSourceHint(provider: ProviderSnapshotItem): string {
 }
 
 function capabilityLabel(capability: ProviderModelCapability): string {
-  return CAPABILITY_LABELS[capability] ?? capability;
+  return capabilityLabelZh(capability)?.label ?? capability;
 }
 
 export function SetupPage() {
   const { tenants, roles, selectedTenantId, selectedBrandId, refreshAll } = useWorkspace();
-  const [tab, setTab] = useState<SetupTab>(() => {
-    if (typeof window === "undefined") return "storage";
-    const param = new URLSearchParams(window.location.search).get("tab");
-    return param === "storage" || param === "models" || param === "harness" || param === "isolation" || param === "ledger"
-      ? param
-      : "storage";
-  });
+  const [tab, setTab] = useState<SetupTab>(() => parseSetupQuery().tab);
+  const [focusAssistant, setFocusAssistant] = useState<boolean>(
+    () => parseSetupQuery().focusAssistant,
+  );
+  const [assistantFocusNonce, setAssistantFocusNonce] = useState(0);
+  const assistantSectionRef = useRef<HTMLDivElement | null>(null);
   const [storageRoot, setStorageRoot] = useState("");
   const [storageExists, setStorageExists] = useState(false);
   const [storageError, setStorageError] = useState<string | null>(null);
@@ -185,6 +201,11 @@ export function SetupPage() {
   const [slotsBusy, setSlotsBusy] = useState(false);
   const [slotsNotice, setSlotsNotice] = useState<string | null>(null);
   const [slotsError, setSlotsError] = useState<string | null>(null);
+  const [assistantDraft, setAssistantDraft] = useState<ModelBinding | undefined>(undefined);
+  const [assistantBusy, setAssistantBusy] = useState(false);
+  const [assistantNotice, setAssistantNotice] = useState<string | null>(null);
+  const [assistantError, setAssistantError] = useState<string | null>(null);
+  const [assistantConflict, setAssistantConflict] = useState<string | null>(null);
   const [harnessSnapshot, setHarnessSnapshot] = useState<HarnessAssemblySnapshot | null>(null);
   const [harnessLoading, setHarnessLoading] = useState(false);
   const [harnessBusy, setHarnessBusy] = useState(false);
@@ -227,6 +248,7 @@ export function SetupPage() {
       adapter: snapshot.image_slot.provider_id || snapshot.image_slot.adapter || "image-mock",
       model: snapshot.image_slot.model || "",
     });
+    setAssistantDraft(assistantViewToBinding(snapshot.assistant_model));
   };
 
   const loadProviderCenter = async (): Promise<void> => {
@@ -485,16 +507,62 @@ export function SetupPage() {
         },
       });
       applyProviderSnapshot(res.snapshot);
-      setSlotsNotice("已儲存職能模型槽位與生圖引擎綁定");
+      setSlotsNotice("已儲存全域模型範本與生圖引擎綁定");
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 409) {
-        setProviderConflict("模型槽位已被其他操作修改（409 樂觀鎖衝突）；已重新載入最新設定。");
+        setProviderConflict("全域模型範本已被其他操作修改（409 樂觀鎖衝突）；已重新載入最新設定。");
         await loadProviderCenter();
       } else {
         setSlotsError(caught instanceof Error ? caught.message : String(caught));
       }
     } finally {
       setSlotsBusy(false);
+    }
+  };
+
+  const saveAssistantModel = async (): Promise<void> => {
+    if (!providerSnapshot || assistantBusy) return;
+    setAssistantBusy(true);
+    setAssistantError(null);
+    setAssistantNotice(null);
+    setAssistantConflict(null);
+    try {
+      const validation = validateModelBindingForSave(
+        assistantDraft,
+        providerSnapshot.enabled_llm_models,
+        [],
+      );
+      if (validation) {
+        setAssistantError(validation);
+        return;
+      }
+      if (!assistantDraft) return;
+      const binding = cleanModelBinding({
+        ...assistantDraft,
+        thinking: assistantDraft.thinking ?? "off",
+      });
+      const res = await api.updateModelSlots({
+        expected_sha256: providerSnapshot.config_sha256,
+        assistant_model: {
+          provider: binding.provider,
+          model: binding.model,
+          ...(binding.thinking ? { thinking: binding.thinking } : {}),
+          ...(binding.max_tokens !== undefined ? { max_tokens: binding.max_tokens } : {}),
+        },
+      });
+      applyProviderSnapshot(res.snapshot);
+      setAssistantNotice("已儲存 AI 工作區助理模型（僅供右側 AI 工作區使用）");
+    } catch (caught) {
+      if (caught instanceof ApiError && caught.status === 409) {
+        setAssistantConflict(
+          "AI 工作區助理模型已被其他操作修改（409 樂觀鎖衝突）；已重新載入最新設定。",
+        );
+        await loadProviderCenter();
+      } else {
+        setAssistantError(caught instanceof Error ? caught.message : String(caught));
+      }
+    } finally {
+      setAssistantBusy(false);
     }
   };
 
@@ -671,6 +739,32 @@ export function SetupPage() {
   }, [tab]);
 
   useEffect(() => {
+    const syncFromUrl = () => {
+      const next = parseSetupQuery();
+      setTab(next.tab);
+      setFocusAssistant(next.focusAssistant);
+      if (next.focusAssistant) setAssistantFocusNonce((value) => value + 1);
+    };
+    window.addEventListener("popstate", syncFromUrl);
+    window.addEventListener("mango-setup-focus", syncFromUrl);
+    return () => {
+      window.removeEventListener("popstate", syncFromUrl);
+      window.removeEventListener("mango-setup-focus", syncFromUrl);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (tab !== "models" || !focusAssistant || !providerSnapshot) return;
+    const el = assistantSectionRef.current;
+    if (!el) return;
+    const frame = window.requestAnimationFrame(() => {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+      el.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [tab, focusAssistant, assistantFocusNonce, providerSnapshot]);
+
+  useEffect(() => {
     if (tab === "harness") {
       void loadHarness();
     }
@@ -776,7 +870,10 @@ export function SetupPage() {
             type="button"
             key={item.id}
             className={`tab-btn ${tab === item.id ? "active" : ""}`}
-            onClick={() => setTab(item.id)}
+            onClick={() => {
+              setTab(item.id);
+              if (item.id !== "models") setFocusAssistant(false);
+            }}
           >
             {item.label}
           </button>
@@ -1308,10 +1405,116 @@ export function SetupPage() {
                 </div>
               </div>
 
+              <div
+                className="card stack"
+                id="assistant-model-section"
+                data-testid="setup-assistant-model"
+                ref={assistantSectionRef}
+                tabIndex={-1}
+                style={{ scrollMarginTop: 12 }}
+              >
+                <div className="between">
+                  <div>
+                    <h2>AI 工作區助理模型</h2>
+                    <div className="tiny">
+                      只用於右側 AI 工作區（Harness）對話，不影響任何角色執行模型；與角色模型完全分離（SSOT §9.3）。
+                    </div>
+                  </div>
+                  <span
+                    className={`pill ${
+                      providerSnapshot.assistant_model.configured
+                        ? providerSnapshot.assistant_model.credential_ready
+                          ? "pill-green"
+                          : "pill-amber"
+                        : "pill-amber"
+                    }`}
+                  >
+                    {providerSnapshot.assistant_model.configured
+                      ? providerSnapshot.assistant_model.credential_ready
+                        ? "已設定／金鑰就緒"
+                        : "已設定／金鑰未就緒"
+                      : "尚未設定"}
+                  </span>
+                </div>
+                {assistantConflict && <div className="banner banner-amber"><span>{assistantConflict}</span></div>}
+                {assistantError && <div className="banner banner-red"><span>{assistantError}</span></div>}
+                {assistantNotice && <div className="banner banner-green"><span>{assistantNotice}</span></div>}
+                {!providerSnapshot.assistant_model.configured && (
+                  <div className="banner banner-amber" style={{ margin: 0 }} role="status">
+                    <span>
+                      尚未設定 AI 工作區助理模型；Harness 會顯示未設定提示，且不會改用任何角色模型。
+                    </span>
+                  </div>
+                )}
+                {providerSnapshot.assistant_model.configured &&
+                  !providerSnapshot.assistant_model.credential_ready && (
+                    <div className="banner banner-amber" style={{ margin: 0 }} role="status">
+                      <span>
+                        助理模型的供應商 API 金鑰尚未就緒；請先在上方供應商設定儲存金鑰。
+                      </span>
+                    </div>
+                  )}
+                {providerSnapshot.assistant_model.configured &&
+                  providerSnapshot.assistant_model.credential_ready &&
+                  !providerSnapshot.assistant_model.vision_ready && (
+                    <div className="banner banner-amber" style={{ margin: 0 }} role="status">
+                      <span>
+                        此助理模型未標示視覺能力；在美術／影音等視覺工作範圍，Harness 會提示無法檢視圖片成品，請於該範圍改用具 vision 能力的模型。
+                      </span>
+                    </div>
+                  )}
+                <ModelBindingPicker
+                  id="setup-assistant-model-picker"
+                  label="AI 工作區助理模型（供應商 / 模型）"
+                  options={providerSnapshot.enabled_llm_models}
+                  value={assistantDraft}
+                  onChange={(next) => {
+                    setAssistantDraft(next);
+                    if (assistantNotice) setAssistantNotice(null);
+                  }}
+                  suggestedCapabilities={["text", "zh_tw"]}
+                  hint="AI 工作區助理：建議文字與繁體中文能力；需要檢視圖片成品（美術／影音視覺工作）時必須具備 vision 能力。此設定不影響角色執行。"
+                />
+                <div className="tiny">
+                  目前已儲存助理模型：
+                  {providerSnapshot.assistant_model.configured
+                    ? modelBindingDetail(assistantViewToBinding(providerSnapshot.assistant_model))
+                    : "尚未設定"}
+                </div>
+                <div className="row">
+                  <button
+                    type="button"
+                    className="btn btn-green"
+                    onClick={() => void saveAssistantModel()}
+                    disabled={assistantBusy}
+                  >
+                    {assistantBusy ? "儲存中…" : "儲存 AI 工作區助理模型"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() =>
+                      setAssistantDraft(assistantViewToBinding(providerSnapshot.assistant_model))
+                    }
+                    disabled={assistantBusy}
+                  >
+                    還原為目前已儲存設定
+                  </button>
+                </div>
+              </div>
+
               <div className="card stack">
                 <div className="between">
-                  <h2>職能模型槽位綁定</h2>
+                  <div>
+                    <h2>全域模型範本（只供新建角色或複製參考）</h2>
+                    <div className="tiny">
+                      這些範本不會被任何角色自動繼承，也不參與角色 runtime 執行；角色一律使用自己的明確模型綁定。可在 Team 角色設定按「複製到本角色」套用一次。
+                    </div>
+                  </div>
                   <span className="tiny">下拉選單只列出已啟用顯示的模型</span>
+                </div>
+                <div className="banner banner-amber">
+                  <span>全域模型範本只作設定參考；修改此處不會改變既有角色的執行模型。</span>
                 </div>
                 {slotsError && <div className="banner banner-red"><span>{slotsError}</span></div>}
                 {slotsNotice && <div className="banner banner-green"><span>{slotsNotice}</span></div>}
@@ -1440,7 +1643,7 @@ export function SetupPage() {
 
                 <div className="row">
                   <button type="button" className="btn btn-green" onClick={() => void saveSlots()} disabled={slotsBusy}>
-                    {slotsBusy ? "儲存中…" : "儲存槽位綁定"}
+                    {slotsBusy ? "儲存中…" : "儲存全域模型範本"}
                   </button>
                 </div>
               </div>

@@ -521,14 +521,15 @@
 * { box-sizing: border-box; }
 button { font: inherit; color: inherit; }
 a { color: inherit; }
-.shell { min-width: 0; }
+.shell { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.topbar { min-width: 0; }
 .workspace-body.left-collapsed .left-rail { overflow: hidden; }
 .workspace-body.right-collapsed .right-rail { display: none; }
 .center { min-width: 0; }
 .left-rail, .right-rail { min-width: 0; }
 .context-pill { max-width: 560px; min-width: 0; }
 .context-pill select { width: auto; max-width: 190px; min-width: 0; text-overflow: ellipsis; }
-.topnav { flex-shrink: 1; }
+.topnav { flex-shrink: 1; min-width: 0; }
 .sr-only {
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
   overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
@@ -619,3 +620,17 @@ summary:focus-visible,
 .section-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .stack-sm { display: flex; flex-direction: column; gap: 7px; }
 .inline-code { font-family: var(--font-mono); font-size: 12px; color: var(--ink-secondary); overflow-wrap: anywhere; }
+
+/* Model binding picker & Harness model rows (SSOT §9) */
+.model-picker { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.model-picker .tiny, .model-picker .chip, .model-picker .banner { overflow-wrap: anywhere; }
+.model-picker-hint { line-height: 1.55; color: var(--ink-secondary); }
+.model-picker-links { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 12px; }
+.model-picker-links a { color: #9fe9d8; text-decoration: underline; overflow-wrap: anywhere; }
+.model-picker-excluded { color: #fde68a; overflow-wrap: anywhere; }
+.harness-row .harness-k { width: 74px; }
+.harness-link { color: #9fe9d8; text-decoration: underline; }
+.harness-warn {
+  background: var(--amber-bg); border: 1px solid var(--amber-border); color: #fde68a;
+  border-radius: 8px; padding: 5px 7px; font-size: 11.5px; line-height: 1.4; overflow-wrap: anywhere;
+}

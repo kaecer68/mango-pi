@@ -549,3 +549,119 @@ export const PAGE_LABELS: Record<string, string> = {
 export function pageLabel(page: string | null | undefined): string {
   return PAGE_LABELS[String(page)] ?? String(page ?? "");
 }
+
+/** Harness 助理模型設定入口（Setup → 模型與供應商 → AI 工作區助理模型）。 */
+export const ASSISTANT_MODEL_SETUP_HREF = "/setup?tab=models&focus=assistant";
+
+/** 角色執行模型來源顯示（SSOT §9.2/§9.3）。 */
+export const ROLE_EXECUTION_SOURCE_LABELS: Record<string, string> = {
+  role_binding: "角色明確綁定",
+  stage_alias: "關卡 alias（虛擬執行器）",
+  pipeline_alias: "流程 alias（虛擬執行器）",
+  config_alias: "全域 alias（虛擬執行器）",
+  none: "未解析",
+};
+
+export interface RailModelDisplay {
+  value: string;
+  notes: string[];
+  configured: boolean;
+}
+
+function uniqueNotes(notes: Array<string | undefined | null>): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of notes) {
+    const text = typeof raw === "string" ? raw.trim() : "";
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    out.push(text);
+  }
+  return out;
+}
+
+/**
+ * 右側 Harness 卡的「角色執行模型」顯示（與 AI 助理模型分離）。
+ * 不使用舊 alias 槽位名稱誤導；缺少角色 binding 時明確標示，不假裝有模型。
+ */
+export function roleExecutionModelDisplay(
+  snapshot: HarnessSnapshotV2 | null | undefined,
+): RailModelDisplay {
+  if (!snapshot) return { value: "—", notes: [], configured: false };
+  const notes = uniqueNotes(snapshot.model_warnings ?? []);
+  const exec = snapshot.role_execution_model ?? null;
+  if (!exec) {
+    if (snapshot.actor_type === "role") {
+      const missing = `角色「${snapshot.role_id ?? snapshot.role_name}」尚未設定明確模型綁定；請至 Team 角色設定選擇模型。`;
+      return {
+        value: "尚未設定（請至 Team 角色設定選擇模型）",
+        notes: notes.length > 0 ? notes : [missing],
+        configured: false,
+      };
+    }
+    return { value: "不適用（此工作範圍沒有角色執行模型）", notes, configured: false };
+  }
+  if (!exec.resolved) {
+    if (snapshot.actor_type === "role") {
+      const missing = `角色「${exec.role_id ?? snapshot.role_id ?? snapshot.role_name}」尚未設定明確模型綁定；請至 Team 角色設定選擇模型。`;
+      return {
+        value: "尚未設定（請至 Team 角色設定選擇模型）",
+        notes: notes.length > 0 ? notes : [missing],
+        configured: false,
+      };
+    }
+    return {
+      value: "未設定",
+      notes: notes.length > 0 ? notes : ["無法解析目前工作範圍的角色執行模型。"],
+      configured: false,
+    };
+  }
+  const sourceLabel = ROLE_EXECUTION_SOURCE_LABELS[exec.source] ?? exec.source;
+  const thinkingPart = exec.thinking ? `thinking：${exec.thinking}；` : "";
+  return {
+    value: `${exec.resolved}（${thinkingPart}來源：${sourceLabel}）`,
+    notes,
+    configured: true,
+  };
+}
+
+/**
+ * 右側 Harness 卡的「AI 助理模型」顯示（獨立全域 assistant_model；SSOT §9.3）。
+ * 絕不使用角色執行模型代替；未設定／金鑰未就緒／視覺不足都回傳可讀提示。
+ */
+export function assistantModelDisplay(
+  snapshot: HarnessSnapshotV2 | null | undefined,
+): RailModelDisplay {
+  if (!snapshot) return { value: "—", notes: [], configured: false };
+  const notes = uniqueNotes(snapshot.assistant_warnings ?? []);
+  const assistant = snapshot.assistant_model ?? null;
+  if (!assistant || !assistant.configured || !assistant.provider || !assistant.model) {
+    const missing =
+      "尚未設定 AI 工作區助理模型（assistant_model）；請至 Setup → 模型與供應商 → AI 工作區助理模型選擇模型。";
+    return {
+      value: "尚未設定（僅影響 AI 工作區；不會改用角色執行模型）",
+      notes: notes.length > 0 ? notes : [missing],
+      configured: false,
+    };
+  }
+  const parts = [
+    `thinking：${assistant.thinking || "off"}`,
+    assistant.credential_ready ? "金鑰就緒" : "金鑰未就緒",
+  ];
+  if (assistant.vision_ready || (assistant.capabilities ?? []).includes("vision")) {
+    parts.push("具視覺能力");
+  }
+  if (!assistant.credential_ready) {
+    const credNote =
+      assistant.missing_reason ??
+      `助理模型 ${assistant.provider}/${assistant.model} 的 API 金鑰未就緒；請先於 Setup 儲存金鑰。`;
+    if (!notes.some((note) => note.includes("金鑰") || note.includes("credential"))) {
+      notes.push(credNote);
+    }
+  }
+  return {
+    value: `${assistant.provider}/${assistant.model}（${parts.join("；")}）`,
+    notes: uniqueNotes(notes),
+    configured: true,
+  };
+}
