@@ -430,8 +430,12 @@ async function main(): Promise<void> {
     // Harness intel backfill
     await page.waitForSelector('[data-testid="harness-card"]');
     const harnessText = await page.locator('[data-testid="harness-card"]').innerText();
-    if (!harnessText.includes("模型槽") || !harnessText.includes("硬邊界")) {
-      throw new Error("Harness 邊界卡缺少欄位");
+    if (
+      !harnessText.includes("角色執行模型") ||
+      !harnessText.includes("AI 助理模型") ||
+      !harnessText.includes("硬邊界")
+    ) {
+      throw new Error("Harness 邊界卡缺少欄位（角色執行模型／AI 助理模型／硬邊界）");
     }
     const quickLabels = await page.locator(".quick-chip").allInnerTexts();
     const staleQuick = quickLabels.filter((label) => /沒磨豆機|大包豆子|99 元|超商聯名/.test(label));
@@ -620,16 +624,43 @@ async function main(): Promise<void> {
     );
     await page.locator(".card.card-sm", { hasText: "策略推理主力" }).locator("select").first()
       .selectOption("deepseek::deepseek-v4-flash");
-    await page.getByRole("button", { name: "儲存槽位綁定", exact: true }).click();
-    await page.waitForSelector("text=已儲存職能模型槽位與生圖引擎綁定", { timeout: 5000 });
+    await page.getByRole("button", { name: "儲存全域模型範本", exact: true }).click();
+    await page.waitForSelector("text=已儲存全域模型範本與生圖引擎綁定", { timeout: 5000 });
+    if ((await page.locator('[data-testid="setup-assistant-model"]').count()) < 1) {
+      throw new Error("Setup 缺少 AI 工作區助理模型區塊");
+    }
+    const assistantSectionText = await page.locator('[data-testid="setup-assistant-model"]').innerText();
+    if (
+      !assistantSectionText.includes("AI 工作區助理模型") ||
+      !assistantSectionText.includes("不影響任何角色執行模型")
+    ) {
+      throw new Error("Setup AI 工作區助理模型區塊文案不完整");
+    }
+    if ((await page.locator('[data-testid="setup-assistant-model"] .model-picker-links a').count()) < 2) {
+      throw new Error("Setup AI 助理模型選擇器缺少 HF/Ollama 外部連結");
+    }
     await page.screenshot({ path: path.join(shotsDir, "08-setup-provider-center.png") });
 
-    // Team 角色編輯顯示槽位實際綁定模型與跳轉
+    // Team 角色編輯：明確 model binding（無跟隨全域選項）、能力提示與跳轉
     await page.getByRole("link", { name: "Team", exact: true }).click();
-    await page.waitForSelector("text=模型槽位", { timeout: 10000 });
-    const reasoningOption = await page.locator('option[value="reasoning-high"]').first().textContent();
-    if (!reasoningOption?.includes("deepseek / deepseek-v4-flash")) {
-      throw new Error(`Team 未顯示槽位實際綁定模型：${reasoningOption}`);
+    await page.waitForSelector("text=模型設定", { timeout: 10000 });
+    const teamModelSelect = page.locator('select[aria-label="角色模型（供應商 / 模型）"]');
+    if ((await teamModelSelect.count()) !== 1) {
+      throw new Error("Team 缺少角色模型選擇器（ModelBindingPicker）");
+    }
+    const selectedRoleModel = await teamModelSelect.locator("option:checked").textContent();
+    if (!selectedRoleModel || !selectedRoleModel.includes("claude-sonnet-4-5")) {
+      throw new Error(`Team 未顯示角色明確 model_binding：${selectedRoleModel}`);
+    }
+    const teamText = await page.locator("main").innerText();
+    if (/跟隨全域|follow global/i.test(teamText)) {
+      throw new Error("Team 出現了禁止的跟隨全域選項文案");
+    }
+    if (!teamText.includes("全域模型範本") || !teamText.includes("只複製")) {
+      throw new Error("Team 缺少只複製不連動的全域模型範本區塊");
+    }
+    if ((await page.locator(".model-picker-links a").count()) < 2) {
+      throw new Error("Team 模型選擇器缺少 HF/Ollama 外部連結");
     }
     if ((await page.getByRole("button", { name: "前往 Setup 設定供應商與模型" }).count()) < 1) {
       throw new Error("Team 缺少前往 Setup 設定供應商與模型按鈕");

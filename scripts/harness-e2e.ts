@@ -18,10 +18,12 @@ import { startUiServer } from "../ui/server";
 import { findChromiumExecutable } from "../adapters/layout/layout-playwright";
 import { composeSkills } from "../core/runtime/skill-composer";
 import {
+  assistantModelDisplay,
   pageLabel,
   proposalKindLabel,
   quickPromptLabel,
   applyBlockReason,
+  roleExecutionModelDisplay,
 } from "../ui/web/src/harnessRail";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -52,14 +54,6 @@ const SEL = {
   brandSel: 'select[aria-label="選擇品牌"]',
   campaignSel: 'select[aria-label="選擇專案"]',
 } as const;
-
-const MODEL_SOURCE_LABELS: Record<string, string> = {
-  stage: "stage",
-  pipeline: "pipeline",
-  role: "role",
-  config: "config",
-  default: "default",
-};
 
 interface Fixture {
   tempRoot: string;
@@ -648,6 +642,8 @@ async function readScope(page: Page): Promise<{
   pills: string[];
   quickTitles: string[];
   quickLabels: string[];
+  assistantHref: string | null;
+  assistantWarning: string;
 }> {
   const data = await page.evaluate(() => {
     const card = document.querySelector('[data-testid="harness-card"]');
@@ -666,12 +662,18 @@ async function readScope(page: Page): Promise<{
       title: el.getAttribute("title") ?? "",
       label: (el.textContent ?? "").trim(),
     }));
+    const assistantLink = card.querySelector('a[href="/setup?tab=models&focus=assistant"]');
+    const assistantWarning = card.querySelector(
+      '[data-testid="harness-assistant-model-warnings"]',
+    )?.textContent ?? "";
     return {
       header: header.trim(),
       rows,
       pills,
       quickTitles: quick.map((item) => item.title),
       quickLabels: quick.map((item) => item.label),
+      assistantHref: assistantLink?.getAttribute("href") ?? null,
+      assistantWarning: assistantWarning.trim(),
     };
   });
   assert.ok(data, "右側 AI 工作區卡片不存在");
@@ -709,8 +711,29 @@ async function expectScopeMatchesContext(
     `${pageLabel(scope.page)}${scope.stageId ? ` ｜ 關卡 ${scope.stageId}` : ""}`,
     `${label}: 頁面列不符`,
   );
-  const expectedModel = `${scope.model.resolved}（來源：${MODEL_SOURCE_LABELS[scope.model.source] ?? scope.model.source}；請求：${scope.model.requested ?? "未指定"}）`;
-  assert.equal(ui.rows["模型槽"], expectedModel, `${label}: 模型槽不符`);
+  const expectedRoleModel = roleExecutionModelDisplay(snapshot);
+  assert.equal(
+    ui.rows["角色執行模型"],
+    expectedRoleModel.value,
+    `${label}: 角色執行模型列不符`,
+  );
+  const expectedAssistantModel = assistantModelDisplay(snapshot);
+  assert.equal(
+    ui.rows["AI 助理模型"],
+    expectedAssistantModel.value,
+    `${label}: AI 助理模型列不符`,
+  );
+  assert.equal(
+    ui.assistantHref,
+    "/setup?tab=models&focus=assistant",
+    `${label}: 缺少 AI 助理模型 Setup 設定連結`,
+  );
+  if (!snapshot.assistant_model?.configured) {
+    assert.ok(
+      ui.assistantWarning.includes("assistant_model") || ui.assistantWarning.includes("尚未設定"),
+      `${label}: 助理模型未設定時應顯示可讀提示（實際：${ui.assistantWarning}）`,
+    );
+  }
   assert.equal(
     ui.rows["回應模式"],
     ctx.responderMode === "model" ? "模型（model）" : "離線規則（offline_rules）",
