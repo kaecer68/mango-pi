@@ -428,13 +428,9 @@ async function main(): Promise<void> {
     await overflow("Target");
 
     // Harness intel backfill
-    await page.waitForSelector('[data-testid="harness-card"]');
-    const harnessText = await page.locator('[data-testid="harness-card"]').innerText();
-    if (!harnessText.includes("角色執行模型") || !harnessText.includes("硬邊界")) {
-      throw new Error("Harness 邊界卡缺少欄位（角色執行模型／硬邊界）");
-    }
-    if ((await page.locator(".chat-input-wrap .assistant-model-trigger").count()) < 1) {
-      throw new Error("Harness 底部 composer 缺少 AI 助理模型選擇器");
+    await page.waitForSelector(".chat-input-wrap .assistant-model-trigger");
+    if ((await page.locator('[data-testid="harness-card"]').count()) > 0) {
+      throw new Error("AI 工作區上方仍顯示多餘的工作範圍說明卡");
     }
     const quickLabels = await page.locator(".quick-chip").allInnerTexts();
     const staleQuick = quickLabels.filter((label) => /沒磨豆機|大包豆子|99 元|超商聯名/.test(label));
@@ -463,7 +459,7 @@ async function main(): Promise<void> {
     await page.waitForSelector('[data-verify-node="S1A_PM_MACRO"]');
     await page.locator('[data-verify-node="S1A_PM_MACRO"]').first().click();
     await page.getByRole("button", { name: "S1B 產品定位", exact: true }).click();
-    await page.waitForSelector('[data-testid="harness-card"]', { timeout: 10000 });
+    await page.waitForSelector(".chat-input-wrap .assistant-model-trigger", { timeout: 10000 });
     await page.getByRole("button", { name: "抗拒點私訊" }).click();
     await page.waitForSelector(".proposal-card", { timeout: 5000 });
     await page.getByRole("button", { name: /回填|套用/ }).last().click();

@@ -146,6 +146,11 @@ export function AssistantModelSelect({ warnings = [] }: { warnings?: string[] })
     <div className="assistant-model-select" ref={rootRef}>
       {open && (
         <div className="assistant-model-popover" role="menu" aria-label="AI 助理模型設定">
+          {warnings.length > 0 && current?.configured && (
+            <div className="assistant-model-popover-warning" data-testid="harness-assistant-model-warnings" role="status">
+              {warnings.map((warning, index) => <div key={index}>{warning}</div>)}
+            </div>
+          )}
           {pane === "root" && (
             <>
               <button
@@ -258,11 +263,6 @@ export function AssistantModelSelect({ warnings = [] }: { warnings?: string[] })
       )}
 
       {error && <div className="assistant-model-error" role="alert">{error}</div>}
-      {warnings.length > 0 && current?.configured && (
-        <div className="assistant-model-warning" data-testid="harness-assistant-model-warnings" role="status">
-          {warnings[0]}
-        </div>
-      )}
 
       <button
         type="button"
@@ -270,6 +270,7 @@ export function AssistantModelSelect({ warnings = [] }: { warnings?: string[] })
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label="AI 助理模型與推理等級"
+        title={warnings.length > 0 && current?.configured ? warnings.join(" ") : undefined}
         disabled={busy}
         onClick={() => {
           setOpen((value) => !value);
@@ -284,7 +285,7 @@ export function AssistantModelSelect({ warnings = [] }: { warnings?: string[] })
             {THINKING_OPTIONS.find((option) => option.value === (current.thinking ?? "off"))?.label.replace(/（.*?）/, "")}
           </span>
         )}
-        <span className="assistant-model-chevron" aria-hidden="true">⌃</span>
+        <span className="assistant-model-chevron" aria-hidden="true">⌄</span>
       </button>
     </div>
   );

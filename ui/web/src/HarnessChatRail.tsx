@@ -23,7 +23,6 @@ import {
   proposalKindLabel,
   proposalScopeMatches,
   resolveHarnessScopeReadiness,
-  roleExecutionModelDisplay,
   safeDisplayText,
   scopeBucketKey,
   shortSha,
@@ -723,11 +722,6 @@ export function HarnessChatRail() {
   };
 
   const isDrawerOpen = isNarrowViewport && harnessDrawerOpen;
-  const hardBoundaries =
-    snapshot && snapshot.hard_boundaries.length > 0
-      ? snapshot.hard_boundaries.join("｜")
-      : "未設定";
-  const roleModelDisplay = snapshot ? roleExecutionModelDisplay(snapshot) : null;
   const assistantDisplay = snapshot ? assistantModelDisplay(snapshot) : null;
 
   return (
@@ -779,143 +773,6 @@ export function HarnessChatRail() {
               </button>
             </div>
           </div>
-
-          {contextLoading && (
-            <div className="harness-card harness-loading" data-testid="harness-card-loading" aria-busy="true">
-              <div className="harness-scope-head">
-                <span className="harness-scope-page">{pageLabel(readiness.pageKey ?? undefined)}</span>
-              </div>
-              <div className="harness-skeleton" aria-hidden="true" />
-              <div className="harness-skeleton short" aria-hidden="true" />
-              <div className="tiny">{loadingMessage}</div>
-            </div>
-          )}
-
-          {prerequisiteBlocked && (
-            <div className="harness-card harness-empty" data-testid="harness-card-blocked" role="status">
-              <div className="harness-scope-head">
-                <span className="harness-scope-page">{pageLabel(readiness.pageKey ?? undefined)}</span>
-                <span className="pill pill-amber">待完成前提</span>
-              </div>
-              <div className="tiny">{blockedMessage}</div>
-            </div>
-          )}
-
-          {!contextLoading && contextError && (
-            <div className="harness-card harness-error" data-testid="harness-card-error" role="alert">
-              <div className="harness-scope-head">
-                <span>AI 工作區</span>
-              </div>
-              <div className="banner banner-red" style={{ padding: "7px 9px" }}>
-                <span>{contextError}</span>
-              </div>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => setReloadNonce((value) => value + 1)}
-              >
-                重試載入工作範圍
-              </button>
-            </div>
-          )}
-
-          {contextReady && scope && snapshot && (
-            <div className="harness-card" data-testid="harness-card">
-              <div className="harness-scope-head">
-                <span className="harness-scope-page">
-                  {pageLabel(scope.page)}
-                  {scope.stageId ? ` · ${scope.stageId}` : ""}
-                </span>
-                {snapshot.advisory_only && <span className="pill pill-amber">唯讀建議</span>}
-              </div>
-              <div className="harness-row">
-                <span className="harness-k">身分</span>
-                <span className="harness-v" style={{ color: "#fff", fontWeight: 700 }}>
-                  {snapshot.role_name}
-                  {snapshot.role_id ? `（${snapshot.role_id}）` : `（${snapshot.actor_type}）`}
-                </span>
-              </div>
-              <div className="harness-row">
-                <span className="harness-k">頁面</span>
-                <span className="harness-v">
-                  {pageLabel(scope.page)}
-                  {scope.stageId ? ` ｜ 關卡 ${scope.stageId}` : ""}
-                </span>
-              </div>
-              <div className="harness-row">
-                <span className="harness-k">角色執行模型</span>
-                <span className="harness-v" data-testid="harness-role-model">
-                  {roleModelDisplay?.value ?? "—"}
-                </span>
-              </div>
-              {roleModelDisplay && roleModelDisplay.notes.length > 0 && (
-                <div
-                  className="harness-warn"
-                  data-testid="harness-role-model-warnings"
-                  role="status"
-                >
-                  {roleModelDisplay.notes.map((note, index) => (
-                    <div key={index}>{note}</div>
-                  ))}
-                </div>
-              )}
-              <div className="harness-row">
-                <span className="harness-k">回應模式</span>
-                <span className="harness-v">
-                  {responderMode === "model" ? "模型（model）" : "離線規則（offline_rules）"}
-                </span>
-              </div>
-              <div className="harness-row">
-                <span className="harness-k">可用動作</span>
-                <span className="harness-v">
-                  {snapshot.allowed_proposal_kinds.length > 0
-                    ? snapshot.allowed_proposal_kinds
-                        .map((kind) => proposalKindLabel(kind))
-                        .join("、")
-                    : "唯讀（無可套用動作）"}
-                </span>
-              </div>
-              <div className="harness-row">
-                <span className="harness-k">啟用技能</span>
-                <span className="harness-v">
-                  {snapshot.active_skills.length > 0
-                    ? snapshot.active_skills.join("、")
-                    : "尚未掛載技能"}
-                </span>
-              </div>
-              <div className="harness-row">
-                <span className="harness-k">硬邊界</span>
-                <span className="harness-v" style={{ color: "#fde68a" }}>
-                  {hardBoundaries}
-                </span>
-              </div>
-              <details className="harness-details">
-                <summary>鎖定真相、技能與邊界細節</summary>
-                <div className="harness-row">
-                  <span className="harness-k">鎖定真相</span>
-                  <span className="harness-v">
-                    {snapshot.locked_truths.length > 0
-                      ? snapshot.locked_truths
-                          .map((item) => String(item).replace(/\*\*/g, "").trim())
-                          .filter((item) => item && item !== "{}" && item !== "[]")
-                          .join(" ｜ ")
-                      : "尚無鎖定真相"}
-                  </span>
-                </div>
-                <div className="harness-row">
-                  <span className="harness-k">技能</span>
-                  <span className="harness-v">
-                    {snapshot.active_skills.length > 0 ? snapshot.active_skills.join("、") : "尚未掛載技能"}
-                  </span>
-                </div>
-                <div className="harness-row">
-                  <span className="harness-k">邊界</span>
-                  <span className="harness-v">{snapshot.hard_boundaries.join(" ｜ ") || "未設定"}</span>
-                </div>
-              </details>
-              <div className="harness-scope-note">此對話只作用於目前工作區；切換頁面、角色或關卡會切換對話範圍。</div>
-            </div>
-          )}
 
           <div className="right-tabs" role="group" aria-label="對話模式">
             <button
@@ -1069,7 +926,7 @@ export function HarnessChatRail() {
                 title="送出 (⌘/Ctrl+Enter)"
                 aria-label="送出訊息"
               >
-                <ISend width={14} height={14} /> 送出
+                <ISend width={14} height={14} />
               </button>
             </div>
           </div>
