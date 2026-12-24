@@ -1373,7 +1373,7 @@ async function main(): Promise<void> {
       const teamCtx = await waitScopeSettled(page, tracker, "chat Team copywriter");
       const teamGreeting = await page.locator(SEL.aiMsg).first().innerText();
       assert.ok(
-        teamGreeting.includes("文案設計") && teamGreeting.includes("唯讀工作範圍"),
+        teamGreeting.includes("文案設計") && teamGreeting.includes("只提供建議"),
         `Team intel 空狀態招呼語不符：${teamGreeting}`,
       );
 

@@ -300,11 +300,11 @@ describe("harnessRail：apply 前置檢查與文案", () => {
       allowed_proposal_kinds: [],
     });
     expect(contextGreeting(advisory, scope({ advisoryOnly: true, allowedProposalKinds: [] }))).toContain(
-      "唯讀",
+      "只提供建議",
     );
     expect(contextGreeting(snapshot(), scope())).toContain("安裝租戶角色技能");
     expect(contextPlaceholder(scope({ page: "team" }), snapshot())).toContain("角色技能");
-    expect(contextPlaceholder(scope({ page: "home", advisoryOnly: true }), advisory)).toContain("邊界或建議");
+    expect(contextPlaceholder(scope({ page: "home", advisoryOnly: true }), advisory)).toContain("輸入訊息或提問");
   });
 
   it("bucket key 含 scopeKey 與 mode", () => {
