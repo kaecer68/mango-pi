@@ -256,3 +256,71 @@ MANGO-PI 的右側 AI 欄不同於一般無邊界對話框：
   - `POST /api/campaigns/import-config` 可跨 tenant／工作空間（同或不同工作空間只要有目標 tenant/brand）用分享 JSON 建立新專案；匯入內容寫入專案的 `overrides` 並記錄 `imported_from`。
   - 專案配置可按「重設為 Team／平台目前設定」清除 `overrides`。
 - 既有 v1 `project_config` 的頂層角色／底座欄位不再作為執行依據（自動忽略），以目前 Team／平台設定與 v2 `overrides` 為準。
+
+
+---
+
+## 十一、AI 助理 Harness Router（核心精髓）
+
+> 2026-12-25 業主定案。AI 助理 Harness Router 是 MANGO-PI 區別於通用 coding-agent harness 的核心模組；不是透過 `AGENTS.md`／全域 skill 目錄掃描讓模型猜測，而是由 server 依明確的工作流、角色、模式、頁面與上下文，決定 AI 助理可使用的 harness、技能、工具與提案能力。
+> 詳細架構見 `docs/HARNESS-ROUTER-ARCHITECTURE.md`（從屬規格）；本節為最高原則，兩者衝突以本節為準。
+
+### 11.1 四層責任
+1. **Layer 0 — Scope & Policy**
+   - 現有 `shared/harness-scope.ts` 擴充，解析 tenant／行銷目標／專案／工作流／stage／role／mode／asset canonical scope。
+   - 產生 `scopeKey`、`source_scope`、`write_target`、Layer 0 的 `allowedTools`、`allowedProposalKinds`、`advisoryOnly`。
+   - 任何 Router profile 或 modifier 只能收窄，不可放大 Layer 0 權限；Layer 2 的 tools/proposals 必須是 Layer 0 上限的子集。
+   - Assets canonical scope 必須有明確權限矩陣：read tools（`inspect_asset`、`compare_asset`）、analysis tool（`analyze_visual`）與 asset mutation proposals（`revise_asset`、`regenerate_asset`、`create_asset_variant`、`update_asset_metadata`）分別由 roleIntent／mode／asset／write_target 決定；checker/reviewer/virtual、intel mode、無 write_target、未知或無權 asset 一律不得取得 mutation。
+   - `source_scope` 與 `write_target` 必須進入 scopeKey、route fingerprint、pending proposal、TaskPlan 與 durable job；mutation 使用 write_target 的品牌／Pi 規則，若 source 與 target 不同取 source∩target 較嚴規則；改變 write_target 必須使舊 proposal/plan/job stale（`ROUTE_STALE`）。不得用 Top Bar campaign 當隱式寫入目標。
+2. **Layer 1 — Explicit Harness Profile Selection**
+   - 使用者透過中間欄工作流、左側角色、右側模式與 AI 工作面工作模式選單，明確選擇 `AssistantHarnessProfile`。
+   - 預設可自動選 profile；使用者可 pin；pin 是選擇意圖而非授權，失效時回 `PROFILE_NOT_ALLOWED`／`ROUTE_STALE`，不得靜默 fallback。
+3. **Layer 2 — Deterministic Context Capability Composition**
+   - 依 stage／campaign state／artifact／selected asset version／role kind／model 與 RenderAdapter capability／品牌紅線／effective Pi 底座 gates，以內建純函式規則組合能力。
+   - 不可用 LLM 決定權限或工具；deny 優先；只能從 Layer 1 profile 宣告集合中選擇，最後與 Layer 0 取交集。
+   - `scope.advisoryOnly` 與 `route.advisoryOnly` 分開；snapshot、prompt、UI、validator 必須全部使用同一最終 route。
+4. **Layer 3 — Task Orchestrator**
+   - 將使用者自然語言需求轉成嚴格 schema 的線性 `TaskPlan`，只能引用目前已解析 route 允許的工具與提案。
+   - 第一版只做 plan preview；實際 mutation 仍逐一走 server proposal/apply；不新增第二條 `/plan/execute` 執行真相。
+   - 不得把跨 scope 的 tools／proposals 取聯集；寫入另一個專案或角色必須切換 target scope 重新解析與確認。
+
+### 11.2 Server 唯一權威與可追溯
+- 前端只送 canonical scope inputs、`harnessProfileId`／pin 選擇意圖與 client contextKey；route、權限、工具與 plan 驗證一律由 server 重解析。
+- Proposal／plan／job 必須綁定 `profile_id`、`profile_revision`、`route_fingerprint`、target asset／version／hash；chat、apply 與每一步執行都重驗最終 route。成功後的純冪等回放才可豁免重跑檢查。
+- Tool、ProposalKind、ExecutionStep 分離；每個 tool 必須有 server-side manifest（handler、effects、scope requirements、confirmation、input schema、cost contract）。未知 tool／module／skill 一律 fail closed。
+- Route fingerprint 以 canonical serialization 計算，覆蓋 profile/revision、Layer 2 rule versions、effective brand/project config、effective Pi 底座、model/adapter capability、selected asset/version/hash 等會改變結果的事實；不得含隨機值或時間。
+- Legacy harness v1 mutation 不得保留 client 直接送 proposal 繞過 Router 的路徑；必須關閉、降為唯讀或共用同一 server 守門。
+
+### 11.3 Prompt 與 Responder
+- 工具名稱放進 prompt 不會產生工具能力；必須有真正的 server-side tool executor / proposal handler。
+- Assistant prompt 只消費最終編譯的 `CompiledPromptModules` + 最終 proposal/tool allowlist；不得與 headless role `active_skills` 隱式 union。
+- Prompt 超限時先裁可選模組與 history；安全段、權限清單、輸出 schema 不得截斷，放不下 fail closed。
+- Offline／deterministic guard 必須 scope-aware；不可把所有改圖或跨範圍請求一律改寫成 S3 導流。無 capability 時要明確說明不能執行。
+
+### 11.4 Assets 與視覺工作（不是唯讀頁面）
+- **Assets + 美術設計** 必須能：看圖、分析、修改、重新生成、建立新版本／新尺寸 variant、比較、正式視覺 QA、保存版本血緣與回溯。
+- 原圖永不覆寫；新版本預設為 draft，不繼承 approved／commercial_cleared。Rollback 是從舊版另建新版本。
+- 影像輸入只能由前端送 asset id/version，server 驗證歸屬後讀檔建立 image attachment；不得接受 client 的 file_path、base64 或任意 URL。
+- 分清三種能力：
+  1. Assistant vision（看圖、advisory 分析）
+  2. RenderAdapter（text_to_image／image_edit／reference_image／mask；不支援的操作必須拒絕，不得偷換）
+  3. Formal QA checker（自己的明確 model_binding + vision；assistant 看圖不算 Gate 通過）
+- `revise`（edit 原圖）、`regenerate`（依 generator spec 重生）、`variant`（新尺寸／渠道衍生）語意不可混用。
+- 付費生成前必須先落盤 durable job + idempotency key；未 commit 前不成為正式可見版本；取消是 best effort；實際成本、orphan 與 reconcile 必須可稽核。
+- Asset 資料模型必須有 logical asset、immutable version、parent lineage、content hash/blob、operation、generator spec、QA report、proposal/task id；同 bytes 可共用 blob 但不可丟失版本 lineage。
+- `update_asset_metadata` 只可改白名單標籤／備註／連結，不可改 status、license、commercial_cleared、file_path、hash 或 lineage。
+
+### 11.5 Layer 2 / Registry 契約
+- Profile registry 必須有嚴格 schema：`schema_version`、`profile_revision`、`id`、`pages`、`roles`、`modes`、`workflow_ids`、`modules`、`skills`、`tools`、`proposal_kinds`、`prompt_modules`、`constraints`、`layer2_rules`。
+- 空陣列語意、未知欄位、無效 profile、缺失引用一律明確定義並 fail closed，不可靜默略過。
+- Layer 2 只引用內建 rule ids，不接受 YAML 內程式碼、任意 prompt 或未知 tool。
+- 第一版只落地必要 profiles（至少 `general-advisory`、`content-collab`、`config-assistant`、`visual-asset-workspace`、`visual-qa`），其餘延後。
+
+### 11.6 Pi 底座、專案配置與命名
+- 現有 `core/runtime/harness-assembler.ts` 是 **Pi 底座能力**；新模組是 **AI 助理 Harness Router**。兩者分開命名與 UI，不共用能力表。
+- Pi 底座 effective config（含已選專案的 campaign override）是 AI 助理工具的 hard gate，必須納入 route gate 與 fingerprint。
+- `config-assistant` 在 Setup 只協助供應商／模型設定；AI 助理模型仍在右側 composer（SSOT §9.5），不可搬回 Setup。
+- 第一版不支援 `source: "project_default"`；如果未來加入專案預設 profile，必須明定與 explicit pin／auto 的優先序及 export/import/reset。
+
+### 11.7 SSOT 同步紀律
+- 任何 Harness Router 實作、權限調整、Asset 影像工作、Layer 3 plan、UI route 管理器的變更，必須與本節同步更新；不得只在程式裡長出第二套規則或先做再回填。
