@@ -4,6 +4,7 @@
 > 核心定位：AI 助理 Harness Router 是 MANGO-PI 的差異化核心，不是通用 coding-agent 的 AGENTS.md／skill 自動掃描，也不是一般設定頁。
 > 審查紀錄：`kimi-coding/k3.1-pro` 第一輪 = **REVISE**；第二輪剩 Layer 0 權限上限與 write_target 綁定兩點，已於 v1.2 補齊；第三輪 verdict = **APPROVE**。可進 Stage 1。
 > 實作要求：每個階段的實作與權限變更，必須在同一變更同步更新 `docs/CONSTITUTION-SSOT.md`，不可先做再回填。
+> **2026-12-25 Phase 0 角色 Agent Bot 定案**：角色 Agent Bot 重構設計（`docs/ROLE-AGENT-BOT-REDESIGN-PROPOSAL.md` v7，k3.1-pro 第 7 輪 APPROVE）與 D1–D12 正式決策（`docs/ROLE-AGENT-BOT-DECISIONS.md`）已拍板；本 Router 架構將在 Phase 2 後以 `bot_id` 作為身份輸入，profile 只作能力模板。**Phase 1 pre-cutover 仍以舊 role YAML／assistant_model 為唯一寫入權威，bot store 是 derived read-only projection；尚未實作，不得宣稱已切換。**
 
 ---
 
@@ -21,6 +22,16 @@
 5. 生成與取消的語意改為誠實契約：付費呼叫前先落盤 durable job，未 commit 前不能成為正式可見版本；取消只承諾 best effort，所有成本與孤兒輸出可稽核。
 6. 跨工作／跨 scope 不得取權限聯集後執行：第一版只能做授權過濾後的唯讀 evidence aggregation 或 handoff；寫入另一個專案／角色必須切換到該 scope 重新解析與確認。
 7. 本文件與 `docs/CONSTITUTION-SSOT.md` §十一必須同時為最終真相；本文件是從屬規格，SSOT 是最高原則。
+
+### 0.1 Phase 0 Role Agent Bot 接入（2026-12-25 定案；Phase 1 尚未實作）
+
+- **Bot 是身份**：Phase 2 後每個 role bot 有自己的 `bot_id`、`ResolvedBotModel`、prompt/skills、capability policy、fixed-scope conversation、A2A inbox/outbox、usage 與 audit；profile 只是能力模板，不再是助理身份。Phase 1 先建 derived read-only projection，舊 role YAML／assistant_model 仍是唯一寫入權威。
+- **Router 輸入與規則**：route 必須帶 `bot_id`，server 從 bot 推導 canonical role/scope；bot 無條件規則（role/scope 一致、orchestrator singleton、checker 無 mutation、模型能力、A2A grant、budget）不可由 profile 省略；最終權限仍是 Layer 0 ∩ bot 上限 ∩ profile template ∩ Layer 2 ∩ Pi base，只能收窄不能放大。
+- **Digest**：route fingerprint／confirmation／execution／job／usage 必須包含 `effective_bot_digest`、`resolved_model_digest`、`project_config_digest`、`role_execution_context_digest`、`policy_digest`（依 proposal §4.1／§9.2 定義）；舊 fingerprint domain version 與新的 bot domain version 分版，display-only metadata 不進安全 digest。
+- **Conversation**：固定 scope_kind（tenant/brand/campaign，tenant 不是 wildcard），建立後不可變；history 只由 server 讀取，禁止 client history 合流；A2A handoff 只傳 task／artifact ref，不全量搬運對話或跨專案資料。
+- **A2A**：只走 `dispatch proposal → 人確認（confirmed_digest）→ apply`；v1 不提供公開 task 建立、claim、message、settle endpoint，worker 限 server 內部；recipient 的 bot/route/policy/role-context/resolved-model/profile id+revision 8 欄必須 dispatch 前固定（NOT NULL）；等待 approval 後有完整 apply/reject/expire/stale/cancel 與 waiting_job 完成路徑；orchestrator 無 mutation、不得冒充 recipient、無全域 artifact 讀權；artifact 需 grantor 三主體與明確 grant。
+- **Durable 與成本**：chat request、proposal、task、job 使用 request/confirmation/execution digest、CAS、lease/fence、attempt、call journal、crash reconcile；unknown 成本保持 NULL 不可寫 0；非終態 job 先 needs_reconcile；max_turns/task max_calls 為 CAS hard 上限；cost cap 是 best-effort（D11）。
+- **分層**：herdr 僅 a2a transport/framework，第一版不接；pi 或其他 runtime 只是執行層；bot registry／模型／政策／對話／grant 權威在 MANGO-PI server。Phase 3 A2A 可獨立 flag 延後；Phase 2 cutover 需 Phase 1 acceptance、drain、reconcile 與 reverse recovery；D8 舊 v2 退場需 active-client 證明。
 
 ---
 

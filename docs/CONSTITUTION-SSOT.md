@@ -146,6 +146,8 @@ MANGO-PI 的右側 AI 欄不同於一般無邊界對話框：
 
 ## 九、模型綁定與路由 SSOT（Model Binding & Routing）
 
+> **2026-12-25 Phase 0 Role Agent Bot 定案（尚未實作；Phase 1 pre-cutover）**：業主已正式拍板 D1–D12，見 `docs/ROLE-AGENT-BOT-DECISIONS.md`。Phase 1 的執行權威仍是舊 role YAML／tenant role override 的 `model_binding` 與全域 `assistant_model`；bot store 只是 derived read-only projection，每次舊寫入都必須重建並驗證一致，`PUT /api/bots` 不可提前改寫 role model（`BOT_CUTOVER_REQUIRED`）。Phase 2 cutover 後，bot store 為唯一模型權威；每個角色 bot 有自己 primary binding 與 purpose overrides；`chat`／`a2a_summary` 只讀該 bot，`execute`／`review` 依 D10 專案覆寫 precedence。Phase 1 不得把本節目標狀態宣稱為已上線。
+
 > 2026-12-23 業主定案：角色模型與 AI 工作區助理模型必須分離；每個角色一律使用自己的明確模型設定，不允許「跟隨全域模型」的隱式繼承。
 >
 > 2026-12-24 業主修正：模型管理介面改採 DSH 式三層收斂（供應商連線／該連線挑選的模型／角色與助理用途）。設定檔不再預先產生供應商卡片與過舊模型清單；主流程不顯示設定檔路徑、sha256、環境變數、全域槽位、17 類能力標籤與 HF／Ollama 連結。能力資料仍保留在後端，只作為必要時（例如 vision 必要角色）的簡潔提示。
@@ -203,6 +205,18 @@ MANGO-PI 的右側 AI 欄不同於一般無邊界對話框：
 - 設定檔僅作為底層儲存與相容遷移來源，不得再作為使用者介面的預設供應商／模型清單來源。
 - 所有模型選擇器共用同一元件／資料契約，避免 Team、Setup、Harness 各寫一套能力標籤與 fallback 規則。
 
+### 9.6 Phase 0 Role Agent Bot 模型權威（Phase 1 過渡／Phase 2 目標；2026-12-25）
+- 正式決策見 `docs/ROLE-AGENT-BOT-DECISIONS.md` D1／D2／D10／D11。Phase 0 不改程式，下列為 Phase 1 pre-cutover 與 Phase 2 cutover 的 SSOT 契約：
+  - **Phase 1 pre-cutover**：舊 role YAML（含 tenant override）的 `model_binding` 與全域 `assistant_model` 仍是唯一寫入／執行權威；bot store 是 derived read-only projection，每次舊寫入成功後重建並驗證一致；enabled 的 role bot model 寫入只能經舊 Team 入口或明確的 model-only orchestrator 例外；不得雙寫。
+  - **Phase 2 cutover 後**：bot store 是唯一模型權威；`ResolvedBotModel` 是單一解析契約，包含 `tenant_id`、`bot_id`、`effective_bot_digest`、`purpose`、`provider`、`model`、`thinking`、`max_tokens`、`model_source`、`source_ref`、capabilities、credential readiness 與 `resolved_model_digest`；所有 snapshot／Router／responder／headless／A2A／usage／UI 必須使用同一個解析結果，禁止獨立讀取全域 `assistant_model`。
+  - **purpose precedence（D10）**：
+    - `chat`：bot `purpose_overrides.chat` → bot primary；不得讀 project／stage／global。
+    - `a2a_summary`：發起 bot 的 `purpose_overrides.a2a_summary` → primary；orchestrator 只能用自己的 binding，不得借 recipient 或 workspace 模型。
+    - `execute`：專案 `stage_models[stage]` → 專案 `role_bindings[role]` → bot `purpose_overrides.execute` → bot primary。
+    - `review`：專案 `checker_stage_models[stage]` → 專案 `role_bindings[checker]` → bot `purpose_overrides.review` → bot primary。
+  - 明確 override 存在但無效必須 fail closed（例如 `BOT_MODEL_NOT_CONFIGURED`／`BOT_MODEL_INVALID`）；只有 `null` 表示清除 override，才可落到下一層；不得靜默 fallback、不得借用其他 bot 模型、不得把未知成本寫 0。
+  - 專案 `role_bindings`／`stage_models`／`checker_stage_models` 與 `project_config_digest`、role execution context digest 必須進入 proposal／job／usage／audit 綁定；舊 Team／composer／proposal 在 Phase 1 只能寫舊權威，在 Phase 2 一律委託 bot store。
+
 
 ---
 
@@ -246,10 +260,14 @@ MANGO-PI 的右側 AI 欄不同於一般無邊界對話框：
 - `campaign_state.project_config`（v2）保存專案自己的設定：
   - `workflow_id`／`workflow_mode`、`url`、`product_id`、`note`
   - 只有「匯入分享配置」或「每關卡模型覆寫」等明確操作才會寫入 `overrides`
-- 執行解析順序：
-  1. 專案 `overrides`（若有：角色綁定／技能、關卡技能、關卡模型、Pi 底座）
-  2. 否則使用 Team 角色綁定、registry/tenant 關卡技能、tenant/brand 有效 Pi 底座
-- **每關卡模型覆寫**：`overrides.stage_models`（maker）與 `overrides.checker_stage_models`（checker）；未設定時跟隨 Team 角色設定。專案配置畫面可選模型，送 `PUT /api/campaigns/:tenant/:brand/:campId/config` 的 `stage_models`／`checker_stage_models`；`null` 清除覆寫。
+- **執行解析順序（2026-12-25 Phase 0 D10 正式定案；Phase 2 目標）**：
+  1. `execute`：專案 `overrides.stage_models[stage]` → 專案 `overrides.role_bindings[role]` → 角色 bot `purpose_overrides.execute` → 角色 bot primary binding。
+  2. `review`：專案 `overrides.checker_stage_models[stage]` → 專案 `overrides.role_bindings[checker]` → 角色 bot `purpose_overrides.review` → 角色 bot primary binding。
+  3. `chat`／`a2a_summary`：只讀該角色 bot 的 purpose override → primary；不得讀 project／stage／其他 bot 模型。
+  4. 專案 role/stage skills 與 Pi 底座 overrides 仍依原規則解析；角色执行 context 與 policy digest 必須納入路由、proposal、task、job 與 usage。
+  5. 以上模型 precedence 的專案覆寫、`project_config_digest`、`resolved_model_digest` 必須進 proposal／job／usage／audit；明確 override 存在但無效（或引用了不可用模型）必須 fail closed，不得靜默落到下一層；只有 `null` 表示清除覆寫。
+  - **Phase 1 pre-cutover 例外**：實作前舊執行權威仍是既有角色 YAML `model_binding` 與專案設定；bot store 僅 derived read-only projection，不得提前把舊 role YAML 當備份或宣告已切換（見 §9.6）。
+- **每關卡模型覆寫**：`overrides.stage_models`（maker）與 `overrides.checker_stage_models`（checker）；未設定時依上述 precedence 跟隨 Team／bot 設定。專案配置畫面可選模型，送 `PUT /api/campaigns/:tenant/:brand/:campId/config` 的 `stage_models`／`checker_stage_models`；`null` 清除覆寫。正式決策 D10 保留這些專案覆寫，不做隱性廢除。
 - **工作流定義不凍結**：專案保存 `pipeline_id`，實際關卡讀目前 registry/tenant override；`resumeCampaign`／`getCampaignStatus` 會為新工作流補齊缺少的關卡 state，保留既有 artifacts 與 assets。已開始執行的專案不可直接切換工作流（409 `WORKFLOW_LOCKED`），可複製或匯入成新專案。
 - **匯出／匯入分享配置**：
   - `GET /api/campaigns/:tenant/:brand/:campId/config/export` 產出 `mango-pi-project-config` v1 JSON：workflow、project（url/product/note）、目前有效的 harness、roles（模型+技能）、stage skills、stage model overrides。
@@ -267,8 +285,8 @@ MANGO-PI 的右側 AI 欄不同於一般無邊界對話框：
 
 ### 11.1 四層責任
 1. **Layer 0 — Scope & Policy**
-   - 現有 `shared/harness-scope.ts` 擴充，解析 tenant／行銷目標／專案／工作流／stage／role／mode／asset canonical scope。
-   - 產生 `scopeKey`、`source_scope`、`write_target`、Layer 0 的 `allowedTools`、`allowedProposalKinds`、`advisoryOnly`。
+   - 現有 `shared/harness-scope.ts` 擴充，解析 tenant／行銷目標／專案／工作流／stage／role／mode／asset canonical scope；Phase 2 後 route 必須額外帶 `bot_id` 與該 bot 的 canonical role/scope 綁定（Phase 1 先以 derived projection 驗證，不得提前切換權威）。
+   - 產生 `scopeKey`、`source_scope`、`write_target`、Layer 0 的 `allowedTools`、`allowedProposalKinds`、`advisoryOnly`。Bot 規則（role/scope 一致、orchestrator singleton、checker 無 mutation、A2A grant、模型能力）是不可由 profile 省略的硬規則；未知／不一致 bot fail closed。
    - 任何 Router profile 或 modifier 只能收窄，不可放大 Layer 0 權限；Layer 2 的 tools/proposals 必須是 Layer 0 上限的子集。
    - Assets canonical scope 必須有明確權限矩陣：read tools（`inspect_asset`、`compare_asset`）、analysis tool（`analyze_visual`）與 asset mutation proposals（`revise_asset`、`regenerate_asset`、`create_asset_variant`、`update_asset_metadata`）分別由 roleIntent／mode／asset／write_target 決定；checker/reviewer/virtual、intel mode、無 write_target、未知或無權 asset 一律不得取得 mutation。
    - `source_scope` 與 `write_target` 必須進入 scopeKey、route fingerprint、pending proposal、TaskPlan 與 durable job；mutation 使用 write_target 的品牌／Pi 規則，若 source 與 target 不同取 source∩target 較嚴規則；改變 write_target 必須使舊 proposal/plan/job stale（`ROUTE_STALE`）。不得用 Top Bar campaign 當隱式寫入目標。
@@ -288,7 +306,7 @@ MANGO-PI 的右側 AI 欄不同於一般無邊界對話框：
 - 前端只送 canonical scope inputs、`harnessProfileId`／pin 選擇意圖與 client contextKey；route、權限、工具與 plan 驗證一律由 server 重解析。
 - Proposal／plan／job 必須綁定 `profile_id`、`profile_revision`、`route_fingerprint`、target asset／version／hash；chat、apply 與每一步執行都重驗最終 route。成功後的純冪等回放才可豁免重跑檢查。
 - Tool、ProposalKind、ExecutionStep 分離；每個 tool 必須有 server-side manifest（handler、effects、scope requirements、confirmation、input schema、cost contract）。未知 tool／module／skill 一律 fail closed。
-- Route fingerprint 以 canonical serialization 計算，覆蓋 profile/revision、Layer 2 rule versions、effective brand/project config、effective Pi 底座、model/adapter capability、selected asset/version/hash 等會改變結果的事實；不得含隨機值或時間。
+- Route fingerprint 以 canonical serialization 計算，覆蓋 profile/revision、Layer 2 rule versions、effective brand/project config、effective Pi 底座、model/adapter capability、selected asset/version/hash 等會改變結果的事實；Phase 2 後必須加入 `bot_id`、`effective_bot_digest`、`resolved_model_digest`、`project_config_digest`、`role_execution_context_digest`／`policy_digest`（依 proposal §4.1／§9.2 定義）並與舊 fingerprint domain version 分版；不得含隨機值或時間或 display-only metadata。
 - Legacy harness v1 mutation 不得保留 client 直接送 proposal 繞過 Router 的路徑；必須關閉、降為唯讀或共用同一 server 守門。
 
 ### 11.3 Prompt 與 Responder
@@ -406,3 +424,49 @@ MANGO-PI 的右側 AI 欄不同於一般無邊界對話框：
 - `action=regenerate` 未提供 prompt 時，server 讀 current version 的 `generator_spec.prompt`；寬/高/比例未提供時也從 generator_spec fallback。若來源沒有 saved prompt且呼叫端也沒提供，回 400，不猜測、不改用 revise。
 - operation 仍是 `regenerate_asset`（render operation `text_to_image`），不會偷換成 `image_edit`；UI regenerate 提示欄改為選填，標示留空沿用來源 spec。
 - 測試：`tests/asset-generation-api.test.ts` 覆蓋無 prompt/尺寸時沿用 saved spec 並 commit 新 draft version。
+
+### 11.17 Phase 0：Role Agent Bot 接入 Router（2026-12-25 定案，尚未實作）
+- 正式決策表：`docs/ROLE-AGENT-BOT-DECISIONS.md`；完整目標規格：`docs/ROLE-AGENT-BOT-REDESIGN-PROPOSAL.md`（k3.1-pro 第 7 輪 APPROVE；仍未實作）。
+- **Bot 是身份，Router 是 policy engine**：Phase 2 後每次 context／chat／apply／a2a／asset job 都必須有 `bot_id`；server 從 bot 推導 canonical role/scope，`BOT_ROLE_SCOPE_MISMATCH` 等硬規則不可由 profile 省略。Router 仍以 Layer 0 ∩ bot 能力上限 ∩ profile template ∩ Layer 2 ∩ Pi base 取交集；不得聯集權限。
+- **模型**：每個 bot 的唯一 `ResolvedBotModel` 必須同時供 context／snapshot／Router vision gate／responder／headless／A2A／usage／UI；禁止其他消費者獨立讀全域 `assistant_model`。Phase 1 pre-cutover 仍以舊 role YAML／assistant_model 為唯一寫入權威，bot store 是 derived read-only projection；Phase 2 才切 bot store 唯一權威（D2／D10，§9.6）。
+- **Conversation**：固定 scope_kind（tenant/brand/campaign，tenant 非 wildcard）與建立後不可變；prompt history 只由 server 讀取，禁止 client history 合流；legacy history 隔離。A2A summary／handoff 不得全量搬運其他 bot 對話。
+- **A2A**：只允許 `dispatch proposal → 人確認（confirmed_digest）→ apply`；v1 不提供公開 `POST /api/a2a/tasks`、claim／message／settle；worker 是 server 內部執行主體；`requires_human_confirm=1` 由 server 強制；orchestrator 無 mutation、不能冒充 recipient、無全域 artifact 讀權；artifact 需 grantor 三主體與明確 immutable grant。recipient 的 bot／route／policy／role context／resolved model／profile id+revision 必須在 dispatch 前固定，8 欄 NOT NULL；每個 side effect 前重驗，權限放大或縮小都 stale/zero side effect。
+- **Durable**：chat request、proposal、A2A task、asset job 需 request／confirmation／execution digest、CAS、lease/fence、attempt、call journal、搶占與 crash reconcile；未知成本 NULL，不得寫 0；非終態 job 先 needs_reconcile。
+- **分層**：herdr 僅 a2a transport/framework，第一版不接；pi 僅 runtime；bot registry／模型／政策／對話權威在 MANGO-PI server。legacy `/api/harness/v2/*` 只在 Phase 2 前後提供 column-level DTO projection 與 legacy_workspace adapter，證明無 active client 後才退場（D8）。
+
+---
+
+## 十二、角色 Agent Bot（Role Agent Bot）總則（2026-12-25 Phase 0 定案；尚未實作）
+
+> 本節為角色 Agent Bot 重構的最高原則；正式 D1–D12 決策見 `docs/ROLE-AGENT-BOT-DECISIONS.md`，實作細節見 `docs/ROLE-AGENT-BOT-REDESIGN-PROPOSAL.md` 與 `docs/HARNESS-ROUTER-ARCHITECTURE.md`。本節所稱「Phase 2 後」是目標狀態，不得在 Phase 0／Phase 1 宣稱已上線。
+
+### 12.1 產品模型
+- **一個角色就是一個 agent bot**；bot 是身份、模型、對話、能力邊界、a2a inbox/outbox 與稽核歸屬的第一級物件。
+- 每個角色 bot 有自己的 primary model binding、purpose overrides、prompt／skills、Harness capability policy、server-side conversation、inbox/outbox、usage 與 effective digest。
+- Orchestrator 也是 bot，但只負責拆解、分派與彙整；**無 mutation 權限、不得冒充 recipient、無全域 artifact 讀權**。
+- Harness Router 仍是 server 唯一 policy／capability engine；profile 是能力模板，不再是 AI 助理身份。使用者在 UI 切換的是角色 bot，右側應顯示實際 bot 名稱、模型、能力與限制；不再以單一全域 `assistant_model` 驅動所有角色。
+
+### 12.2 權威與過渡
+- **Phase 1（pre-cutover，唯一寫入權威＝舊）**：舊 role YAML／tenant override 的 `model_binding` 與全域 `assistant_model` 仍是執行權威；bot store 是 derived read-only projection，每次舊寫入後重建並驗證一致；`PUT /api/bots` 對 role model 回 `409 BOT_CUTOVER_REQUIRED`；舊 headless／responder 行為不變；先開放唯讀 bot API、server conversation、usage、audit，不得提前切換權威。
+- **Phase 2（cutover 後，唯一寫入權威＝bot store）**：Team／bot 模型寫入只經 bot store；舊 role YAML 只作 migration input／備份；舊 Team／composer／proposal 必須委託同一個 bot store，不得雙寫；舊 API 保留文件化 projection 與讀取標示；bot 缺模型 fail closed，不 fallback、不借用他 bot 模型。
+- **Phase 1 必須保留的過渡不變量**：全量測試、typecheck、舊 v2 client 相容；不得把 derived projection 當可寫真相；不得以 feature flag 回讀舊模型冒充新權威；任何 cutover 需 Phase 1 acceptance、drain、非終態 job reconcile 與 reverse recovery。
+
+### 12.3 Conversation 與 A2A
+- Conversation 依 `(tenant, bot, scope_kind, brand/campaign)` 固定；建立後不可變，tenant scope 不是 wildcard；history 只由 server 讀取；禁止 client history 與 DB 合流；legacy history 隔離。A2A handoff 不搬運完整對話、不繼承權限、不洩漏其他專案資料。
+- A2A 只走「dispatch proposal → 人確認（confirmed_digest）→ apply」；server 強制 `requires_human_confirm=1`；v1 不提供公開 task 建立／claim／message／settle API；worker 只能在 server 內部執行；recipient proposal 與 task 雙向關聯；grantor／sender／recipient 的 scope、route、policy、role context、resolved model、profile id/revision 在 confirm 前固定並於每個 side effect 前重驗。
+- Artifact 必須有 typed immutable reference、來源與目標 scope、明確 grant；同 tenant 跨專案預設拒絕；grant 不得以 `visibility` 或 sender 身分偷偷擴權；orchestrator 必須透過 grantor 才能讀取 role artifact。
+- `herdr` 只作 a2a 協議／transport 框架，第一版不接；`pi` 或其他 runtime 只是執行層；bot registry／模型／政策／對話／grant 權威在 MANGO-PI server。
+
+### 12.4 安全與交易不變量
+- Layer 0 scope 只能收窄不能放大；profile、bot、Layer 2、Pi base 只能取交集；不得跨 scope 聯集工具／提案／記憶／對話。
+- 每次 mutation、付費生成、QA、commit 前必須重驗 route／bot digest／model digest／project config digest／role execution context digest／policy digest；變更一律 stale 並要求重新確認；純冪等回放才可重放。
+- Chat／proposal／A2A task／asset job 具 request／confirmation／execution digest、CAS、lease/fence、attempt、call journal、對帳與 crash reconcile；未知成本必須 NULL，不得寫 0；預算 cap 為 best-effort 呼叫前檢查，`max_turns`／task `max_calls` 為 CAS hard 上限；D11。
+- 失敗路徑不得留下未授權資料、半寫 projection、重複扣費或重複 mutation；non-terminal job 先標 needs_reconcile，恢復前不得自動重呼叫 provider。
+- 所有 route、proposal、job、usage、audit 需帶 `bot_id`／actor 歸屬與可追溯 digest；角色 bot 的模型／技能／project overrides 變更不得默默讓既有 proposal/task/job 用新權限完成。
+
+### 12.5 Phase Gate 與決策
+- Phase 0：D1–D12 正式拍板、SSOT／架構文件同步（本節）；不修改程式。
+- Phase 1：可開始實作；依 Phase 1 pre-cutover（舊權威＋derived read-only projection），先做 registry、唯讀 bot API、server conversation、usage、audit；不得提前切權威。
+- Phase 2：cutover 需 D10／D11／D12 已拍板、Phase 1 acceptance、legacy projection／drain／reconcile／reverse recovery；bot store 才成為唯一權威。
+- Phase 3：A2A 可獨立開 flag 延後；需 D6／D7／D10、D19–D23、grantor/artifact/waiting_job 驗收；herdr 第一版不接。
+- Phase 5：legacy `/api/harness/v2/*` 退場需 D8 active-client 證明、usage 觀察、in-flight migration 與 reverse recovery。
