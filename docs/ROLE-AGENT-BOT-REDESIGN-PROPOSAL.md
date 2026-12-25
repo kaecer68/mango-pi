@@ -3,6 +3,7 @@
 > **版本 v7（2026-12-25）** — 依 k3.1-pro 第六輪設計審查（Verdict = `REVISE`，只剩 1 組 recipient schema 同步）修訂。逐條處置見 **§20 Sixth-round review response**；**§15–§19 為歷史處置紀錄**，不是最終關閉證明。
 > 狀態：**設計提案（未實作）**。本文件不修改任何實作程式、不新增 migration、不呼叫任何真實 provider API、未輸出任何金鑰／憑證。
 > **2026-12-25 Phase 0 更新**：D1–D12 已由 `docs/ROLE-AGENT-BOT-DECISIONS.md` 正式拍板；Phase 0 決策與 SSOT 同步完成；Phase 1 可依 pre-cutover（舊權威＋derived read-only projection）開始，Phase 2 cutover 仍需 Phase 1 acceptance、drain、reconcile 與 reverse recovery。
+> **2026-12-25 Phase 1 實作對應**：Phase 1 pre-cutover 已實作（bot registry／derived read-only projection／ResolvedBotModel／Phase 1 DB tables／唯讀 bot API／server conversation／usage NULL 修正）；舊 role YAML／assistant_model 仍唯一寫入與執行權威；Phase 2 cutover 尚未開始。詳見 `docs/CONSTITUTION-SSOT.md` §12.6。
 > 定位：回應業主 2026-12-25 定案「一個角色就是一個 agent bot；總控 orchestrator 也是 bot；herdr 只是 a2a 協議／框架層，不是 agent」。
 > 與既有文件的關係：`docs/CONSTITUTION-SSOT.md`（§9 模型綁定、§10.5 專案配置、§11 AI 助理 Harness Router）為最高原則；`docs/HARNESS-ROUTER-ARCHITECTURE.md` 為從屬規格。本提案若與兩者衝突，**以 SSOT 為準，且必須先由業主拍板修訂 SSOT 才能實作**（SSOT §11.7 同步紀律）。
 > 範圍限制：不引入 omp / pi-coding-agent / Redux / React Flow / TipTap / Monaco / Slate；不動 `pm-os-pi` 與 `marketing`。

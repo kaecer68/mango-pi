@@ -1,0 +1,40 @@
+# derived read-only bot projection — 由舊 role profile 衍生（Phase 1 pre-cutover）；請勿手動編輯。
+schema_version: 1
+bot_revision: 1
+id: role:reviewers/vlm-visual-qa
+kind: role
+display_name: 成品品檢官
+description: 透過多模態圖片附件檢視成品，檢查文字亂碼、對比、遮擋與品牌色，輸出 visual_qa_verdict。
+role_ref: reviewers/vlm-visual-qa
+status: active
+model_binding:
+  provider: google
+  model: gemini-2.5-pro
+  thinking: medium
+profiles:
+  - visual-qa
+  - general-advisory
+prompt_modules:
+  - base-assistant
+  - scope-boundary
+  - asset-qa-system
+  - brand-visual-rules
+skills: []
+capabilities:
+  tools:
+    - inspect_asset
+    - compare_asset
+    - analyze_visual
+  proposal_kinds: []
+a2a:
+  inbox:
+    allow:
+      - orchestrator
+    max_hops: 2
+  outbox:
+    allow:
+      - orchestrator
+  auto_reply: false
+budget:
+  max_cost_usd_per_day: 5
+  max_turns: 10

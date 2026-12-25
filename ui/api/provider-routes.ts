@@ -22,6 +22,7 @@ import {
   getProviderDefinition,
 } from "../../core/runtime/provider-registry";
 import { saveProviderCredential } from "../../core/runtime/credentials-store";
+import { writeAssistantModelWithProjection } from "../../core/runtime/bot-projection";
 
 function centerOptions(deps: ApiDeps): ProviderCenterOptions {
   return {
@@ -147,13 +148,20 @@ export function registerProviderRoutes(app: Hono, deps: ApiDeps): void {
   app.put("/api/setup/model-slots", async (c) => {
     const body = await readJsonBody(c);
     const expected = readExpectedSha256(c, body);
-    const result = updateModelSlots(
-      {
-        ...body,
-        ...(expected !== undefined ? { expected_sha256: expected } : {}),
-      } as any,
-      centerOptions(deps),
-    );
+    const payload = {
+      ...body,
+      ...(expected !== undefined ? { expected_sha256: expected } : {}),
+    } as any;
+    const result =
+      body.assistant_model !== undefined
+        ? writeAssistantModelWithProjection({
+            registryDir: deps.registryDir,
+            tenantsRoot: deps.tenantsRoot,
+            configPath: deps.configPath,
+            fault: deps.botProjectionFault,
+            writeAuthority: () => updateModelSlots(payload, centerOptions(deps)),
+          })
+        : updateModelSlots(payload, centerOptions(deps));
     return c.json({ ok: true, config_sha256: result.config_sha256, snapshot: result.snapshot });
   });
 }

@@ -6,6 +6,8 @@ import type { SiteProbeFetcher } from "../../core/adapters/site-probe";
 import type { HarnessChatResponse, HarnessSnapshot, HarnessSnapshotV2 } from "../../shared/types";
 import type { RenderAdapter } from "../../adapters/base";
 import type { AssetJobQaEvaluator } from "../../core/runtime/asset-version-jobs";
+import type { BotChatResponder } from "../../core/runtime/bot-chat";
+import type { ProjectionFaultHook } from "../../core/runtime/bot-projection";
 
 export interface HarnessResponderInput {
   tenant: string;
@@ -44,4 +46,8 @@ export interface ApiDeps {
   assetImageAdapter?: RenderAdapter;
   /** Stage 4B：QA evaluator 注入；未設定時 job 會以 QA_NOT_CONFIGURED quarantine。 */
   assetJobQa?: AssetJobQaEvaluator;
+  /** Phase 1 bot chat：測試可注入 mock responder；未注入時只回 offline_rules（零 provider 呼叫）。 */
+  botChatResponder?: BotChatResponder;
+  /** Phase 1 projection：測試可注入 fault（write_projection / verify / restore 等）。 */
+  botProjectionFault?: ProjectionFaultHook;
 }

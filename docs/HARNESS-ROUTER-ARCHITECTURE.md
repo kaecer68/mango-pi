@@ -4,7 +4,8 @@
 > 核心定位：AI 助理 Harness Router 是 MANGO-PI 的差異化核心，不是通用 coding-agent 的 AGENTS.md／skill 自動掃描，也不是一般設定頁。
 > 審查紀錄：`kimi-coding/k3.1-pro` 第一輪 = **REVISE**；第二輪剩 Layer 0 權限上限與 write_target 綁定兩點，已於 v1.2 補齊；第三輪 verdict = **APPROVE**。可進 Stage 1。
 > 實作要求：每個階段的實作與權限變更，必須在同一變更同步更新 `docs/CONSTITUTION-SSOT.md`，不可先做再回填。
-> **2026-12-25 Phase 0 角色 Agent Bot 定案**：角色 Agent Bot 重構設計（`docs/ROLE-AGENT-BOT-REDESIGN-PROPOSAL.md` v7，k3.1-pro 第 7 輪 APPROVE）與 D1–D12 正式決策（`docs/ROLE-AGENT-BOT-DECISIONS.md`）已拍板；本 Router 架構將在 Phase 2 後以 `bot_id` 作為身份輸入，profile 只作能力模板。**Phase 1 pre-cutover 仍以舊 role YAML／assistant_model 為唯一寫入權威，bot store 是 derived read-only projection；尚未實作，不得宣稱已切換。**
+> **2026-12-25 Phase 0 角色 Agent Bot 定案**：角色 Agent Bot 重構設計（`docs/ROLE-AGENT-BOT-REDESIGN-PROPOSAL.md` v7，k3.1-pro 第 7 輪 APPROVE）與 D1–D12 正式決策（`docs/ROLE-AGENT-BOT-DECISIONS.md`）已拍板；本 Router 架構將在 Phase 2 後以 `bot_id` 作為身份輸入，profile 只作能力模板。
+> **2026-12-25 Phase 1 pre-cutover 已實作**：bot registry／derived read-only projection／ResolvedBotModel／bot DB tables／Phase 1 唯讀 bot API／server conversation／usage NULL 修正已完成；**舊 role YAML／assistant_model 仍是唯一寫入與執行權威，Router/responder/headless 尚未切成 bot-aware（Phase 2），不得宣稱 cutover 完成。** 詳見 SSOT §12.6。
 
 ---
 

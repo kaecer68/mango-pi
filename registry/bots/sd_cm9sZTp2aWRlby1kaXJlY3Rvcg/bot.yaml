@@ -1,0 +1,44 @@
+# derived read-only bot projection — 由舊 role profile 衍生（Phase 1 pre-cutover）；請勿手動編輯。
+schema_version: 1
+bot_revision: 1
+id: role:video-director
+kind: role
+display_name: 影音導演
+description: 先定腳本與故事線（Gate V1），再定逐鏡分鏡與關鍵幀規格（Gate V2），交付影音雙關卡成品包。
+role_ref: video-director
+status: active
+model_binding:
+  provider: openai
+  model: gpt-4.1
+  thinking: medium
+profiles:
+  - visual-asset-workspace
+  - general-advisory
+prompt_modules:
+  - base-assistant
+  - scope-boundary
+  - asset-workspace-system
+  - brand-visual-rules
+skills: []
+capabilities:
+  tools:
+    - inspect_asset
+    - compare_asset
+    - analyze_visual
+  proposal_kinds:
+    - revise_asset
+    - regenerate_asset
+    - create_asset_variant
+    - update_asset_metadata
+a2a:
+  inbox:
+    allow:
+      - orchestrator
+    max_hops: 2
+  outbox:
+    allow:
+      - orchestrator
+  auto_reply: false
+budget:
+  max_cost_usd_per_day: 5
+  max_turns: 14

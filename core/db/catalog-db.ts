@@ -27,7 +27,27 @@ export interface UsageLedgerEntryInput {
   cached_tokens?: number;
   output_tokens?: number;
   media_units?: number;
-  estimated_usd?: number;
+  /** 未知成本必須保持 null/undefined → 寫入 NULL，不得 ?? 0（proposal §10.1）。 */
+  estimated_usd?: number | null;
+  actor_type?: string | null;
+  actor_id?: string | null;
+  bot_id?: string | null;
+  bot_revision?: number | null;
+  effective_bot_digest?: string | null;
+  resolved_model_digest?: string | null;
+  project_config_digest?: string | null;
+  role_execution_context_digest?: string | null;
+  policy_digest?: string | null;
+  purpose?: string | null;
+  model_source?: string | null;
+  conversation_id?: string | null;
+  request_id?: string | null;
+  proposal_id?: string | null;
+  a2a_task_id?: string | null;
+  attempt_id?: string | null;
+  call_index?: number | null;
+  journal_id?: string | null;
+  cost_unknown?: boolean;
 }
 
 export interface UsageLedgerRow {
@@ -44,6 +64,24 @@ export interface UsageLedgerRow {
   media_units: number;
   estimated_usd: number | null;
   cost_unknown: boolean;
+  actor_type?: string | null;
+  actor_id?: string | null;
+  bot_id?: string | null;
+  bot_revision?: number | null;
+  effective_bot_digest?: string | null;
+  resolved_model_digest?: string | null;
+  project_config_digest?: string | null;
+  role_execution_context_digest?: string | null;
+  policy_digest?: string | null;
+  purpose?: string | null;
+  model_source?: string | null;
+  conversation_id?: string | null;
+  request_id?: string | null;
+  proposal_id?: string | null;
+  a2a_task_id?: string | null;
+  attempt_id?: string | null;
+  call_index?: number | null;
+  journal_id?: string | null;
 }
 
 export interface UsageRoleSummary {
@@ -63,7 +101,12 @@ export interface UsageSummary {
   estimated_usd: number;
   entries: UsageLedgerRow[];
   byRole: Record<string, UsageRoleSummary>;
+  byActor?: Record<string, UsageRoleSummary>;
+  byBot?: Record<string, UsageRoleSummary>;
+  byPurpose?: Record<string, UsageRoleSummary>;
   cost_unknown_entries: number;
+  /** 任一筆成本未知即 true；UI 不得把未知成本顯示為 0（§10.3）。 */
+  cost_unknown?: boolean;
 }
 
 export interface PerformanceMetricInput {
@@ -709,6 +752,7 @@ export class CatalogDb {
     this.db.exec("PRAGMA busy_timeout = 5000;");
     this.db.exec(fs.readFileSync(schemaFilePath(), "utf8"));
     this.migrateStage4AColumns();
+    this.migrateBotColumns();
     this.backfillLegacyAssetVersions();
   }
 
@@ -735,6 +779,62 @@ export class CatalogDb {
     } catch {
       // 舊資料若已有重複 task_id/variant_index，保留既有資料；新 commit 仍由交易與檢查阻擋。
     }
+  }
+
+  /**
+   * Phase 1 bot columns（proposal §12.5）：舊 DB 重開自動補欄。
+   * 先補欄位，再建立依賴新欄位的 index（避免舊 DB 先建 index 失敗）。
+   */
+  private migrateBotColumns(): void {
+    // usage_ledger：actor/bot 歸屬 + journal 對帳（journal_id 不跨型別 join）
+    this.ensureTableColumn("usage_ledger", "actor_type", "TEXT");
+    this.ensureTableColumn("usage_ledger", "actor_id", "TEXT");
+    this.ensureTableColumn("usage_ledger", "bot_id", "TEXT");
+    this.ensureTableColumn("usage_ledger", "bot_revision", "INTEGER");
+    this.ensureTableColumn("usage_ledger", "effective_bot_digest", "TEXT");
+    this.ensureTableColumn("usage_ledger", "resolved_model_digest", "TEXT");
+    this.ensureTableColumn("usage_ledger", "project_config_digest", "TEXT");
+    this.ensureTableColumn("usage_ledger", "role_execution_context_digest", "TEXT");
+    this.ensureTableColumn("usage_ledger", "policy_digest", "TEXT");
+    this.ensureTableColumn("usage_ledger", "purpose", "TEXT");
+    this.ensureTableColumn("usage_ledger", "model_source", "TEXT");
+    this.ensureTableColumn("usage_ledger", "conversation_id", "TEXT");
+    this.ensureTableColumn("usage_ledger", "request_id", "TEXT");
+    this.ensureTableColumn("usage_ledger", "proposal_id", "TEXT");
+    this.ensureTableColumn("usage_ledger", "a2a_task_id", "TEXT");
+    this.ensureTableColumn("usage_ledger", "attempt_id", "TEXT");
+    this.ensureTableColumn("usage_ledger", "call_index", "INTEGER");
+    this.ensureTableColumn("usage_ledger", "journal_id", "TEXT");
+    this.ensureTableColumn("usage_ledger", "cost_unknown", "INTEGER NOT NULL DEFAULT 0");
+    try {
+      this.db.exec(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_ledger_journal ON usage_ledger(journal_id) WHERE journal_id IS NOT NULL",
+      );
+    } catch {
+      // 舊資料若有重複 journal_id，保留既有資料；新寫入仍由 journal UNIQUE 與 writer 順序阻擋。
+    }
+
+    // asset_jobs：durable job 的 bot / resolved model / role context / policy 綁定
+    this.ensureTableColumn("asset_jobs", "bot_id", "TEXT");
+    this.ensureTableColumn("asset_jobs", "bot_revision", "INTEGER");
+    this.ensureTableColumn("asset_jobs", "effective_bot_digest", "TEXT");
+    this.ensureTableColumn("asset_jobs", "resolved_model_digest", "TEXT");
+    this.ensureTableColumn("asset_jobs", "project_config_digest", "TEXT");
+    this.ensureTableColumn("asset_jobs", "role_execution_context_digest", "TEXT");
+    this.ensureTableColumn("asset_jobs", "policy_digest", "TEXT");
+    this.ensureTableColumn("asset_jobs", "conversation_id", "TEXT");
+    this.ensureTableColumn("asset_jobs", "a2a_task_id", "TEXT");
+    this.ensureTableColumn("asset_jobs", "purpose", "TEXT");
+    this.ensureTableColumn("asset_jobs", "model_source", "TEXT");
+    this.ensureTableColumn("asset_jobs", "attempt_id", "TEXT");
+    this.ensureTableColumn("asset_jobs", "fence_token", "INTEGER NOT NULL DEFAULT 0");
+
+    // asset_versions：版本來源 bot / 模型绑定（provenance）
+    this.ensureTableColumn("asset_versions", "bot_id", "TEXT");
+    this.ensureTableColumn("asset_versions", "effective_bot_digest", "TEXT");
+    this.ensureTableColumn("asset_versions", "resolved_model_digest", "TEXT");
+    this.ensureTableColumn("asset_versions", "role_execution_context_digest", "TEXT");
+    this.ensureTableColumn("asset_versions", "policy_digest", "TEXT");
   }
 
   /** 把舊 DB 的 assets row 映射成 immutable version 1（可重複執行、不覆寫）。 */
@@ -836,9 +936,17 @@ export class CatalogDb {
     const stmt = this.db.prepare(`
       INSERT INTO usage_ledger (
         timestamp, campaign_id, task_id, role_id, provider, model,
-        input_tokens, cached_tokens, output_tokens, media_units, estimated_usd
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        input_tokens, cached_tokens, output_tokens, media_units, estimated_usd,
+        actor_type, actor_id, bot_id, bot_revision, effective_bot_digest,
+        resolved_model_digest, project_config_digest, role_execution_context_digest,
+        policy_digest, purpose, model_source, conversation_id, request_id,
+        proposal_id, a2a_task_id, attempt_id, call_index, journal_id, cost_unknown
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
+    const costKnown =
+      entry.cost_unknown !== true &&
+      typeof entry.estimated_usd === "number" &&
+      Number.isFinite(entry.estimated_usd);
     const info = stmt.run(
       entry.timestamp ?? new Date().toISOString(),
       entry.campaign_id ?? null,
@@ -850,9 +958,132 @@ export class CatalogDb {
       entry.cached_tokens ?? 0,
       entry.output_tokens ?? 0,
       entry.media_units ?? 0,
-      entry.estimated_usd ?? 0,
+      costKnown ? (entry.estimated_usd as number) : null,
+      entry.actor_type ?? null,
+      entry.actor_id ?? null,
+      entry.bot_id ?? null,
+      entry.bot_revision ?? null,
+      entry.effective_bot_digest ?? null,
+      entry.resolved_model_digest ?? null,
+      entry.project_config_digest ?? null,
+      entry.role_execution_context_digest ?? null,
+      entry.policy_digest ?? null,
+      entry.purpose ?? null,
+      entry.model_source ?? null,
+      entry.conversation_id ?? null,
+      entry.request_id ?? null,
+      entry.proposal_id ?? null,
+      entry.a2a_task_id ?? null,
+      entry.attempt_id ?? null,
+      entry.call_index ?? null,
+      entry.journal_id ?? null,
+      costKnown ? 0 : 1,
     );
     return Number(info.lastInsertRowid);
+  }
+
+  private queryUsageRows(where: string[], params: Array<string | number>): UsageLedgerRow[] {
+    const sql = `SELECT id, timestamp, campaign_id, task_id, role_id, provider, model,
+      COALESCE(input_tokens, 0) AS input_tokens,
+      COALESCE(cached_tokens, 0) AS cached_tokens,
+      COALESCE(output_tokens, 0) AS output_tokens,
+      COALESCE(media_units, 0) AS media_units,
+      estimated_usd AS estimated_usd,
+      cost_unknown AS cost_unknown,
+      actor_type, actor_id, bot_id, bot_revision, effective_bot_digest,
+      resolved_model_digest, project_config_digest, role_execution_context_digest,
+      policy_digest, purpose, model_source, conversation_id, request_id,
+      proposal_id, a2a_task_id, attempt_id, call_index, journal_id
+      FROM usage_ledger ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY id ASC`;
+    const rows = this.db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
+    const nullableString = (value: unknown): string | null =>
+      value === null || value === undefined ? null : String(value);
+    return rows.map((row) => {
+      const estimatedNull = row.estimated_usd === null || row.estimated_usd === undefined;
+      return {
+        id: Number(row.id),
+        timestamp: String(row.timestamp),
+        campaign_id: nullableString(row.campaign_id),
+        task_id: nullableString(row.task_id),
+        role_id: String(row.role_id),
+        provider: String(row.provider),
+        model: String(row.model),
+        input_tokens: Number(row.input_tokens ?? 0),
+        cached_tokens: Number(row.cached_tokens ?? 0),
+        output_tokens: Number(row.output_tokens ?? 0),
+        media_units: Number(row.media_units ?? 0),
+        estimated_usd: estimatedNull ? null : Number(row.estimated_usd),
+        cost_unknown: estimatedNull || Number(row.cost_unknown ?? 0) === 1,
+        actor_type: nullableString(row.actor_type),
+        actor_id: nullableString(row.actor_id),
+        bot_id: nullableString(row.bot_id),
+        bot_revision: toNumberOrNull(row.bot_revision),
+        effective_bot_digest: nullableString(row.effective_bot_digest),
+        resolved_model_digest: nullableString(row.resolved_model_digest),
+        project_config_digest: nullableString(row.project_config_digest),
+        role_execution_context_digest: nullableString(row.role_execution_context_digest),
+        policy_digest: nullableString(row.policy_digest),
+        purpose: nullableString(row.purpose),
+        model_source: nullableString(row.model_source),
+        conversation_id: nullableString(row.conversation_id),
+        request_id: nullableString(row.request_id),
+        proposal_id: nullableString(row.proposal_id),
+        a2a_task_id: nullableString(row.a2a_task_id),
+        attempt_id: nullableString(row.attempt_id),
+        call_index: toNumberOrNull(row.call_index),
+        journal_id: nullableString(row.journal_id),
+      };
+    });
+  }
+
+  private summarizeUsageRows(entries: UsageLedgerRow[]): UsageSummary {
+    const totals: UsageSummary = {
+      input_tokens: 0,
+      cached_tokens: 0,
+      output_tokens: 0,
+      media_units: 0,
+      estimated_usd: 0,
+      entries,
+      byRole: {},
+      byActor: {},
+      byBot: {},
+      byPurpose: {},
+      cost_unknown_entries: 0,
+      cost_unknown: false,
+    };
+    const addTo = (bucket: Record<string, UsageRoleSummary>, key: string | null, row: UsageLedgerRow): void => {
+      if (!key) return;
+      const entry =
+        bucket[key] ??
+        (bucket[key] = {
+          input_tokens: 0,
+          cached_tokens: 0,
+          output_tokens: 0,
+          media_units: 0,
+          estimated_usd: 0,
+          entries: 0,
+        });
+      entry.input_tokens += row.input_tokens;
+      entry.cached_tokens += row.cached_tokens;
+      entry.output_tokens += row.output_tokens;
+      entry.media_units += row.media_units;
+      if (row.estimated_usd !== null) entry.estimated_usd += row.estimated_usd;
+      entry.entries += 1;
+    };
+    for (const row of entries) {
+      totals.input_tokens += row.input_tokens;
+      totals.cached_tokens += row.cached_tokens;
+      totals.output_tokens += row.output_tokens;
+      totals.media_units += row.media_units;
+      if (row.estimated_usd === null) totals.cost_unknown_entries += 1;
+      else totals.estimated_usd += row.estimated_usd;
+      addTo(totals.byRole, row.role_id, row);
+      addTo(totals.byActor!, row.actor_type ? `${row.actor_type}:${row.actor_id ?? ""}` : null, row);
+      addTo(totals.byBot!, row.bot_id ?? null, row);
+      addTo(totals.byPurpose!, row.purpose ?? null, row);
+    }
+    totals.cost_unknown = totals.cost_unknown_entries > 0;
+    return totals;
   }
 
   summarizeUsage(filter: { campaignId?: string; taskId?: string; roleId?: string } = {}): UsageSummary {
@@ -870,65 +1101,21 @@ export class CatalogDb {
       where.push("role_id = ?");
       params.push(filter.roleId);
     }
-    const sql = `SELECT id, timestamp, campaign_id, task_id, role_id, provider, model,
-      COALESCE(input_tokens, 0) AS input_tokens,
-      COALESCE(cached_tokens, 0) AS cached_tokens,
-      COALESCE(output_tokens, 0) AS output_tokens,
-      COALESCE(media_units, 0) AS media_units,
-      estimated_usd AS estimated_usd
-      FROM usage_ledger ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY id ASC`;
-    const rows = this.db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
-    const entries: UsageLedgerRow[] = rows.map((row) => ({
-      id: Number(row.id),
-      timestamp: String(row.timestamp),
-      campaign_id: row.campaign_id === null || row.campaign_id === undefined ? null : String(row.campaign_id),
-      task_id: row.task_id === null || row.task_id === undefined ? null : String(row.task_id),
-      role_id: String(row.role_id),
-      provider: String(row.provider),
-      model: String(row.model),
-      input_tokens: Number(row.input_tokens ?? 0),
-      cached_tokens: Number(row.cached_tokens ?? 0),
-      output_tokens: Number(row.output_tokens ?? 0),
-      media_units: Number(row.media_units ?? 0),
-      estimated_usd:
-        row.estimated_usd === null || row.estimated_usd === undefined
-          ? null
-          : Number(row.estimated_usd),
-      cost_unknown: row.estimated_usd === null || row.estimated_usd === undefined,
-    }));
-    const totals: UsageSummary = {
-      input_tokens: 0,
-      cached_tokens: 0,
-      output_tokens: 0,
-      media_units: 0,
-      estimated_usd: 0,
-      entries,
-      byRole: {},
-      cost_unknown_entries: 0,
-    };
-    for (const row of entries) {
-      totals.input_tokens += row.input_tokens;
-      totals.cached_tokens += row.cached_tokens;
-      totals.output_tokens += row.output_tokens;
-      totals.media_units += row.media_units;
-      if (row.estimated_usd === null) totals.cost_unknown_entries += 1;
-      else totals.estimated_usd += row.estimated_usd;
-      const role = (totals.byRole[row.role_id] ??= {
-        input_tokens: 0,
-        cached_tokens: 0,
-        output_tokens: 0,
-        media_units: 0,
-        estimated_usd: 0,
-        entries: 0,
-      });
-      role.input_tokens += row.input_tokens;
-      role.cached_tokens += row.cached_tokens;
-      role.output_tokens += row.output_tokens;
-      role.media_units += row.media_units;
-      if (row.estimated_usd !== null) role.estimated_usd += row.estimated_usd;
-      role.entries += 1;
-    }
-    return totals;
+    return this.summarizeUsageRows(this.queryUsageRows(where, params));
+  }
+
+  /**
+   * 某 bot 的唯讀用量彙總（Phase 1）：journal-backed 新資料以 bot_id 歸屬；
+   * 舊資料沒有 bot_id 時以 role_id 相容 projection 對應（role bot → role_ref；
+   * workspace-assistant → workspace-assistant；orchestrator → orchestrator）。
+   */
+  summarizeBotUsage(filter: { botId: string; roleIdProjection: string }): UsageSummary {
+    return this.summarizeUsageRows(
+      this.queryUsageRows(["bot_id = ? OR (bot_id IS NULL AND role_id = ?)"], [
+        filter.botId,
+        filter.roleIdProjection,
+      ]),
+    );
   }
 
   getAssetById(id: number): AssetRecord | null {

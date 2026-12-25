@@ -1,0 +1,44 @@
+# derived read-only bot projection — 由舊 role profile 衍生（Phase 1 pre-cutover）；請勿手動編輯。
+schema_version: 1
+bot_revision: 1
+id: role:strategist
+kind: role
+display_name: 行銷企劃
+description: 把已核准產品價值轉成導流、說服架構與分發作戰藍圖，包含 5 屏銷售頁說服線框、3–5 組切角、載體指令與宣傳分發排程。
+role_ref: strategist
+status: active
+model_binding:
+  provider: anthropic
+  model: claude-sonnet-4-5
+  thinking: high
+profiles:
+  - content-collab
+  - general-advisory
+prompt_modules:
+  - base-assistant
+  - scope-boundary
+skills: []
+capabilities:
+  tools: []
+  proposal_kinds:
+    - backfill_market_gap
+    - backfill_pain_stakes
+    - backfill_objection
+    - normalize_creative_brief
+    - route_s3_traffic
+    - update_s4_copy
+    - install_skill
+    - update_assistant_model
+    - update_role_model_binding
+a2a:
+  inbox:
+    allow:
+      - orchestrator
+    max_hops: 2
+  outbox:
+    allow:
+      - orchestrator
+  auto_reply: false
+budget:
+  max_cost_usd_per_day: 5
+  max_turns: 14

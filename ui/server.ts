@@ -28,6 +28,7 @@ import { registerSetupRoutes } from "./api/setup-routes";
 import { registerAlwaysOnRoutes } from "./api/always-on-routes";
 import { registerProviderRoutes } from "./api/provider-routes";
 import { registerHarnessAssemblyRoutes } from "./api/harness-assembly-routes";
+import { registerBotRoutes } from "./api/bot-routes";
 import { sanitizeErrorMessage } from "./api/utils";
 import type { ApiDeps, HarnessResponder } from "./api/deps";
 import type { SiteProbeFetcher } from "../core/adapters/site-probe";
@@ -123,6 +124,10 @@ export interface UiServerOptions {
   providerCenterEnv?: Record<string, string | undefined>;
   assetImageAdapter?: RenderAdapter;
   assetJobQa?: AssetJobQaEvaluator;
+  /** Phase 1 bot chat：測試可注入 mock responder（未注入時 offline_rules、零 provider 呼叫）。 */
+  botChatResponder?: ApiDeps["botChatResponder"];
+  /** Phase 1 projection：測試可注入 fault hook。 */
+  botProjectionFault?: ApiDeps["botProjectionFault"];
 }
 
 interface StartUiServerOptions extends UiServerOptions {
@@ -325,6 +330,8 @@ export function createUiApp(options: UiServerOptions = {}): Hono {
     harnessResponder: options.harnessResponder,
     assetImageAdapter: options.assetImageAdapter,
     assetJobQa: options.assetJobQa,
+    botChatResponder: options.botChatResponder,
+    botProjectionFault: options.botProjectionFault,
     configPath: options.configPath,
     credentialsPath: options.credentialsPath,
     modelCatalogCachePath: options.modelCatalogCachePath,
@@ -487,6 +494,7 @@ export function createUiApp(options: UiServerOptions = {}): Hono {
   registerAlwaysOnRoutes(app, apiDeps);
   registerProviderRoutes(app, apiDeps);
   registerHarnessAssemblyRoutes(app, apiDeps);
+  registerBotRoutes(app, apiDeps);
 
   const renderLegacyHome = (c: Context) => {
     const tenantIds = workspace.listTenantIds();

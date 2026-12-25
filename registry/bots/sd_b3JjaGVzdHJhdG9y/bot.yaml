@@ -1,0 +1,38 @@
+# server 內建 singleton bot（Phase 1 pre-cutover；無 model_binding = unconfigured）。
+schema_version: 1
+bot_revision: 1
+id: orchestrator
+kind: orchestrator
+display_name: 總控 Orchestrator
+description: 只負責拆解、分派與彙整；無 mutation 權限，不冒充 recipient，不取得全域 artifact 讀權。
+status: active
+profiles:
+  - general-advisory
+prompt_modules:
+  - base-assistant
+  - scope-boundary
+skills: []
+capabilities:
+  tools: []
+  proposal_kinds: []
+a2a:
+  inbox:
+    allow: &a1
+      - role:art-director
+      - role:copywriter
+      - role:distribution-ops
+      - role:pm-macro
+      - role:pm-product
+      - role:reviewers/brief-auditor
+      - role:reviewers/copy-auditor
+      - role:reviewers/positioning-auditor
+      - role:reviewers/strategy-auditor
+      - role:reviewers/vlm-visual-qa
+      - role:site-crawler
+      - role:strategist
+      - role:video-director
+    max_hops: 2
+  outbox:
+    allow: *a1
+  auto_reply: false
+budget: {}

@@ -39,6 +39,14 @@ import type {
   RoleSummary,
 } from "../../shared/types";
 import { normalizeModelBinding } from "../../shared/model-binding";
+import { validateBotModelBinding } from "../../shared/bot-model-binding";
+import {
+  rebuildTenantRoleProjectionNow,
+  removeTenantRoleBotProjection,
+  writeCustomRoleWithProjection,
+  writeEngineRoleWithProjection,
+  writeTenantRoleWithProjection,
+} from "../../core/runtime/bot-projection";
 
 const REVIEWER_LOCKED = ["write_draft", "bash", "edit"];
 
@@ -346,7 +354,16 @@ export function updateTenantRoleModelBinding(
     { model_binding: normalized },
     { baseRoleMeta: profile.role_meta as Record<string, unknown> | undefined },
   );
-  writeTextAtomic(target.targetPath, nextRaw);
+  writeTenantRoleWithProjection({
+    registryDir: deps.registryDir,
+    tenantsRoot: deps.tenantsRoot,
+    tenant,
+    roleRef,
+    authorityPath: target.targetPath,
+    writeAuthority: () => writeTextAtomic(target.targetPath, nextRaw),
+    fault: deps.botProjectionFault,
+    configPath: deps.configPath,
+  });
   return {
     before,
     after: normalized,
@@ -442,7 +459,28 @@ export function registerTeamRoutes(app: Hono, deps: ApiDeps): void {
     const nextRaw = applyProfilePatchToYaml(transformRaw, patch, {
       baseRoleMeta: effectiveProfile.role_meta as Record<string, unknown> | undefined,
     });
-    writeTextAtomic(targetPath, nextRaw);
+    if (scopeRaw === "tenant") {
+      writeTenantRoleWithProjection({
+        registryDir: deps.registryDir,
+        tenantsRoot: deps.tenantsRoot,
+        tenant: tenantFromBody(c, body),
+        roleRef,
+        authorityPath: targetPath,
+        writeAuthority: () => writeTextAtomic(targetPath, nextRaw),
+        fault: deps.botProjectionFault,
+        configPath: deps.configPath,
+      });
+    } else {
+      writeEngineRoleWithProjection({
+        registryDir: deps.registryDir,
+        tenantsRoot: deps.tenantsRoot,
+        roleRef,
+        authorityPath: targetPath,
+        writeAuthority: () => writeTextAtomic(targetPath, nextRaw),
+        fault: deps.botProjectionFault,
+        configPath: deps.configPath,
+      });
+    }
 
     let appendedOverlay: string | null = null;
     const overlayAppend = patch.overlay_append;
@@ -506,14 +544,18 @@ export function registerTeamRoutes(app: Hono, deps: ApiDeps): void {
     if (!fs.existsSync(path.join(deps.registryDir, "schemas", schemaName))) {
       throw apiError(400, `找不到 schema：${schemaName}`, "SCHEMA_NOT_FOUND");
     }
-    const modelBinding = normalizeModelBinding(body.model_binding);
-    if (!modelBinding) {
+    if (body.model_binding === undefined || body.model_binding === null) {
       throw apiError(
         400,
         "建立角色需要明確 model_binding（provider/model；thinking/max_tokens 選填）；角色不跟隨全域模型（SSOT §9.1）",
         "MODEL_BINDING_REQUIRED",
       );
     }
+    const strictBinding = validateBotModelBinding(body.model_binding, { label: "model_binding" });
+    if (!strictBinding.ok) {
+      throw apiError(400, strictBinding.message, "INVALID_MODEL_BINDING");
+    }
+    const modelBinding = strictBinding.binding;
     const displayName = pickString(body.display_name, body.name) ?? slug;
     const allowed = Array.isArray(body.allowed_tools) ? stringArray(body.allowed_tools) : [];
     const mustUse = Array.isArray(body.must_use_tools)
@@ -578,8 +620,17 @@ export function registerTeamRoutes(app: Hono, deps: ApiDeps): void {
     const overlayContent =
       pickString(body.overlay, body.overlay_md) ??
       `# ${displayName}\n\n此為租戶自訂角色，請依綁定的 schema 契約交付輸出。\n`;
-    writeTextAtomic(path.join(customDir, "profile.yaml"), profileYaml);
-    writeTextAtomic(path.join(customDir, "overlay.md"), overlayContent);
+    writeCustomRoleWithProjection({
+      registryDir: deps.registryDir,
+      tenantsRoot: deps.tenantsRoot,
+      tenant,
+      roleRef: slug,
+      profilePath: path.join(customDir, "profile.yaml"),
+      profileContent: profileYaml,
+      overlayPath: path.join(customDir, "overlay.md"),
+      overlayContent,
+      fault: deps.botProjectionFault,
+    });
     const role = roleSummaryFromDisk(deps, slug, tenantDir);
     return c.json({
       ok: true,
@@ -602,12 +653,22 @@ export function registerTeamRoutes(app: Hono, deps: ApiDeps): void {
       const next = updateYamlPreservingComments(existing, (doc) => {
         doc.set("disabled", true);
       });
-      writeTextAtomic(overridePath, next);
+      writeTenantRoleWithProjection({
+        registryDir: deps.registryDir,
+        tenantsRoot: deps.tenantsRoot,
+        tenant: safeTenant,
+        roleRef,
+        authorityPath: overridePath,
+        writeAuthority: () => writeTextAtomic(overridePath, next),
+        fault: deps.botProjectionFault,
+        configPath: deps.configPath,
+      });
       const role = roleSummaryFromDisk(deps, roleRef, tenantDir);
       return c.json({ ok: true, deleted: false, disabled: true, role });
     }
     if (info.customDir && fs.existsSync(info.customDir)) {
       fs.rmSync(info.customDir, { recursive: true, force: true });
+      removeTenantRoleBotProjection(tenantDir, roleRef);
       return c.json({ ok: true, deleted: true, disabled: false, custom: true, role_id: roleRef });
     }
     throw apiError(404, `找不到角色：${roleRef}`, "NOT_FOUND");
@@ -624,7 +685,16 @@ export function registerTeamRoutes(app: Hono, deps: ApiDeps): void {
       const next = updateYamlPreservingComments(existing, (doc) => {
         doc.set("disabled", true);
       });
-      writeTextAtomic(overridePath, next);
+      writeTenantRoleWithProjection({
+        registryDir: deps.registryDir,
+        tenantsRoot: deps.tenantsRoot,
+        tenant,
+        roleRef,
+        authorityPath: overridePath,
+        writeAuthority: () => writeTextAtomic(overridePath, next),
+        fault: deps.botProjectionFault,
+        configPath: deps.configPath,
+      });
       return c.json({
         ok: true,
         deleted: false,
@@ -634,6 +704,7 @@ export function registerTeamRoutes(app: Hono, deps: ApiDeps): void {
     }
     if (info.customDir && fs.existsSync(info.customDir)) {
       fs.rmSync(info.customDir, { recursive: true, force: true });
+      removeTenantRoleBotProjection(tenantDir, roleRef);
       return c.json({ ok: true, deleted: true, disabled: false, custom: true, role_id: roleRef });
     }
     throw apiError(404, `找不到角色：${roleRef}`, "NOT_FOUND");
@@ -653,11 +724,13 @@ export function registerTeamRoutes(app: Hono, deps: ApiDeps): void {
     const overridesRoot = path.join(tenantDir, "overrides", "roles");
     let restored = 0;
     let customRemoved = 0;
+    const affectedRefs = new Set<string>();
     const walk = (dir: string, prefix: string): void => {
       if (!fs.existsSync(dir)) return;
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
         if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
         const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+        affectedRefs.add(rel);
         const abs = path.join(dir, entry.name);
         const basePath = path.join(deps.registryDir, "roles", rel, "profile.yaml");
         if (fs.existsSync(basePath)) {
@@ -679,6 +752,23 @@ export function registerTeamRoutes(app: Hono, deps: ApiDeps): void {
       }
     };
     walk(overridesRoot, "");
+    // 投影同步：override 已移除的角色重建（或清除殘留投影）；已刪除的自訂角色移除投影
+    for (const ref of affectedRefs) {
+      const baseProfile = path.join(deps.registryDir, "roles", ref, "profile.yaml");
+      const customProfile = path.join(tenantDir, "overrides", "roles", ref, "profile.yaml");
+      if (fs.existsSync(baseProfile) || fs.existsSync(customProfile)) {
+        rebuildTenantRoleProjectionNow({
+          registryDir: deps.registryDir,
+          tenantsRoot: deps.tenantsRoot,
+          tenant,
+          roleRef: ref,
+          fault: deps.botProjectionFault,
+          configPath: deps.configPath,
+        });
+      } else {
+        removeTenantRoleBotProjection(tenantDir, ref);
+      }
+    }
     const refs = [
       ...scanRoleRefs(path.join(deps.registryDir, "roles")),
       ...scanRoleRefs(path.join(overridesRoot)),

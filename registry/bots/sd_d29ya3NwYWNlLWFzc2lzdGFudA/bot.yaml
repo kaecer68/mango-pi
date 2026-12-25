@@ -1,0 +1,27 @@
+# server 內建 singleton bot（Phase 1 pre-cutover；無 model_binding = unconfigured）。
+schema_version: 1
+bot_revision: 1
+id: workspace-assistant
+kind: workspace-assistant
+display_name: AI 工作區助理
+description: 承接既有全域 assistant_model 的 legacy workspace adapter（D1）；與角色執行模型分離。
+status: active
+profiles:
+  - general-advisory
+prompt_modules:
+  - base-assistant
+  - scope-boundary
+skills: []
+capabilities:
+  tools: []
+  proposal_kinds: []
+a2a:
+  inbox:
+    allow:
+      - orchestrator
+    max_hops: 2
+  outbox:
+    allow:
+      - orchestrator
+  auto_reply: false
+budget: {}

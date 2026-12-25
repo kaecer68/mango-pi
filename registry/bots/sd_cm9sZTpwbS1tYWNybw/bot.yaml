@@ -1,0 +1,44 @@
+# derived read-only bot projection — 由舊 role profile 衍生（Phase 1 pre-cutover）；請勿手動編輯。
+schema_version: 1
+bot_revision: 1
+id: role:pm-macro
+kind: role
+display_name: 市場總監
+description: 接收業主年度規模目標，定義市場方向與戰場邊界、排除人群、競品心智空缺與主打產品優先序；不越權決定預算。
+role_ref: pm-macro
+status: active
+model_binding:
+  provider: anthropic
+  model: claude-sonnet-4-5
+  thinking: high
+profiles:
+  - content-collab
+  - general-advisory
+prompt_modules:
+  - base-assistant
+  - scope-boundary
+skills: []
+capabilities:
+  tools: []
+  proposal_kinds:
+    - backfill_market_gap
+    - backfill_pain_stakes
+    - backfill_objection
+    - normalize_creative_brief
+    - route_s3_traffic
+    - update_s4_copy
+    - install_skill
+    - update_assistant_model
+    - update_role_model_binding
+a2a:
+  inbox:
+    allow:
+      - orchestrator
+    max_hops: 2
+  outbox:
+    allow:
+      - orchestrator
+  auto_reply: false
+budget:
+  max_cost_usd_per_day: 5
+  max_turns: 14

@@ -52,7 +52,28 @@ CREATE TABLE IF NOT EXISTS usage_ledger (
   cached_tokens INTEGER DEFAULT 0,
   output_tokens INTEGER DEFAULT 0,
   media_units INTEGER DEFAULT 0,
-  estimated_usd REAL DEFAULT 0
+  -- 未知成本必須保持 NULL（proposal §10.1；不得 ?? 0 偽裝）
+  estimated_usd REAL,
+  -- Phase 1 bot attribution columns（舊 DB 由 migrateBotColumns 補欄）
+  actor_type TEXT,
+  actor_id TEXT,
+  bot_id TEXT,
+  bot_revision INTEGER,
+  effective_bot_digest TEXT,
+  resolved_model_digest TEXT,
+  project_config_digest TEXT,
+  role_execution_context_digest TEXT,
+  policy_digest TEXT,
+  purpose TEXT,
+  model_source TEXT,
+  conversation_id TEXT,
+  request_id TEXT,
+  proposal_id TEXT,
+  a2a_task_id TEXT,
+  attempt_id TEXT,
+  call_index INTEGER,
+  journal_id TEXT,
+  cost_unknown INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS loop_locks (
@@ -112,6 +133,11 @@ CREATE TABLE IF NOT EXISTS asset_versions (
   metadata_json TEXT,
   is_current INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
+  bot_id TEXT,
+  effective_bot_digest TEXT,
+  resolved_model_digest TEXT,
+  role_execution_context_digest TEXT,
+  policy_digest TEXT,
   UNIQUE(asset_id, version_number)
 );
 
@@ -163,7 +189,20 @@ CREATE TABLE IF NOT EXISTS asset_jobs (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   started_at TEXT,
-  finished_at TEXT
+  finished_at TEXT,
+  bot_id TEXT,
+  bot_revision INTEGER,
+  effective_bot_digest TEXT,
+  resolved_model_digest TEXT,
+  project_config_digest TEXT,
+  role_execution_context_digest TEXT,
+  policy_digest TEXT,
+  conversation_id TEXT,
+  a2a_task_id TEXT,
+  purpose TEXT,
+  model_source TEXT,
+  attempt_id TEXT,
+  fence_token INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_asset_jobs_asset ON asset_jobs(asset_id, created_at);
@@ -191,3 +230,250 @@ CREATE TABLE IF NOT EXISTS asset_job_usage (
   created_at TEXT NOT NULL,
   PRIMARY KEY (job_id, variant_index)
 );
+
+-- ═══════════════════════════════════════════════════════════════════════════
+-- Phase 1：Role Agent Bot（pre-cutover）durable 表
+-- 全部 IF NOT EXISTS；舊 DB 重開時 schema.sql 會自動建立新表。
+-- 注意：不可在此預先建立依賴「舊表新欄位」的 index（舊 DB 欄位由 migrateBotColumns 補）。
+-- ═══════════════════════════════════════════════════════════════════════════
+
+-- bot 修訂觀測（append-only 歷史投影；不是設定來源）
+CREATE TABLE IF NOT EXISTS bot_revisions (
+  bot_id TEXT NOT NULL,
+  effective_bot_digest TEXT NOT NULL,
+  base_digest TEXT,
+  override_digest TEXT,
+  bot_revision INTEGER NOT NULL,
+  sanitized_snapshot_json TEXT NOT NULL,
+  model_section_digest TEXT NOT NULL,
+  capability_section_digest TEXT NOT NULL,
+  a2a_section_digest TEXT NOT NULL,
+  prompt_section_digest TEXT NOT NULL,
+  first_seen_at TEXT NOT NULL,
+  PRIMARY KEY (bot_id, effective_bot_digest)
+);
+
+CREATE TABLE IF NOT EXISTS bot_conversations (
+  conversation_id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  bot_id TEXT NOT NULL,
+  bot_revision INTEGER NOT NULL,
+  effective_bot_digest TEXT NOT NULL,
+  scope_kind TEXT NOT NULL CHECK (scope_kind IN ('tenant','brand','campaign')),
+  brand_id TEXT,
+  campaign_id TEXT,
+  created_scope_key TEXT NOT NULL,
+  title TEXT,
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','archived','deleted')),
+  retention_until TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  CHECK (
+    (scope_kind = 'tenant'   AND brand_id IS NULL AND campaign_id IS NULL) OR
+    (scope_kind = 'brand'    AND brand_id IS NOT NULL AND campaign_id IS NULL) OR
+    (scope_kind = 'campaign' AND brand_id IS NOT NULL AND campaign_id IS NOT NULL)
+  )
+);
+CREATE INDEX IF NOT EXISTS idx_bot_conversations_bot
+  ON bot_conversations(tenant_id, bot_id, status, updated_at);
+
+CREATE TABLE IF NOT EXISTS bot_chat_requests (
+  request_id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  conversation_id TEXT NOT NULL,
+  bot_id TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  idempotency_digest TEXT NOT NULL,
+  execution_binding_digest TEXT,
+  status TEXT NOT NULL CHECK (status IN
+    ('pending','in_progress','completed','failed','needs_reconcile','cancelled')),
+  attempt_id TEXT,
+  attempt_no INTEGER NOT NULL DEFAULT 0,
+  fence_token INTEGER NOT NULL DEFAULT 0,
+  lease_owner TEXT,
+  lease_expires_at TEXT,
+  response_json TEXT,
+  error_code TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  UNIQUE (tenant_id, conversation_id, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idx_bot_chat_requests_conv
+  ON bot_chat_requests(tenant_id, conversation_id, created_at);
+
+CREATE TABLE IF NOT EXISTS bot_messages (
+  message_id TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  message_seq INTEGER NOT NULL DEFAULT 0,
+  role TEXT NOT NULL CHECK (role IN ('user','assistant','tool','system')),
+  content_text TEXT,
+  content_json TEXT,
+  scope_key TEXT NOT NULL,
+  source_scope_json TEXT NOT NULL,
+  write_target_json TEXT,
+  route_fingerprint TEXT,
+  role_execution_context_digest TEXT,
+  policy_digest TEXT,
+  profile_id TEXT,
+  profile_revision INTEGER,
+  effective_bot_digest TEXT NOT NULL,
+  resolved_model_digest TEXT,
+  project_config_digest TEXT,
+  model_provider TEXT,
+  model_id TEXT,
+  model_purpose TEXT,
+  model_source TEXT,
+  idempotency_digest TEXT NOT NULL,
+  execution_binding_digest TEXT,
+  input_tokens INTEGER,
+  cached_tokens INTEGER,
+  output_tokens INTEGER,
+  estimated_usd REAL,
+  cost_unknown INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  UNIQUE (conversation_id, seq),
+  UNIQUE (request_id, role, message_seq)
+);
+CREATE INDEX IF NOT EXISTS idx_bot_messages_conv ON bot_messages(conversation_id, seq);
+CREATE INDEX IF NOT EXISTS idx_bot_messages_req ON bot_messages(request_id, message_seq);
+
+CREATE TABLE IF NOT EXISTS bot_proposals (
+  proposal_id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  bot_id TEXT NOT NULL,
+  bot_revision INTEGER NOT NULL,
+  effective_bot_digest TEXT NOT NULL,
+  resolved_model_digest TEXT,
+  project_config_digest TEXT,
+  role_execution_context_digest TEXT NOT NULL,
+  policy_digest TEXT NOT NULL,
+  conversation_id TEXT,
+  a2a_task_id TEXT,
+  kind TEXT NOT NULL,
+  scope_key TEXT NOT NULL,
+  source_scope_json TEXT NOT NULL,
+  write_target_json TEXT,
+  profile_id TEXT NOT NULL,
+  profile_revision INTEGER NOT NULL,
+  route_fingerprint TEXT NOT NULL,
+  target_json TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  confirmation_json TEXT NOT NULL,
+  idempotency_digest TEXT NOT NULL,
+  confirmation_digest TEXT,
+  execution_digest TEXT,
+  confirmed_by TEXT,
+  confirmed_at TEXT,
+  grantor_principal TEXT,
+  grantor_scope_json TEXT,
+  grantor_route_fingerprint TEXT,
+  grantor_grant_count INTEGER NOT NULL DEFAULT 0,
+  to_bot_id TEXT,
+  to_bot_digest TEXT,
+  to_resolved_model_digest TEXT,
+  recipient_route_fingerprint TEXT,
+  recipient_policy_digest TEXT,
+  recipient_role_execution_context_digest TEXT,
+  recipient_profile_id TEXT,
+  recipient_profile_revision INTEGER,
+  idempotency_key TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  attempt_id TEXT,
+  attempt_no INTEGER NOT NULL DEFAULT 0,
+  fence_token INTEGER NOT NULL DEFAULT 0,
+  lease_owner TEXT,
+  lease_expires_at TEXT,
+  result_json TEXT,
+  error_code TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  CHECK (grantor_grant_count = 0 OR grantor_route_fingerprint IS NOT NULL),
+  CHECK (kind <> 'dispatch_a2a_task' OR (
+    to_bot_id IS NOT NULL AND
+    to_bot_digest IS NOT NULL AND
+    to_resolved_model_digest IS NOT NULL AND
+    recipient_route_fingerprint IS NOT NULL AND
+    recipient_policy_digest IS NOT NULL AND
+    recipient_role_execution_context_digest IS NOT NULL AND
+    recipient_profile_id IS NOT NULL AND
+    recipient_profile_revision IS NOT NULL
+  )),
+  UNIQUE (tenant_id, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idx_bot_proposals_bot ON bot_proposals(tenant_id, bot_id, status, created_at);
+CREATE INDEX IF NOT EXISTS idx_bot_proposals_task ON bot_proposals(tenant_id, a2a_task_id, status);
+
+CREATE TABLE IF NOT EXISTS bot_call_journal (
+  journal_id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  owner_type TEXT NOT NULL CHECK (owner_type IN ('chat','proposal','a2a_task','asset_job','headless')),
+  owner_id TEXT NOT NULL,
+  owner_attempt_id TEXT NOT NULL,
+  purpose TEXT NOT NULL,
+  call_index INTEGER NOT NULL,
+  actor_type TEXT NOT NULL CHECK (actor_type IN ('bot','executor','orchestrator','system')),
+  actor_id TEXT NOT NULL,
+  bot_id TEXT,
+  effective_bot_digest TEXT,
+  resolved_model_digest TEXT,
+  project_config_digest TEXT,
+  role_execution_context_digest TEXT,
+  policy_digest TEXT,
+  route_fingerprint TEXT,
+  source_scope_json TEXT,
+  write_target_json TEXT,
+  task_id TEXT,
+  proposal_id TEXT,
+  conversation_id TEXT,
+  request_id TEXT,
+  asset_job_id TEXT,
+  provider TEXT NOT NULL,
+  model TEXT NOT NULL,
+  thinking TEXT,
+  max_tokens INTEGER,
+  model_source TEXT NOT NULL,
+  fence_token INTEGER NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('started','finished','unknown','failed','reconciled')),
+  input_tokens INTEGER,
+  cached_tokens INTEGER,
+  output_tokens INTEGER,
+  media_units INTEGER,
+  estimated_usd REAL,
+  cost_unknown INTEGER NOT NULL DEFAULT 0,
+  provider_idempotency_key TEXT,
+  usage_ledger_id INTEGER,
+  error_code TEXT,
+  started_at TEXT NOT NULL,
+  finished_at TEXT,
+  UNIQUE (owner_type, owner_id, owner_attempt_id, purpose, call_index),
+  CHECK (actor_type NOT IN ('bot','orchestrator') OR (
+    role_execution_context_digest IS NOT NULL AND policy_digest IS NOT NULL
+  ))
+);
+CREATE INDEX IF NOT EXISTS idx_bot_call_journal_bot ON bot_call_journal(tenant_id, bot_id, started_at);
+CREATE INDEX IF NOT EXISTS idx_bot_call_journal_owner ON bot_call_journal(owner_type, owner_id, status);
+
+CREATE TABLE IF NOT EXISTS bot_audit_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT NOT NULL,
+  tenant_id TEXT NOT NULL,
+  bot_id TEXT,
+  effective_bot_digest TEXT,
+  resolved_model_digest TEXT,
+  project_config_digest TEXT,
+  role_execution_context_digest TEXT,
+  policy_digest TEXT,
+  actor_type TEXT NOT NULL,
+  actor_id TEXT,
+  action TEXT NOT NULL,
+  scope_key TEXT,
+  route_fingerprint TEXT,
+  decision TEXT NOT NULL,
+  reason_code TEXT,
+  detail_json TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_bot_audit_bot ON bot_audit_log(tenant_id, bot_id, at);

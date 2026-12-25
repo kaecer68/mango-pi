@@ -41,6 +41,7 @@ import {
 import { loadMktConfig } from "../../core/runtime/agent-factory";
 import { peekAssistantModelBinding } from "../../core/runtime/model-binding";
 import { buildProviderCenterSnapshot, updateModelSlots } from "../../core/runtime/model-catalog";
+import { writeAssistantModelWithProjection } from "../../core/runtime/bot-projection";
 import { normalizeModelBinding } from "../../shared/model-binding";
 import { loadEffectivePipeline, loadEffectiveRoleProfile } from "../../core/engine/override-resolver";
 import { CatalogDb } from "../../core/db/catalog-db";
@@ -1596,18 +1597,25 @@ async function executeProposal(
     });
     if (!binding) throw apiError(400, "assistant_model 需要非空 provider 與 model", "INVALID_MODEL_BINDING");
     const expected = pickString(payload.expected_sha256);
-    const updated = updateModelSlots(
-      {
-        ...(expected ? { expected_sha256: expected } : {}),
-        assistant_model: {
-          provider: binding.provider,
-          model: binding.model,
-          ...(binding.thinking ? { thinking: binding.thinking } : {}),
-          ...(binding.max_tokens !== undefined ? { max_tokens: binding.max_tokens } : {}),
-        },
-      },
-      providerCenterOptionsFor(deps),
-    );
+    const updated = writeAssistantModelWithProjection({
+      registryDir: deps.registryDir,
+      tenantsRoot: deps.tenantsRoot,
+      configPath: deps.configPath,
+      fault: deps.botProjectionFault,
+      writeAuthority: () =>
+        updateModelSlots(
+          {
+            ...(expected ? { expected_sha256: expected } : {}),
+            assistant_model: {
+              provider: binding.provider,
+              model: binding.model,
+              ...(binding.thinking ? { thinking: binding.thinking } : {}),
+              ...(binding.max_tokens !== undefined ? { max_tokens: binding.max_tokens } : {}),
+            },
+          },
+          providerCenterOptionsFor(deps),
+        ),
+    });
     return Promise.resolve({
       result: {
         assistant_model: updated.snapshot.assistant_model,

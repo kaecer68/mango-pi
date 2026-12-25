@@ -1,0 +1,44 @@
+# derived read-only bot projection — 由舊 role profile 衍生（Phase 1 pre-cutover）；請勿手動編輯。
+schema_version: 1
+bot_revision: 1
+id: role:distribution-ops
+kind: role
+display_name: 分發營運專員
+description: 負責授權總檢、UTM 追蹤、安全草稿推送、漏斗數據與輿情回收，並協作 S7 漏斗斷點歸因與修正工單。
+role_ref: distribution-ops
+status: active
+model_binding:
+  provider: google
+  model: gemini-2.5-flash
+  thinking: off
+profiles:
+  - content-collab
+  - general-advisory
+prompt_modules:
+  - base-assistant
+  - scope-boundary
+skills: []
+capabilities:
+  tools: []
+  proposal_kinds:
+    - backfill_market_gap
+    - backfill_pain_stakes
+    - backfill_objection
+    - normalize_creative_brief
+    - route_s3_traffic
+    - update_s4_copy
+    - install_skill
+    - update_assistant_model
+    - update_role_model_binding
+a2a:
+  inbox:
+    allow:
+      - orchestrator
+    max_hops: 2
+  outbox:
+    allow:
+      - orchestrator
+  auto_reply: false
+budget:
+  max_cost_usd_per_day: 5
+  max_turns: 12
