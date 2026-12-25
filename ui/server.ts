@@ -11,6 +11,8 @@ import {
   defaultTenantsRoot,
 } from "../core/tenant/workspace";
 import { CampaignEngine, type CampaignState } from "../core/engine/state-machine";
+import type { RenderAdapter } from "../adapters/base";
+import type { AssetJobQaEvaluator } from "../core/runtime/asset-version-jobs";
 import { SandboxFs, SandboxEscapeError } from "../core/runtime/sandbox-fs";
 import { RunManager, type RunEngineFactory } from "../core/runtime/run-manager";
 import { ConflictError, ValidationError } from "../core/runtime/yaml-guard";
@@ -119,6 +121,8 @@ export interface UiServerOptions {
   modelCatalogCachePath?: string;
   providerModelFetcher?: typeof fetch;
   providerCenterEnv?: Record<string, string | undefined>;
+  assetImageAdapter?: RenderAdapter;
+  assetJobQa?: AssetJobQaEvaluator;
 }
 
 interface StartUiServerOptions extends UiServerOptions {
@@ -319,6 +323,8 @@ export function createUiApp(options: UiServerOptions = {}): Hono {
     homeSkillsDir: options.homeSkillsDir,
     siteProbeFetcher: options.siteProbeFetcher,
     harnessResponder: options.harnessResponder,
+    assetImageAdapter: options.assetImageAdapter,
+    assetJobQa: options.assetJobQa,
     configPath: options.configPath,
     credentialsPath: options.credentialsPath,
     modelCatalogCachePath: options.modelCatalogCachePath,

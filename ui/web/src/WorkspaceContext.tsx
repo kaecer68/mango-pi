@@ -32,6 +32,7 @@ interface WorkspaceContextValue {
   selectedCampaign: CampaignSummary | null;
   selectedWorkflowId: string;
   selectedAssetId: string | null;
+  selectedAssetTarget: { brandId: string; campaignId: string } | null;
   selectedRoleRef: string | null;
   selectedRole: RoleSummary | null;
   selectedStageId: string;
@@ -62,6 +63,7 @@ interface WorkspaceContextValue {
   setSelectedTarget: (tenantId: string, brandId: string) => void;
   setSelectedWorkflowId: (id: string) => void;
   setSelectedAssetId: (id: string | null) => void;
+  setSelectedAssetTarget: (target: { brandId: string; campaignId: string } | null) => void;
   setSelectedRoleRef: (ref: string | null) => void;
   setSelectedStageId: (id: string) => void;
   refreshAll: () => Promise<void>;
@@ -86,6 +88,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [selectedCampaignId, setSelectedCampaignIdState] = useState("");
   const [selectedWorkflowId, setSelectedWorkflowIdState] = useState("");
   const [selectedAssetId, setSelectedAssetIdState] = useState<string | null>(null);
+  const [selectedAssetTarget, setSelectedAssetTargetState] = useState<{
+    brandId: string;
+    campaignId: string;
+  } | null>(null);
   const [selectedRoleRef, setSelectedRoleRefState] = useState<string | null>(null);
   const [selectedStageId, setSelectedStageIdState] = useState("S3_COPY");
   const [harnessIntent, setHarnessIntent] = useState<HarnessScopeIntent>({
@@ -119,10 +125,20 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const selectedAssetIdSetter = useCallback((id: string | null) => {
     setSelectedAssetIdState(id);
+    if (!id) setSelectedAssetTargetState(null);
   }, []);
+  const selectedAssetTargetSetter = useCallback(
+    (target: { brandId: string; campaignId: string } | null) => {
+      setSelectedAssetTargetState(target);
+    },
+    [],
+  );
 
   useEffect(() => {
-    if (pageKey !== "assets") setSelectedAssetIdState(null);
+    if (pageKey !== "assets") {
+      setSelectedAssetIdState(null);
+      setSelectedAssetTargetState(null);
+    }
   }, [pageKey]);
 
   // Direct URL /campaigns/:tenant/:brand/:campId：render 期同步，避免換路由第一幀用舊 campaign 送 context。
@@ -151,6 +167,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setSelectedBrandIdState("");
     setSelectedCampaignIdState("");
     setSelectedAssetIdState(null);
+    setSelectedAssetTargetState(null);
     setSelectedRoleRefState(null);
     setHarnessIntent((prev) => ({ ...prev, roleIntent: null }));
   }, []);
@@ -439,7 +456,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       selectedCampaign,
       selectedWorkflowId,
       selectedAssetId,
+      selectedAssetTarget,
       setSelectedAssetId: selectedAssetIdSetter,
+      setSelectedAssetTarget: selectedAssetTargetSetter,
       selectedRoleRef,
       selectedRole,
       selectedStageId,
@@ -484,7 +503,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     selectedCampaignId,
     selectedWorkflowId,
     selectedAssetId,
+    selectedAssetTarget,
     selectedAssetIdSetter,
+    selectedAssetTargetSetter,
     selectedRoleRef,
     selectedStageId,
     scopeIntent,

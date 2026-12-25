@@ -8,6 +8,7 @@ import { useRouter } from "./router";
 import { roleLabel } from "./roleMeta";
 import { formatDate, formatUsd } from "./stageMeta";
 import { collectUnboundVisualAssets } from "./assetTree";
+import { AssetGenerationPanel } from "./components/AssetGenerationPanel";
 
 function startAssetDrag(event: ReactDragEvent<HTMLDivElement>, asset: AssetDto | Record<string, unknown>): void {
   const record = asset as Record<string, unknown>;
@@ -98,6 +99,7 @@ export function AssetsPage() {
     selectedCampaignId,
     selectedAssetId,
     setSelectedAssetId,
+    setSelectedAssetTarget,
     setSelectedCampaignId,
     setSelectedStageId,
     setHarnessRoleIntent,
@@ -117,10 +119,25 @@ export function AssetsPage() {
   const [treeError, setTreeError] = useState<string | null>(null);
   const [treeCarrierFilter, setTreeCarrierFilter] = useState("all");
   const [treeLensFilter, setTreeLensFilter] = useState("all");
+  const [assetRefreshNonce, setAssetRefreshNonce] = useState(0);
 
   useEffect(() => {
     setHarnessRoleIntent(selectedRoleRef);
   }, [selectedRoleRef, setHarnessRoleIntent]);
+
+  const toggleSelectAsset = (asset: AssetDto | Record<string, unknown>) => {
+    const id = String(asset.id);
+    if (selectedAssetId === id) {
+      setSelectedAssetId(null);
+      setSelectedAssetTarget(null);
+      return;
+    }
+    setSelectedAssetId(id);
+    setSelectedAssetTarget({
+      brandId: String((asset as Record<string, unknown>).brand_id ?? ""),
+      campaignId: String((asset as Record<string, unknown>).campaign_id ?? ""),
+    });
+  };
 
   useEffect(() => {
     if (!selectedTenantId) {
@@ -144,7 +161,7 @@ export function AssetsPage() {
     return () => {
       cancelled = true;
     };
-  }, [selectedTenantId, dataVersion]);
+  }, [selectedTenantId, dataVersion, assetRefreshNonce]);
 
   useEffect(() => {
     if (!selectedTenantId) {
@@ -168,7 +185,12 @@ export function AssetsPage() {
     return () => {
       cancelled = true;
     };
-  }, [selectedTenantId, dataVersion]);
+  }, [selectedTenantId, dataVersion, assetRefreshNonce]);
+
+  const selectedAsset = useMemo(
+    () => assets.find((asset) => String(asset.id) === selectedAssetId) ?? null,
+    [assets, selectedAssetId],
+  );
 
   const treeMasters = useMemo<StoryMasterTreeDto[]>(() => {
     const list = tree?.trees ?? tree?.masters ?? [];
@@ -451,11 +473,7 @@ export function AssetsPage() {
                         className={`btn btn-sm ${selectedAssetId === String(asset.id) ? "btn-green" : ""}`}
                         aria-pressed={selectedAssetId === String(asset.id)}
                         data-asset-select={String(asset.id)}
-                        onClick={() =>
-                          setSelectedAssetId(
-                            selectedAssetId === String(asset.id) ? null : String(asset.id),
-                          )
-                        }
+                        onClick={() => toggleSelectAsset(asset)}
                       >
                         {selectedAssetId === String(asset.id) ? "已指定給 AI 助理" : "指定給 AI 助理"}
                       </button>
@@ -523,6 +541,17 @@ export function AssetsPage() {
         </div>
       </div>
 
+      {selectedAsset && selectedTenantId && (
+        <AssetGenerationPanel
+          tenantId={selectedTenantId}
+          asset={selectedAsset}
+          roleRef={selectedRoleRef}
+          onUpdated={() => {
+            setAssetRefreshNonce((value) => value + 1);
+          }}
+        />
+      )}
+
       <div className="grid-2">
         {filtered.map((asset) => {
           const lineageStages = stageIdsFromLineage(asset);
@@ -563,9 +592,7 @@ export function AssetsPage() {
                 className={`btn btn-sm ${selectedAssetId === String(asset.id) ? "btn-green" : ""}`}
                 aria-pressed={selectedAssetId === String(asset.id)}
                 data-asset-select={String(asset.id)}
-                onClick={() =>
-                  setSelectedAssetId(selectedAssetId === String(asset.id) ? null : String(asset.id))
-                }
+                onClick={() => toggleSelectAsset(asset)}
               >
                 {selectedAssetId === String(asset.id) ? "已指定給 AI 助理" : "指定給 AI 助理"}
               </button>

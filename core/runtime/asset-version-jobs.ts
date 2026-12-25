@@ -348,7 +348,6 @@ function jobMatchesRequest(args: {
     job.variant_count === args.variantCount &&
     job.max_generations === args.maxGenerations &&
     job.max_qa_checks === args.maxQaChecks &&
-    (input.costLimitUsd === undefined || job.cost_limit_usd === input.costLimitUsd) &&
     job.currency === (input.currency ?? "USD") &&
     job.adapter_name === input.adapter.name &&
     job.profile_id === input.routeBinding.profileId &&
@@ -360,15 +359,11 @@ function jobMatchesRequest(args: {
   );
 }
 
-export function createAssetGenerationJob(
-  input: CreateAssetGenerationJobInput,
-): CreateAssetGenerationJobResult {
-  if (!input.routeBinding.profileId || !input.routeBinding.routeFingerprint) {
-    throw new AssetJobError("ROUTE_BINDING_REQUIRED", "建立 asset job 必須綁定 Harness route", 400);
-  }
-  const asset = input.db.getAssetById(input.assetId);
-  if (!asset) throw new AssetJobError("ASSET_NOT_FOUND", `找不到 asset id=${input.assetId}`, 404);
-  const wt = input.routeBinding.writeTarget as
+function assertJobWriteTarget(
+  asset: NonNullable<ReturnType<CatalogDb["getAssetById"]>>,
+  routeBinding: AssetJobRouteBinding,
+): void {
+  const wt = routeBinding.writeTarget as
     | { tenantId?: unknown; brandId?: unknown; campaignId?: unknown }
     | null
     | undefined;
@@ -380,10 +375,155 @@ export function createAssetGenerationJob(
   ) {
     throw new AssetJobError(
       "CROSS_TARGET_UNSUPPORTED",
-      "Stage 4A 只支援寫回同一個 source logical asset；跨 tenant／brand／campaign write_target 尚未支援，必須拒絕",
+      "Stage 4A/4B 只支援寫回同一個 source logical asset；跨 tenant／brand／campaign write_target 尚未支援，必須拒絕",
       400,
     );
   }
+}
+
+export interface AssetGenerationPlan {
+  assetId: number;
+  sourceVersionId: string;
+  sourceVersionNumber: number;
+  sourceSha256: string;
+  operation: string;
+  renderOperation: RenderOperation;
+  adapterName: string;
+  adapterOperations: RenderOperation[];
+  adapterSupportsAbortSignal: boolean;
+  adapterSupportsIdempotency: boolean;
+  prompt: string;
+  width: number;
+  height: number;
+  aspectRatio: string | null;
+  variantCount: number;
+  maxGenerations: number;
+  maxQaChecks: number;
+  costLimitUsd: number | null;
+  currency: string;
+  estimatedCostUsd: number;
+  requiresReconfirmation: boolean;
+  routeBinding: AssetJobRouteBinding;
+}
+
+export function previewAssetGenerationPlan(
+  input: Omit<CreateAssetGenerationJobInput, "idempotencyKey">,
+): AssetGenerationPlan {
+  if (!input.routeBinding.profileId || !input.routeBinding.routeFingerprint) {
+    throw new AssetJobError("ROUTE_BINDING_REQUIRED", "plan 必須綁定 Harness route", 400);
+  }
+  const asset = input.db.getAssetById(input.assetId);
+  if (!asset) throw new AssetJobError("ASSET_NOT_FOUND", `找不到 asset id=${input.assetId}`, 404);
+  assertJobWriteTarget(asset, input.routeBinding);
+  const sourceVersion = input.sourceVersionId
+    ? input.db.getAssetVersion(input.sourceVersionId)
+    : input.db.getCurrentAssetVersion(input.assetId);
+  if (!sourceVersion || sourceVersion.asset_id !== input.assetId) {
+    throw new AssetJobError("SOURCE_VERSION_NOT_FOUND", "找不到來源 asset version", 404);
+  }
+  const op = assertAdapterSupportsOperation(input.adapter, input.operation);
+  let sourceAbs: string | undefined;
+  if (op === "image_edit") {
+    sourceAbs = resolveExistingTenantPath(input.tenantDir, sourceVersion.file_path);
+    if (sha256Buffer(fs.readFileSync(sourceAbs)) !== sourceVersion.sha256) {
+      throw new AssetJobError("SOURCE_HASH_MISMATCH", "來源版本 hash 與紀錄不符", 409);
+    }
+  }
+  const variantCount = Math.max(1, Math.floor(input.variantCount ?? 1));
+  const maxGenerations = Math.max(variantCount, Math.floor(input.maxGenerations ?? variantCount));
+  const maxQaChecks = Math.max(1, Math.floor(input.maxQaChecks ?? 1));
+  const jobDraft = {
+    id: "estimate",
+    tenant_id: asset.tenant_id,
+    brand_id: input.brandId ?? asset.brand_id,
+    campaign_id: input.campaignId ?? asset.campaign_id,
+    asset_id: input.assetId,
+    source_version_id: sourceVersion.version_id,
+    source_sha256: sourceVersion.sha256,
+    operation: input.operation,
+    status: "planned",
+    idempotency_key: "estimate",
+    proposal_id: input.proposalId ?? null,
+    profile_id: input.routeBinding.profileId,
+    profile_revision: input.routeBinding.profileRevision,
+    route_fingerprint: input.routeBinding.routeFingerprint,
+    source_scope: input.routeBinding.sourceScope ?? null,
+    write_target: input.routeBinding.writeTarget ?? null,
+    adapter_name: input.adapter.name,
+    adapter_operations: adapterOperations(input.adapter),
+    adapter_supports_abort_signal: Boolean(input.adapter.capabilities.supportsAbortSignal),
+    adapter_supports_idempotency: Boolean(input.adapter.capabilities.supportsIdempotency),
+    prompt: input.prompt,
+    width: input.width,
+    height: input.height,
+    aspect_ratio: input.aspectRatio ?? null,
+    variant_count: variantCount,
+    max_generations: maxGenerations,
+    max_qa_checks: maxQaChecks,
+    cost_limit_usd: input.costLimitUsd ?? null,
+    currency: input.currency ?? "USD",
+    estimated_cost_usd: null,
+    actual_cost_usd: 0,
+    actual_cost_unknown: false,
+    media_units: 0,
+    staging_dir: null,
+    staging_files: [],
+    staging_manifest: [],
+    committed_version_ids: [],
+    qa_report: null,
+    error_code: null,
+    error_message: null,
+    usage_recorded: false,
+    created_at: nowIso(),
+    updated_at: nowIso(),
+    started_at: null,
+    finished_at: null,
+  } satisfies AssetJobRecord;
+  const estimated = estimateJobCost({
+    job: jobDraft,
+    tenantDir: input.tenantDir,
+    adapter: input.adapter,
+    operation: op,
+    ...(sourceAbs ? { sourceAbsPath: sourceAbs } : {}),
+  });
+  return {
+    assetId: input.assetId,
+    sourceVersionId: sourceVersion.version_id,
+    sourceVersionNumber: sourceVersion.version_number,
+    sourceSha256: sourceVersion.sha256,
+    operation: input.operation,
+    renderOperation: op,
+    adapterName: input.adapter.name,
+    adapterOperations: adapterOperations(input.adapter),
+    adapterSupportsAbortSignal: Boolean(input.adapter.capabilities.supportsAbortSignal),
+    adapterSupportsIdempotency: Boolean(input.adapter.capabilities.supportsIdempotency),
+    prompt: input.prompt,
+    width: input.width,
+    height: input.height,
+    aspectRatio: input.aspectRatio ?? null,
+    variantCount,
+    maxGenerations,
+    maxQaChecks,
+    costLimitUsd: input.costLimitUsd ?? null,
+    currency: input.currency ?? "USD",
+    estimatedCostUsd: estimated,
+    requiresReconfirmation:
+      input.costLimitUsd !== null &&
+      input.costLimitUsd !== undefined &&
+      estimated > input.costLimitUsd,
+    routeBinding: input.routeBinding,
+  };
+}
+
+export function createAssetGenerationJob(
+  input: CreateAssetGenerationJobInput,
+): CreateAssetGenerationJobResult {
+  if (!input.routeBinding.profileId || !input.routeBinding.routeFingerprint) {
+    throw new AssetJobError("ROUTE_BINDING_REQUIRED", "建立 asset job 必須綁定 Harness route", 400);
+  }
+  const asset = input.db.getAssetById(input.assetId);
+  if (!asset) throw new AssetJobError("ASSET_NOT_FOUND", `找不到 asset id=${input.assetId}`, 404);
+  assertJobWriteTarget(asset, input.routeBinding);
   const sourceVersion = input.sourceVersionId
     ? input.db.getAssetVersion(input.sourceVersionId)
     : input.db.getCurrentAssetVersion(input.assetId);
@@ -413,7 +553,21 @@ export function createAssetGenerationJob(
         409,
       );
     }
-    return { job: existing, reused: true, sourceVersion };
+    let reusable = existing;
+    if (
+      input.costLimitUsd !== undefined &&
+      input.costLimitUsd !== existing.cost_limit_usd
+    ) {
+      if (existing.status !== "planned" || existing.usage_recorded) {
+        throw new AssetJobError(
+          "IDEMPOTENCY_CONFLICT",
+          "同一 idempotency key 已執行過，不能再更改成本上限",
+          409,
+        );
+      }
+      reusable = input.db.updateAssetJob(existing.id, { cost_limit_usd: input.costLimitUsd });
+    }
+    return { job: reusable, reused: true, sourceVersion };
   }
 
   let sourceAbs: string | undefined;

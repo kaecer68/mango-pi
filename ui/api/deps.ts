@@ -4,6 +4,8 @@ import type { RunManager } from "../../core/runtime/run-manager";
 import type { Workspace } from "../../core/tenant/workspace";
 import type { SiteProbeFetcher } from "../../core/adapters/site-probe";
 import type { HarnessChatResponse, HarnessSnapshot, HarnessSnapshotV2 } from "../../shared/types";
+import type { RenderAdapter } from "../../adapters/base";
+import type { AssetJobQaEvaluator } from "../../core/runtime/asset-version-jobs";
 
 export interface HarnessResponderInput {
   tenant: string;
@@ -38,4 +40,8 @@ export interface ApiDeps {
   modelCatalogCachePath?: string;
   providerModelFetcher?: typeof fetch;
   providerCenterEnv?: Record<string, string | undefined>;
+  /** Stage 4B：測試可注入 render adapter；正式環境由 config 解析。 */
+  assetImageAdapter?: RenderAdapter;
+  /** Stage 4B：QA evaluator 注入；未設定時 job 會以 QA_NOT_CONFIGURED quarantine。 */
+  assetJobQa?: AssetJobQaEvaluator;
 }

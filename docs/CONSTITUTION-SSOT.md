@@ -376,3 +376,12 @@ MANGO-PI 的右側 AI 欄不同於一般無邊界對話框：
 - Prompt/tools：hard_boundaries 不截斷不截則，超限只移除 optional/history 或 fail closed；真正 provider tool loop（tools → toolCall → server executor → toolResult → final JSON）；inspect_asset 可用 scope assetId 預設並拒絕未知參數；executor 不信任 provider。
 - Migration：schema 不再預先建立依賴 `variant_index` 的 index；由 `migrateStage4AColumns` 先補欄位再建 index，c73aae0 舊 DB 可升級。
 - 測試：52 files / 429 tests 通過；新增 legacy 竄改、QA 取消、crash version 重用、empty/unknown operation、route stale each step、idempotency conflict、partial variant usage、unknown cost DTO、跨 target 拒絕、舊 schema 升級、prompt 安全段與 provider tool loop 測試。
+
+
+### 11.13 Stage 4B 實作對應：Assets 影像工作路徑（第一版，2026-12-25）
+- 後端 API：`POST /api/harness/v2/assets/plan`（server 重解析 Assets scope/route，檢查 asset current version、write target、adapter capability、估算成本；只回 plan，不呼叫 adapter）、`POST /api/harness/v2/assets/execute`（必須 confirmed=true；建立 durable job、以 refreshRouteBinding 每步重驗 route、跑 QA、commit draft version；未確認不生成、超成本回 reconfirmation_required）、`GET /api/harness/v2/assets/:tenant/:assetId/versions`（版本血緣／目前版本／jobs）、`POST /api/harness/v2/assets/jobs/:jobId/cancel`（best effort）。
+- `ApiDeps` 可注入 `assetImageAdapter`／`assetJobQa`（測試用）；正式路徑要求 config 明確設定 `image_adapter`，不把 mock 當正式 fallback。
+- Assets UI：選取 asset（美術設計 + collab + 同一 asset write target）後顯示 AI 影像工作面板；操作支援 revise／regenerate／variant；可設寬高、比例、variant 數、成本上限；先「預覽生成計畫」顯示來源版本/hash、adapter 能力、預估成本、取消/idempotency 限制，再按「確認並生成」；結果顯示 job 狀態／QA／converted versions；提供版本血緣列表與兩版本圖像比較。adapter 不支援的操作（例：沒有 image_edit 的 revise）由 server 明確拒絕，不偷換成 text-to-image。
+- 右側 Harness route 與 Assets 面板共用同一 asset write target（UI 選 asset 會同步 scope writeTarget），避免 route 顯示唯讀而面板可 mutation 的不一致。
+- 測試：`tests/asset-generation-api.test.ts` 覆蓋 plan 不呼叫 adapter、未確認不生成、成本重確認、commit draft version、原圖不變、lineage/versions API、舊 version stale、不支援 operation 拒絕；`scripts/harness-e2e.ts` Playwright 覆蓋 plan preview → 確認生成 → job committed → version lineage/compare UI；全量 53 files / 431 tests 通過。
+- 尚未完成（需業主/環境）：隔離真實 provider 影像生成冒煙（不進 CI；需要實際 provider 設定與明確同意）、人工 Before/After UAT；`analyze_visual` 真正圖片附件回覆仍待後續（目前 501）；asset chat proposal kinds 仍走專用 Assets 面板流程，未開放 legacy/v2 chat proposal 執行。

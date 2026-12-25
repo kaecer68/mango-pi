@@ -35,6 +35,7 @@ export interface HarnessScopeInputUi {
   workflowId?: string;
   mode: string;
   assetId?: string;
+  writeTarget?: { tenant?: string; brand?: string; campaignId?: string };
   harnessProfileId?: string;
 }
 
@@ -69,6 +70,7 @@ export function buildHarnessScopeInput(args: {
   intent: HarnessScopeIntent | null | undefined;
   mode: string;
   selectedAssetId?: string | null;
+  assetWriteTarget?: { brandId: string; campaignId: string } | null;
 }): HarnessScopeInputUi {
   const pageKey = resolvePageKeyFromPathname(args.pathname);
   const mode = args.mode || "intel";
@@ -106,6 +108,15 @@ export function buildHarnessScopeInput(args: {
   }
   if (pageKey === "assets" && args.selectedAssetId && args.selectedAssetId.trim()) {
     input.assetId = args.selectedAssetId.trim();
+    if (args.assetWriteTarget && args.assetWriteTarget.brandId) {
+      input.writeTarget = {
+        tenant: args.tenantId,
+        brand: args.assetWriteTarget.brandId,
+        ...(args.assetWriteTarget.campaignId
+          ? { campaignId: args.assetWriteTarget.campaignId }
+          : {}),
+      };
+    }
   }
   return input;
 }
@@ -128,6 +139,7 @@ export interface HarnessScopeReadinessInput {
   campaignKnown: boolean;
   rolesCount: number;
   selectedAssetId?: string | null;
+  assetWriteTarget?: { brandId: string; campaignId: string } | null;
 }
 
 export interface HarnessScopeReadinessResult {
@@ -173,6 +185,7 @@ export function resolveHarnessScopeReadiness(
       intent: args.intent,
       mode: input.mode,
       selectedAssetId: pageKey === "assets" ? input.selectedAssetId ?? null : null,
+      assetWriteTarget: pageKey === "assets" ? input.assetWriteTarget ?? null : null,
     }),
   });
   if (pageKey === "setup") {

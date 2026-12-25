@@ -47,6 +47,15 @@ import { CatalogDb } from "../../core/db/catalog-db";
 import { resolveImageAdapter } from "../../adapters/image/resolver";
 import { executeAssistantTool } from "../../core/runtime/assistant-tools";
 import {
+  AssetJobError,
+  cancelAssetJob,
+  createAssetGenerationJob,
+  previewAssetGenerationPlan,
+  runAssetGenerationJob,
+  type AssetJobRouteBinding,
+} from "../../core/runtime/asset-version-jobs";
+import type { RenderAdapter } from "../../adapters/base";
+import {
   AssistantHarnessRouterError,
   availableAssistantProfiles,
   loadAssistantHarnessRegistry,
@@ -429,14 +438,21 @@ function buildAssistantRouterContext(
   let adapterOperationList: string[] = [];
   let adapterModel: string | null = null;
   try {
-    const config = loadMktConfig(deps.configPath);
-    adapterId = pickString((config as unknown as Record<string, unknown>).image_adapter) ?? null;
-    adapterModel = pickString((config as unknown as Record<string, unknown>).image_model) ?? null;
-    if (adapterId) {
-      const adapter = resolveImageAdapter({ config, env: {} });
-      adapterOperationList = Array.isArray(adapter.capabilities.operations)
-        ? [...adapter.capabilities.operations]
+    if (deps.assetImageAdapter) {
+      adapterId = deps.assetImageAdapter.name;
+      adapterOperationList = Array.isArray(deps.assetImageAdapter.capabilities.operations)
+        ? [...deps.assetImageAdapter.capabilities.operations]
         : ["text_to_image"];
+    } else {
+      const config = loadMktConfig(deps.configPath);
+      adapterId = pickString((config as unknown as Record<string, unknown>).image_adapter) ?? null;
+      adapterModel = pickString((config as unknown as Record<string, unknown>).image_model) ?? null;
+      if (adapterId) {
+        const adapter = resolveImageAdapter({ config, env: {} });
+        adapterOperationList = Array.isArray(adapter.capabilities.operations)
+          ? [...adapter.capabilities.operations]
+          : ["text_to_image"];
+      }
     }
   } catch {
     adapterId = null;
@@ -1804,6 +1820,206 @@ async function executeProposal(
 
 // ── routes ───────────────────────────────────────────────────────────
 
+type AssetAction = "revise" | "regenerate" | "variant";
+
+function assetActionSpec(action: string): {
+  action: AssetAction;
+  proposalKind: "revise_asset" | "regenerate_asset" | "create_asset_variant";
+  operation: string;
+} {
+  if (action === "revise") {
+    return { action: "revise", proposalKind: "revise_asset", operation: "revise_asset" };
+  }
+  if (action === "regenerate") {
+    return { action: "regenerate", proposalKind: "regenerate_asset", operation: "regenerate_asset" };
+  }
+  if (action === "variant") {
+    return { action: "variant", proposalKind: "create_asset_variant", operation: "create_asset_variant" };
+  }
+  throw apiError(400, `不支援的 asset action：${action}`, "INVALID_ASSET_ACTION");
+}
+
+function resolveAssetActionAdapter(deps: ApiDeps): RenderAdapter {
+  if (deps.assetImageAdapter) return deps.assetImageAdapter;
+  const config = loadMktConfig(deps.configPath);
+  const configured = pickString((config as unknown as Record<string, unknown>).image_adapter);
+  if (!configured) {
+    throw apiError(
+      409,
+      "尚未設定 image_adapter；無法執行資產生成（mock 僅測試模式，不在正式路徑 fallback）",
+      "IMAGE_ADAPTER_NOT_CONFIGURED",
+    );
+  }
+  try {
+    return resolveImageAdapter({
+      config,
+      ...(deps.configPath ? { configPath: deps.configPath } : {}),
+      ...(deps.credentialsPath ? { credentialsPath: deps.credentialsPath } : {}),
+    });
+  } catch (error) {
+    throw apiError(
+      409,
+      `無法初始化 image adapter：${error instanceof Error ? error.message : String(error)}`,
+      "IMAGE_ADAPTER_UNAVAILABLE",
+    );
+  }
+}
+
+function assetActionInput(
+  deps: ApiDeps,
+  body: Record<string, unknown>,
+): {
+  scope: ResolvedHarnessScope;
+  facts: GatheredFacts;
+  route: import("../../core/runtime/assistant-harness-router").AssistantResolvedRoute;
+  proposalKind: "revise_asset" | "regenerate_asset" | "create_asset_variant";
+  operation: string;
+  routeBinding: AssetJobRouteBinding;
+  assetId: number;
+  asset: ReturnType<CatalogDb["getAssetById"]>;
+  currentVersion: ReturnType<CatalogDb["getCurrentAssetVersion"]>;
+} {
+  const action = pickString(body.action) ?? "";
+  const spec = assetActionSpec(action);
+  const input = readScopeInput(body);
+  let resolved: ReturnType<typeof resolveScopeForRequest>;
+  try {
+    resolved = resolveScopeForRequest(deps, input);
+  } catch (error) {
+    if (error instanceof ScopeResolutionError) {
+      throw apiError(error.statusCode, error.message, error.code);
+    }
+    throw error;
+  }
+  const { scope, facts } = resolved;
+  if (scope.page !== "assets") {
+    throw apiError(400, "Asset action 只能在 page=/assets 使用", "INVALID_SCOPE");
+  }
+  const route = resolveRouteForRequest(deps, scope, facts, readRequestedProfileId(body));
+  if (!route.proposal_kinds.includes(spec.proposalKind)) {
+    throw apiError(
+      409,
+      `目前 Harness route 不允許 ${spec.proposalKind}（route=${route.profile_id}）`,
+      "ACTION_NOT_ALLOWED",
+    );
+  }
+  if (!scope.sourceScope?.assetId || !scope.writeTarget) {
+    throw apiError(400, "必須先選取 asset 並提供 write target", "ASSET_OR_TARGET_REQUIRED");
+  }
+  const assetId = Number(scope.sourceScope.assetId);
+  if (!Number.isInteger(assetId) || assetId <= 0) {
+    throw apiError(400, "assetId 不合法", "INVALID_BODY");
+  }
+  let db: CatalogDb | null = null;
+  let asset: ReturnType<CatalogDb["getAssetById"]> = null;
+  let currentVersion: ReturnType<CatalogDb["getCurrentAssetVersion"]> = null;
+  try {
+    db = CatalogDb.open(path.join(deps.tenantsRoot, scope.tenant));
+    asset = db.getAssetById(assetId);
+    if (!asset || asset.tenant_id !== scope.tenant) {
+      throw apiError(404, `找不到或無權限的資產：${assetId}`, "NOT_FOUND");
+    }
+    currentVersion = db.getCurrentAssetVersion(asset.id);
+    if (!currentVersion) {
+      throw apiError(409, "資產沒有可用的 immutable version", "SOURCE_VERSION_NOT_FOUND");
+    }
+    const expectedVersionId = pickString(body.versionId, body.version_id);
+    const expectedSha = pickString(body.expectedSha256, body.expected_sha256);
+    if (expectedVersionId && expectedVersionId !== currentVersion.version_id) {
+      throw apiError(409, "asset current version 已更新，請重新產生計畫", "STALE_ASSET_VERSION");
+    }
+    if (expectedSha && expectedSha !== currentVersion.sha256) {
+      throw apiError(409, "asset current version hash 已更新，請重新產生計畫", "STALE_ASSET_VERSION");
+    }
+  } finally {
+    db?.close();
+  }
+  const routeBinding: AssetJobRouteBinding = {
+    profileId: route.profile_id,
+    profileRevision: route.profile_revision,
+    routeFingerprint: route.fingerprint,
+    sourceScope: scope.sourceScope as unknown as Record<string, unknown>,
+    writeTarget: scope.writeTarget as unknown as Record<string, unknown>,
+  };
+  return {
+    scope,
+    facts,
+    route,
+    proposalKind: spec.proposalKind,
+    operation: spec.operation,
+    routeBinding,
+    assetId,
+    asset,
+    currentVersion,
+  };
+}
+
+function readAssetGenerationParams(body: Record<string, unknown>): {
+  prompt: string;
+  width: number;
+  height: number;
+  aspectRatio: string | null;
+  variantCount: number;
+  maxGenerations: number;
+  maxQaChecks: number;
+  costLimitUsd: number | null;
+  currency: string;
+} {
+  const prompt = pickString(body.prompt, body.instructions);
+  if (!prompt) throw apiError(400, "prompt／instructions 必填", "INVALID_BODY");
+  if (prompt.length > 4000) throw apiError(400, "prompt 超過 4000 字元", "INVALID_BODY");
+  const width = Number(body.width);
+  const height = Number(body.height);
+  if (!Number.isInteger(width) || width < 64 || width > 4096) {
+    throw apiError(400, "width 需為 64–4096 整數", "INVALID_BODY");
+  }
+  if (!Number.isInteger(height) || height < 64 || height > 4096) {
+    throw apiError(400, "height 需為 64–4096 整數", "INVALID_BODY");
+  }
+  const aspectRatio = pickString(body.aspectRatio, body.aspect_ratio) ?? null;
+  const variantCount = Math.max(1, Math.floor(Number(body.variantCount ?? body.variant_count ?? 1)));
+  if (variantCount < 1 || variantCount > 4) {
+    throw apiError(400, "variantCount 需為 1–4", "INVALID_BODY");
+  }
+  const maxGenerations = Math.max(
+    variantCount,
+    Math.floor(Number(body.maxGenerationCalls ?? body.max_generations ?? variantCount)),
+  );
+  if (maxGenerations < 1 || maxGenerations > 6) {
+    throw apiError(400, "maxGenerationCalls 需為 1–6", "INVALID_BODY");
+  }
+  const maxQaChecks = Math.max(1, Math.floor(Number(body.maxQaCalls ?? body.max_qa_checks ?? 1)));
+  const rawCostCap = body.costCapUsd ?? body.cost_cap_usd ?? null;
+  let costLimitUsd: number | null = null;
+  if (rawCostCap !== null && rawCostCap !== undefined && rawCostCap !== "") {
+    const num = Number(rawCostCap);
+    if (!Number.isFinite(num) || num < 0) {
+      throw apiError(400, "costCapUsd 需為非負數字", "INVALID_BODY");
+    }
+    costLimitUsd = num;
+  }
+  const currency = (pickString(body.currency) ?? "USD").toUpperCase();
+  if (!/^[A-Z]{3}$/.test(currency)) throw apiError(400, "currency 需為 3 碼幣別", "INVALID_BODY");
+  return {
+    prompt,
+    width,
+    height,
+    aspectRatio,
+    variantCount,
+    maxGenerations,
+    maxQaChecks,
+    costLimitUsd,
+    currency,
+  };
+}
+
+function handleAssetJobError(error: unknown): never {
+  if (error instanceof AssetJobError) {
+    throw apiError(error.statusCode, error.message, error.code);
+  }
+  throw error;
+}
+
 export function registerHarnessV2Routes(app: Hono, deps: ApiDeps): void {
   app.get("/api/harness/v2/context", (c) => {
     const query = c.req.query();
@@ -1989,6 +2205,188 @@ export function registerHarnessV2Routes(app: Hono, deps: ApiDeps): void {
       ...(errorNote ? { error: errorNote } : {}),
     };
     return c.json(response);
+  });
+
+  app.post("/api/harness/v2/assets/plan", async (c) => {
+    const body = await readJsonBody(c);
+    try {
+      const ctx = assetActionInput(deps, body);
+      const params = readAssetGenerationParams(body);
+      const adapter = resolveAssetActionAdapter(deps);
+      const tenantDir = path.join(deps.tenantsRoot, ctx.scope.tenant);
+      const db = CatalogDb.open(tenantDir);
+      try {
+        const plan = previewAssetGenerationPlan({
+          db,
+          tenantDir,
+          assetId: ctx.assetId,
+          operation: ctx.operation,
+          routeBinding: ctx.routeBinding,
+          adapter,
+          prompt: params.prompt,
+          width: params.width,
+          height: params.height,
+          aspectRatio: params.aspectRatio ?? undefined,
+          variantCount: params.variantCount,
+          maxGenerations: params.maxGenerations,
+          maxQaChecks: params.maxQaChecks,
+          costLimitUsd: params.costLimitUsd,
+          currency: params.currency,
+          sourceVersionId: ctx.currentVersion!.version_id,
+        });
+        return c.json({
+          ok: true,
+          planId: crypto.randomUUID(),
+          plan,
+          route: ctx.route,
+          asset: {
+            id: ctx.asset!.id,
+            tenant_id: ctx.asset!.tenant_id,
+            brand_id: ctx.asset!.brand_id,
+            campaign_id: ctx.asset!.campaign_id,
+            asset_type: ctx.asset!.asset_type,
+            file_path: ctx.asset!.file_path,
+          },
+          current_version: ctx.currentVersion,
+          requiresConfirmation: true,
+        });
+      } finally {
+        db.close();
+      }
+    } catch (error) {
+      handleAssetJobError(error);
+    }
+  });
+
+  app.post("/api/harness/v2/assets/execute", async (c) => {
+    const body = await readJsonBody(c);
+    if (body.confirmed !== true) {
+      throw apiError(400, "尚未確認執行付費生成", "CONFIRMATION_REQUIRED");
+    }
+    try {
+      const ctx = assetActionInput(deps, body);
+      const params = readAssetGenerationParams(body);
+      const adapter = resolveAssetActionAdapter(deps);
+      const tenantDir = path.join(deps.tenantsRoot, ctx.scope.tenant);
+      const planId =
+        pickString(body.planId, body.plan_id, body.idempotencyKey, body.idempotency_key) ??
+        `asset-plan-${crypto.randomUUID()}`;
+      const db = CatalogDb.open(tenantDir);
+      try {
+        const created = createAssetGenerationJob({
+          db,
+          tenantDir,
+          assetId: ctx.assetId,
+          operation: ctx.operation,
+          idempotencyKey: planId,
+          routeBinding: ctx.routeBinding,
+          adapter,
+          prompt: params.prompt,
+          width: params.width,
+          height: params.height,
+          aspectRatio: params.aspectRatio ?? undefined,
+          variantCount: params.variantCount,
+          maxGenerations: params.maxGenerations,
+          maxQaChecks: params.maxQaChecks,
+          costLimitUsd: params.costLimitUsd,
+          currency: params.currency,
+          sourceVersionId: ctx.currentVersion!.version_id,
+          proposalId: pickString(body.proposalId, body.proposal_id) ?? undefined,
+        });
+        const reconfirmRaw = body.reconfirmedCostLimitUsd ?? body.reconfirmed_cost_limit_usd;
+        const reconfirmedCostLimitUsd =
+          reconfirmRaw === undefined || reconfirmRaw === null || reconfirmRaw === ""
+            ? undefined
+            : Number(reconfirmRaw);
+        if (
+          reconfirmedCostLimitUsd !== undefined &&
+          (!Number.isFinite(reconfirmedCostLimitUsd) || reconfirmedCostLimitUsd < 0)
+        ) {
+          throw apiError(400, "reconfirmedCostLimitUsd 不合法", "INVALID_BODY");
+        }
+        const result = await runAssetGenerationJob({
+          db,
+          tenantDir,
+          jobId: created.job.id,
+          routeBinding: ctx.routeBinding,
+          refreshRouteBinding: () => assetActionInput(deps, body).routeBinding,
+          adapter,
+          confirmed: true,
+          ...(reconfirmedCostLimitUsd !== undefined ? { reconfirmedCostLimitUsd } : {}),
+          ...(deps.assetJobQa ? { qa: deps.assetJobQa } : {}),
+        });
+        return c.json({
+          ok: true,
+          planId,
+          created: !created.reused,
+          job: result.job,
+          outcome: result.outcome,
+          versions: result.versions ?? [],
+          ...(result.estimatedCostUsd !== undefined ? { estimatedCostUsd: result.estimatedCostUsd } : {}),
+          ...(result.message ? { message: result.message } : {}),
+        });
+      } finally {
+        db.close();
+      }
+    } catch (error) {
+      handleAssetJobError(error);
+    }
+  });
+
+  app.get("/api/harness/v2/assets/:tenant/:assetId/versions", (c) => {
+    const tenant = requireString(c.req.param("tenant"), "tenant");
+    const assetId = Number(c.req.param("assetId"));
+    if (!Number.isInteger(assetId) || assetId <= 0) {
+      throw apiError(400, "assetId 不合法", "INVALID_BODY");
+    }
+    const tenantDir = path.join(deps.tenantsRoot, tenant);
+    if (!fs.existsSync(tenantDir)) throw apiError(404, "找不到 tenant", "NOT_FOUND");
+    const db = CatalogDb.open(tenantDir);
+    try {
+      const asset = db.getAssetById(assetId);
+      if (!asset || asset.tenant_id !== tenant) {
+        throw apiError(404, `找不到資產：${assetId}`, "NOT_FOUND");
+      }
+      const versions = db.listAssetVersions(assetId).map((version) => ({
+        ...version,
+        file_url: `/files/${encodeURIComponent(tenant)}/${version.file_path
+          .split("/")
+          .map(encodeURIComponent)
+          .join("/")}`,
+      }));
+      const current = db.getCurrentAssetVersion(assetId);
+      const jobs = db.listAssetJobs(assetId).slice(-20);
+      return c.json({
+        ok: true,
+        asset_id: assetId,
+        current_version_id: current?.version_id ?? null,
+        versions,
+        jobs,
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  app.post("/api/harness/v2/assets/jobs/:jobId/cancel", async (c) => {
+    const jobId = requireString(c.req.param("jobId"), "jobId");
+    const body = await readJsonBody(c);
+    const tenant = requireString(pickString(body.tenant, c.req.query("tenant")), "tenant");
+    const tenantDir = path.join(deps.tenantsRoot, tenant);
+    if (!fs.existsSync(tenantDir)) throw apiError(404, "找不到 tenant", "NOT_FOUND");
+    const db = CatalogDb.open(tenantDir);
+    try {
+      const job = db.getAssetJob(jobId);
+      if (!job || job.tenant_id !== tenant) {
+        throw apiError(404, `找不到 asset job：${jobId}`, "NOT_FOUND");
+      }
+      const cancelled = cancelAssetJob(db, jobId);
+      return c.json({ ok: true, job: cancelled });
+    } catch (error) {
+      handleAssetJobError(error);
+    } finally {
+      db.close();
+    }
   });
 
   app.post("/api/harness/v2/apply", async (c) => {

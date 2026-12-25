@@ -261,6 +261,7 @@ export function HarnessChatRail() {
     selectedCampaignId,
     selectedRoleRef,
     selectedAssetId,
+    selectedAssetTarget,
     scopeIntent,
     dataVersion,
     refreshAll,
@@ -339,6 +340,7 @@ export function HarnessChatRail() {
         ),
         rolesCount: roles.length,
         selectedAssetId,
+        assetWriteTarget: selectedAssetTarget,
       });
     },
     [
@@ -355,6 +357,7 @@ export function HarnessChatRail() {
       campaigns,
       roles,
       selectedAssetId,
+      selectedAssetTarget,
     ],
   );
   const baseScopeInput: HarnessScopeInputUi | null =
@@ -698,6 +701,7 @@ export function HarnessChatRail() {
         ...(capture.scopeInput.roleIntent ? { roleIntent: capture.scopeInput.roleIntent } : {}),
         ...(capture.scopeInput.workflowId ? { workflowId: capture.scopeInput.workflowId } : {}),
         ...(capture.scopeInput.assetId ? { assetId: capture.scopeInput.assetId } : {}),
+        ...(capture.scopeInput.writeTarget ? { writeTarget: capture.scopeInput.writeTarget } : {}),
         ...(capture.scopeInput.harnessProfileId
           ? { harnessProfileId: capture.scopeInput.harnessProfileId }
           : {}),
@@ -808,6 +812,7 @@ export function HarnessChatRail() {
         ...(capture.scopeInput.roleIntent ? { roleIntent: capture.scopeInput.roleIntent } : {}),
         ...(capture.scopeInput.workflowId ? { workflowId: capture.scopeInput.workflowId } : {}),
         ...(capture.scopeInput.assetId ? { assetId: capture.scopeInput.assetId } : {}),
+        ...(capture.scopeInput.writeTarget ? { writeTarget: capture.scopeInput.writeTarget } : {}),
         ...(capture.scopeInput.harnessProfileId
           ? { harnessProfileId: capture.scopeInput.harnessProfileId }
           : {}),

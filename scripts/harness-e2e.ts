@@ -307,6 +307,43 @@ const TINY_PNG = Buffer.from(
   "base64",
 );
 
+class E2EAssetImageAdapter {
+  readonly name = "image-e2e-mock";
+  readonly capabilities = {
+    mediaTypes: ["image/png"],
+    strategies: ["direct_image"],
+    operations: ["text_to_image", "image_edit", "variant"],
+    supportsAbortSignal: true,
+    supportsIdempotency: true,
+  };
+  calls = 0;
+  async healthCheck() {
+    return { ok: true };
+  }
+  estimateCost() {
+    return 0.02;
+  }
+  async execute(req: {
+    outputDir: string;
+    outputFileName: string;
+    width: number;
+    height: number;
+    prompt: string;
+    idempotencyKey?: string;
+  }) {
+    this.calls += 1;
+    fs.mkdirSync(req.outputDir, { recursive: true });
+    const out = path.join(req.outputDir, req.outputFileName);
+    fs.writeFileSync(out, Buffer.from(`E2E-GENERATED:${req.prompt}:${req.idempotencyKey ?? ""}`));
+    return {
+      adapter: this.name,
+      mediaUnits: 1,
+      estimatedCostUsd: 0.02,
+      outputFiles: [{ path: out, width: req.width, height: req.height, mimeType: "image/png" }],
+    };
+  }
+}
+
 function seedAssets(tenantsRoot: string, tenant: string): [string, string] {
   const tenantDir = path.join(tenantsRoot, tenant);
   fs.mkdirSync(path.join(tenantDir, "assets"), { recursive: true });
@@ -1137,6 +1174,7 @@ async function main(): Promise<void> {
     }),
   })) as unknown as typeof fetch;
 
+  const assetImageAdapter = new E2EAssetImageAdapter();
   const handle = await startUiServer({
     tenantsRoot: fixture.tenantsRoot,
     registryDir: path.join(repoRoot, "registry"),
@@ -1150,6 +1188,8 @@ async function main(): Promise<void> {
     providerModelFetcher,
     providerCenterEnv: {},
     harnessResponder: responder,
+    assetImageAdapter: assetImageAdapter as any,
+    assetJobQa: () => ({ verdict: "pass", summary: "E2E QA pass" }),
   });
 
   const executablePath = findChromiumExecutable();
@@ -1377,6 +1417,36 @@ async function main(): Promise<void> {
     );
     await shot(page, "06-assets-asset-b");
     pass("assets: 切角色／選 asset／換 asset 時 route、pin 與 server 一致且舊狀態隔離");
+
+    // F. Stage 4B：plan preview → confirm → durable job → draft version → compare/lineage。
+    const genPanel = page.locator('[data-testid="asset-generation-panel"]');
+    await genPanel.waitFor({ state: "visible", timeout: 10000 });
+    await genPanel.locator('textarea[aria-label="影像生成提示詞"]').fill("E2E 生成新版本：主體置中、品牌色");
+    await genPanel.locator("[data-asset-plan-button]").click();
+    await page.waitForSelector('[data-testid="asset-plan-preview"]', { timeout: 10000 });
+    const planText = await page.locator('[data-testid="asset-plan-preview"]').innerText();
+    assert.ok(planText.includes("預估成本"), "plan preview 缺少預估成本");
+    assert.ok(planText.includes("需確認後才呼叫生成"), "plan preview 缺少確認提示");
+    assert.equal(assetImageAdapter.calls, 0, "plan preview 不應呼叫生成 adapter");
+    await shot(page, "07-assets-plan-preview");
+
+    await genPanel.locator("[data-asset-confirm-button]").click();
+    await waitFor(async () => {
+      const text = await page.locator('[data-testid="asset-job-result"]').innerText().catch(() => "");
+      return text.includes("committed");
+    }, "asset job committed", 12000);
+    assert.equal(assetImageAdapter.calls, 1, "確認後應呼叫 adapter 一次");
+    await waitFor(
+      async () => (await genPanel.locator(".asset-version-row").count()) >= 2,
+      "version lineage rows",
+      8000,
+    );
+    const panelText = await genPanel.innerText();
+    assert.ok(panelText.includes("版本血緣"), "panel 缺少版本血緣");
+    assert.ok(panelText.includes("版本比較"), "panel 缺少版本比較");
+    assert.ok(await genPanel.locator(".asset-compare-img").count() >= 1, "缺少 compare 影像");
+    await shot(page, "08-assets-generated-version");
+    pass("assets Stage 4B: plan preview → 確認才生成 → commit draft version → lineage/compare UI");
 
     // D. console/pageerror 為 0。
     assert.equal(tracker.pageErrors.length, 0, `pageerror：${JSON.stringify(tracker.pageErrors)}`);

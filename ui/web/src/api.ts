@@ -879,6 +879,7 @@ export const api = {
       workflowId?: string;
       mode?: string;
       assetId?: string;
+      writeTarget?: { tenant?: string; brand?: string; campaignId?: string };
       harnessProfileId?: string;
     },
     signal?: AbortSignal,
@@ -894,6 +895,9 @@ export const api = {
         workflowId: query.workflowId,
         mode: query.mode,
         assetId: query.assetId,
+        writeTargetTenant: query.writeTarget?.tenant,
+        writeTargetBrand: query.writeTarget?.brand,
+        writeTargetCampaignId: query.writeTarget?.campaignId,
         harnessProfileId: query.harnessProfileId,
       })}`,
       signal ? { signal } : undefined,
@@ -904,6 +908,38 @@ export const api = {
     return request<HarnessV2ChatResponse>("/api/harness/v2/chat", {
       method: "POST",
       body: JSON.stringify(payload),
+    });
+  },
+
+  async planAssetGeneration(payload: Record<string, unknown>): Promise<Record<string, any>> {
+    return request<Record<string, any>>("/api/harness/v2/assets/plan", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async executeAssetGeneration(payload: Record<string, unknown>): Promise<Record<string, any>> {
+    return request<Record<string, any>>("/api/harness/v2/assets/execute", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async getAssetVersions(
+    tenant: string,
+    assetId: number | string,
+  ): Promise<{
+    current_version_id: string | null;
+    versions: Array<Record<string, any>>;
+    jobs: Array<Record<string, any>>;
+  }> {
+    return request(`/api/harness/v2/assets/${seg(tenant)}/${seg(String(assetId))}/versions`);
+  },
+
+  async cancelAssetJob(tenant: string, jobId: string): Promise<{ job: Record<string, any> }> {
+    return request(`/api/harness/v2/assets/jobs/${seg(jobId)}/cancel`, {
+      method: "POST",
+      body: JSON.stringify({ tenant }),
     });
   },
 
