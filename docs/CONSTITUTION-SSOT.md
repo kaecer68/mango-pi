@@ -400,7 +400,7 @@ MANGO-PI 的右側 AI 欄不同於一般無邊界對話框：
 - 拒絕 mock：config 未設定 `image_adapter` 或為 mock 時直接失敗；不把 mock 結果當真實 provider。只輸出 adapter 名稱、operations、估算成本、credential source（不印任何金鑰）、輸出檔案 bytes 與 sha256 前綴；輸出寫隔離 temp dir，結束刪除（`MANGO_ASSET_SMOKE_KEEP=1` 可保留）。
 - 指令：`MANGO_ASSET_SMOKE=1 npx tsx scripts/asset-provider-smoke.ts --confirm-paid-call --config <config.json> [--credentials <credentials.json>]`。
 - 人工 Before/After UAT 清單（需人眼確認）：選 asset → 看目前版本 → 下 instruction revise → 預覽計畫/成本 → 確認生成 → 查看 Before/After 比較、版本血緣與 draft 狀態 → 測試 regenerate、variant 16:9 → 檢查繁體中文文字／手機易讀／紅線告警 → 驗證版本回溯與成本用量；全程不得覆寫原圖。
-- 目前尚未執行：需要實際 provider 憑證與明確付費同意，本次未呼叫任何真實 provider。
+- 2026-12-25 15:27 UTC 業主明確同意後已執行一次真實冒煙：adapter `image-minimax`、估算成本 USD 0.04、media_units 1、輸出 1 個 PNG（106,798 bytes，sha256 前綴 `3ce7470faeeb`），`ok=true`；金鑰只回報來源 env，未輸出。人工 Before/After UAT 仍待業主。
 
 ### 11.16 regenerate 沿用來源 generator spec（2026-12-25）
 - `action=regenerate` 未提供 prompt 時，server 讀 current version 的 `generator_spec.prompt`；寬/高/比例未提供時也從 generator_spec fallback。若來源沒有 saved prompt且呼叫端也沒提供，回 400，不猜測、不改用 revise。
