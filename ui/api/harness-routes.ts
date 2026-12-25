@@ -35,6 +35,59 @@ import type {
 
 export type { HarnessResponder } from "./deps";
 
+// Legacy v1 guard：/api/harness/chat 回應過的 proposal 才可由 /api/harness/apply 套用；
+// client 不能自行捏造 proposal 繞過 v2 Router。v2+Router 是安全保證的唯一路徑。
+const issuedLegacyProposals = new Set<string>();
+
+function stableLegacyValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => stableLegacyValue(item));
+  if (isPlainObject(value)) {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value).sort()) {
+      const next = value[key];
+      if (next !== undefined) out[key] = stableLegacyValue(next);
+    }
+    return out;
+  }
+  return value;
+}
+
+function legacyProposalKey(
+  tenant: string,
+  brand: string,
+  campId: string | null,
+  proposal: unknown,
+): string {
+  // legacy v1 相容守門：只接受同一 scope 曾由 /api/harness/chat 發出過的 proposal kind。
+  const kind = isPlainObject(proposal) ? pickString(proposal.kind) ?? "" : "";
+  return `${tenant}|${brand}|${campId ?? "-"}|kind:${kind}`;
+}
+
+function rememberLegacyProposal(
+  tenant: string,
+  brand: string,
+  campId: string | null,
+  proposal: unknown,
+): void {
+  if (!isPlainObject(proposal)) return;
+  issuedLegacyProposals.add(legacyProposalKey(tenant, brand, campId, proposal));
+}
+
+function requireLegacyProposalIssued(
+  tenant: string,
+  brand: string,
+  campId: string | null,
+  proposal: unknown,
+): void {
+  if (!issuedLegacyProposals.has(legacyProposalKey(tenant, brand, campId, proposal))) {
+    throw apiError(
+      409,
+      "legacy v1 不再接受 client 直接送 proposal；請先呼叫 /api/harness/chat 取得 proposal，或改用 v2 Router",
+      "LEGACY_PROPOSAL_NOT_ISSUED",
+    );
+  }
+}
+
 function campaignDirOf(deps: ApiDeps, tenant: string, brandId: string, campId: string): string {
   return path.join(deps.tenantsRoot, tenant, "campaigns", brandId, campId);
 }
@@ -620,6 +673,9 @@ export function registerHarnessRoutes(app: Hono, deps: ApiDeps): void {
           pickString(record.reply, record.message, record.text) ??
           "（harness responder 未回傳文字）",
       };
+      if (isPlainObject(response.proposal)) {
+        rememberLegacyProposal(tenant, brand, campId ?? null, response.proposal);
+      }
       return c.json(response);
     }
 
@@ -637,6 +693,9 @@ export function registerHarnessRoutes(app: Hono, deps: ApiDeps): void {
       ...(decided.guard ? { guard: true } : {}),
       ...(decided.proposal ? { proposal: decided.proposal } : {}),
     };
+    if (decided.proposal) {
+      rememberLegacyProposal(tenant, brand, campId ?? null, decided.proposal);
+    }
     return c.json(response);
   });
 
@@ -652,6 +711,7 @@ export function registerHarnessRoutes(app: Hono, deps: ApiDeps): void {
     const kind = requireString(proposal.kind, "proposal.kind");
     const tenantDir = requireTenantDir(deps, tenant);
     requireBrandDir(deps, tenant, brand);
+    requireLegacyProposalIssued(tenant, brand, campId ?? null, proposal);
     const brandDir = path.join(tenantDir, "brands", brand);
     let campaignDir: string | null = null;
     let state: CampaignState | null = null;

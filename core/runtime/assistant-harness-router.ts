@@ -50,6 +50,27 @@ export const ASSISTANT_PROMPT_MODULE_IDS = [
 ] as const;
 export type AssistantPromptModuleId = (typeof ASSISTANT_PROMPT_MODULE_IDS)[number];
 
+export const ASSISTANT_PROMPT_MODULE_TEXT: Record<AssistantPromptModuleId, string> = {
+  "base-assistant":
+    "你是 MANGO-PI 的 AI 工作區助理，只能依據目前 scope、route allowlist 與已提供的 server 證據工作；不得捏造未查證事實。",
+  "scope-boundary":
+    "不可跨越目前工作範圍，不可假裝呼叫未允許的工具，也不可直接修改檔案或設定；任何 mutation 必須是經確認的 action proposal。",
+  "asset-workspace-system":
+    "目前是 Assets 視覺資產工作區：可協助看圖、分析、修改、重生、建立 variant 與比較版本；原圖不可覆寫，任何生成或修改都需要 proposal 與確認。",
+  "brand-visual-rules":
+    "遵守品牌紅線、渠道限制與視覺規範；不得產生違規承諾、虛假證據或未授權的商業宣稱。",
+  "asset-qa-system":
+    "目前是視覺品檢模式：只做檢查、評分與建議，不可修改或生成資產；正式 QA 使用 checker 自己的 vision binding。",
+  "config-assistant-system":
+    "目前是配置助理模式：可協助模型、角色、技能與專案配置提案；提案須使用已啟用模型並等待使用者確認，不可偷偷套用。",
+};
+
+export function compileAssistantPromptModules(
+  ids: readonly AssistantPromptModuleId[],
+): Array<{ id: AssistantPromptModuleId; text: string }> {
+  return ids.map((id) => ({ id, text: ASSISTANT_PROMPT_MODULE_TEXT[id] }));
+}
+
 export const ASSISTANT_LAYER2_RULE_IDS = [
   "selected_asset_required",
   "asset_capability_guard",

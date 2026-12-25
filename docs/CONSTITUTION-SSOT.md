@@ -334,3 +334,14 @@ MANGO-PI 的右側 AI 欄不同於一般無邊界對話框：
 - 過渡安全：`revise_asset`／`regenerate_asset`／`create_asset_variant`／`update_asset_metadata` 已加入型別與 Layer 0 能力表，但尚未實作執行器前，proposal validation 一律回 `ASSET_PROPOSAL_NOT_IMPLEMENTED`（501），不得假裝成功。
 - 測試：`tests/harness-router.test.ts`（Layer 0 Assets matrix、profile 選擇、Layer 2 capability/Pi gate、checker readonly、explicit profile fail closed、fingerprint canonical、property subset checks）；全量 50 files / 407 tests 通過。
 - 下一階段：Stage 2 responder/tool executor/prompt/apply binding 與 legacy v1 守門。
+
+
+### 11.9 Stage 2 實作對應（2026-12-25）
+- Route 整合：`GET /api/harness/v2/context` 回傳 `resolved_route`、`available_profiles`；`/chat` 與 `/apply` 每次由 server 以同一 scope + `harnessProfileId` 選擇意圖重新解析 route，不信任前端 route。
+- Snapshot 與 prompt 一律使用最終 route：`allowed_tools`／`allowed_proposal_kinds`／`advisory_only`／quick prompts 來自 resolved route；assistant prompt 只消費編譯後的 prompt modules、route skills、tools 與 proposal allowlist，不再隱式 union 角色 `active_skills`。
+- Prompt 預算：安全段、route allowlist、硬邊界、輸出 schema 永不截斷；超限先減 history、再移除低優先 optional 模組；仍超限則 fail closed（`PROMPT_BUDGET_EXCEEDED`）。
+- Proposal／pending 綁定：proposal 與 pending 保存 `profileId`、`profileRevision`、`routeFingerprint`、`sourceScope`、`writeTarget`；apply 前重解析並比對，route/profile/能力/上下文變更回 `ROUTE_STALE`；成功後純冪等回放才可豁免重跑。
+- Server-side tool executor：`core/runtime/assistant-tools.ts` 只執行 route.tools 內的 tool；`inspect_asset`／`compare_asset` 由 server 讀 tenant CatalogDb、不暴露 file_path；`analyze_visual` 在 Stage 4 實作前明確回 `ASSISTANT_TOOL_NOT_IMPLEMENTED`（501），不得假裝看圖。
+- Offline guard：`deterministicGuardV2` 已 scope-aware；Assets 明確改圖需求不再被劫持成 S3 導流；只有帶流量歸因證據且非 Assets scope 才做導流防呆。
+- Legacy v1：`/api/harness/apply` 不接受 client 自行捏造未由 `/api/harness/chat` 在同一 scope 發出的 proposal kind（409 `LEGACY_PROPOSAL_NOT_ISSUED`）；正式安全保證仍以 v2 Router 為準。
+- 測試：`tests/harness-router-stage2.test.ts` 覆蓋 tool executor、route-aware prompt、安全預算 fail closed、context route/available profiles、proposal binding/ROUTE_STALE、legacy guard；全量 51 files / 412 tests 通過。

@@ -1,0 +1,151 @@
+/**
+ * Assistant server-side tool executor（Stage 2 邊界）
+ *
+ * - 只有 route.tools 明確允許的 tool 才能執行。
+ * - 前端不能傳 file_path / base64 / URL；server 以 asset id 查 CatalogDb。
+ * - Stage 2 先實作唯讀 asset metadata tools；analyze_visual 的 image attachment 在 Stage 4。
+ */
+import path from "node:path";
+import { CatalogDb, type AssetRecord } from "../db/catalog-db";
+import { HARNESS_TOOL_IDS, type HarnessToolId } from "../../shared/harness-scope";
+import type { AssistantResolvedRoute } from "./assistant-harness-router";
+
+export class AssistantToolError extends Error {
+  readonly code: string;
+  readonly statusCode: number;
+  constructor(code: string, message: string, statusCode = 400) {
+    super(message);
+    this.name = "AssistantToolError";
+    this.code = code;
+    this.statusCode = statusCode;
+  }
+}
+
+export interface ExecuteAssistantToolInput {
+  route: AssistantResolvedRoute;
+  tool: string;
+  args?: Record<string, unknown>;
+  tenantsRoot: string;
+}
+
+export interface AssistantToolExecutionResult {
+  ok: true;
+  tool: HarnessToolId;
+  result: Record<string, unknown>;
+}
+
+function summarizeAsset(asset: AssetRecord): Record<string, unknown> {
+  return {
+    asset_id: String(asset.id),
+    tenant_id: asset.tenant_id,
+    brand_id: asset.brand_id,
+    campaign_id: asset.campaign_id ?? null,
+    brief_id: asset.brief_id ?? null,
+    media_type: asset.media_type,
+    asset_type: asset.asset_type ?? null,
+    aspect_ratio: asset.aspect_ratio ?? null,
+    width: asset.width ?? null,
+    height: asset.height ?? null,
+    duration_sec: asset.duration_sec ?? null,
+    status: asset.status,
+    commercial_cleared: Boolean(asset.commercial_cleared),
+    vlm_tags: asset.vlm_tags,
+    sha256: asset.sha256,
+    lineage_keys: Object.keys(asset.lineage ?? {}),
+    created_at: asset.created_at,
+  };
+}
+
+function requireAssetId(value: unknown, label = "asset_id"): string {
+  if (typeof value === "number" && Number.isInteger(value) && value > 0) return String(value);
+  if (typeof value === "string" && value.trim()) return value.trim();
+  throw new AssistantToolError("INVALID_TOOL_ARGS", `${label} 必填`);
+}
+
+function openTenantCatalog(tenantsRoot: string, tenantId: string): CatalogDb {
+  if (!tenantId) {
+    throw new AssistantToolError("TOOL_CONTEXT_MISSING", "route 缺少 tenant scope", 409);
+  }
+  return CatalogDb.open(path.join(tenantsRoot, tenantId));
+}
+
+function loadVisibleAsset(db: CatalogDb, tenantId: string, assetId: string): AssetRecord {
+  const numeric = Number(assetId);
+  if (!Number.isInteger(numeric) || numeric <= 0) {
+    throw new AssistantToolError("ASSET_NOT_FOUND", `找不到資產：${assetId}`, 404);
+  }
+  const asset = db.getAssetById(numeric);
+  if (!asset || asset.tenant_id !== tenantId) {
+    throw new AssistantToolError("ASSET_NOT_FOUND", `找不到或無權限的資產：${assetId}`, 404);
+  }
+  return asset;
+}
+
+export async function executeAssistantTool(
+  input: ExecuteAssistantToolInput,
+): Promise<AssistantToolExecutionResult> {
+  const { route, tenantsRoot } = input;
+  const tool = input.tool as HarnessToolId;
+  if (!(HARNESS_TOOL_IDS as readonly string[]).includes(tool)) {
+    throw new AssistantToolError("INVALID_TOOL", `未知 tool：${input.tool}`);
+  }
+  if (!route.tools.includes(tool)) {
+    throw new AssistantToolError(
+      "TOOL_NOT_ALLOWED",
+      `tool ${tool} 不在此 Harness route 的允許清單`,
+      403,
+    );
+  }
+  const args = input.args ?? {};
+  const tenantId = route.source_scope?.tenantId ?? "";
+  if (tool === "inspect_asset") {
+    const assetId = requireAssetId(args.asset_id ?? args.assetId);
+    if (route.source_scope?.assetId && route.source_scope.assetId !== assetId) {
+      throw new AssistantToolError(
+        "ASSET_NOT_IN_SCOPE",
+        "inspect_asset 只能讀取目前 scope 解析的 asset；其他資產請先重新選取 scope",
+        403,
+      );
+    }
+    const db = openTenantCatalog(tenantsRoot, tenantId);
+    try {
+      const asset = loadVisibleAsset(db, tenantId, assetId);
+      return { ok: true, tool, result: summarizeAsset(asset) };
+    } finally {
+      db.close();
+    }
+  }
+  if (tool === "compare_asset") {
+    const rawIds = Array.isArray(args.asset_ids)
+      ? args.asset_ids
+      : Array.isArray(args.assetIds)
+        ? args.assetIds
+        : [];
+    const assetIds = [...new Set(rawIds.map((item) => requireAssetId(item)))];
+    if (assetIds.length < 1 || assetIds.length > 5) {
+      throw new AssistantToolError("INVALID_TOOL_ARGS", "compare_asset 需要 1–5 個 asset id");
+    }
+    const db = openTenantCatalog(tenantsRoot, tenantId);
+    try {
+      const summaries = assetIds.map((id) => summarizeAsset(loadVisibleAsset(db, tenantId, id)));
+      return {
+        ok: true,
+        tool,
+        result: {
+          count: summaries.length,
+          assets: summaries,
+        },
+      };
+    } finally {
+      db.close();
+    }
+  }
+  if (tool === "analyze_visual") {
+    throw new AssistantToolError(
+      "ASSISTANT_TOOL_NOT_IMPLEMENTED",
+      "analyze_visual 的 image attachment / vision 流程在 Stage 4 實作；目前不得假裝看圖或生成結果。",
+      501,
+    );
+  }
+  throw new AssistantToolError("ASSISTANT_TOOL_NOT_IMPLEMENTED", `tool ${tool} 尚未實作`, 501);
+}

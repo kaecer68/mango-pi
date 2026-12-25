@@ -33,6 +33,8 @@ import {
   type HarnessProposalKind,
   type HarnessScopeFacts,
   type HarnessScopeInput,
+  type HarnessSourceScope,
+  type HarnessWriteTarget,
   type HarnessWriteTargetInput,
   type ResolvedHarnessScope,
 } from "../../shared/harness-scope";
@@ -42,6 +44,15 @@ import { buildProviderCenterSnapshot, updateModelSlots } from "../../core/runtim
 import { normalizeModelBinding } from "../../shared/model-binding";
 import { loadEffectivePipeline, loadEffectiveRoleProfile } from "../../core/engine/override-resolver";
 import { CatalogDb } from "../../core/db/catalog-db";
+import {
+  AssistantHarnessRouterError,
+  availableAssistantProfiles,
+  loadAssistantHarnessRegistry,
+  resolveAssistantHarnessRoute,
+  type AssistantHarnessRegistry,
+  type AssistantResolvedRoute,
+  type AssistantRouterContext,
+} from "../../core/runtime/assistant-harness-router";
 import { resolveEffectiveHarness } from "../../core/runtime/harness-assembler";
 import { sha256Text } from "../../core/runtime/yaml-guard";
 import { unifiedDiff } from "../../core/runtime/unified-diff";
@@ -281,6 +292,119 @@ function configDefaultModelAlias(deps: ApiDeps): string | null {
   }
 }
 
+let cachedHarnessRegistry: { registryDir: string; registry: AssistantHarnessRegistry } | null = null;
+
+function assistantRegistryFor(deps: ApiDeps): AssistantHarnessRegistry {
+  if (cachedHarnessRegistry?.registryDir === deps.registryDir) {
+    return cachedHarnessRegistry.registry;
+  }
+  const registry = loadAssistantHarnessRegistry(deps.registryDir);
+  cachedHarnessRegistry = { registryDir: deps.registryDir, registry };
+  return registry;
+}
+
+function buildAssistantRouterContext(
+  deps: ApiDeps,
+  scope: ResolvedHarnessScope,
+  facts: GatheredFacts,
+): AssistantRouterContext {
+  const assistantView = assistantModelViewFor(deps);
+  const brandDir =
+    scope.brand && facts.tenantDir
+      ? path.join(facts.tenantDir, "brands", scope.brand)
+      : null;
+  let brandRulesDigest: string | null = null;
+  if (brandDir) {
+    try {
+      const brandFile = path.join(brandDir, "brand.yaml");
+      if (fs.existsSync(brandFile)) {
+        brandRulesDigest = sha256Text(fs.readFileSync(brandFile, "utf8"));
+      }
+    } catch {
+      brandRulesDigest = null;
+    }
+  }
+  let piBaseGates = { image_generation: true, vlm_visual_qa: true, step_budget_guard: true };
+  if (brandDir) {
+    try {
+      const effective = resolveEffectiveHarness(deps.registryDir, facts.tenantDir!, brandDir);
+      piBaseGates = {
+        image_generation: effective.capabilities.image_generation !== false,
+        vlm_visual_qa: effective.capabilities.vlm_visual_qa !== false,
+        step_budget_guard: effective.capabilities.step_budget_guard !== false,
+      };
+    } catch {
+      // 無效底座設定由既有 snapshot 警告處理。
+    }
+  }
+  let adapterId: string | null = null;
+  try {
+    const config = loadMktConfig(deps.configPath);
+    adapterId = pickString((config as unknown as Record<string, unknown>).image_adapter) ?? null;
+  } catch {
+    adapterId = null;
+  }
+  return {
+    assistant_vision: assistantView.configured && assistantView.vision_ready === true,
+    // Stage 2：RenderAdapter 尚未有統一 capabilities declaration；先不假裝支援生成。
+    adapter_operations: [],
+    pi_base_gates: piBaseGates,
+    brand_rules_digest: brandRulesDigest,
+    assistant_model_digest: assistantView.configured
+      ? `${assistantView.provider}/${assistantView.model}/${assistantView.thinking ?? "off"}`
+      : null,
+    adapter_id: adapterId,
+    extra_facts_digest: null,
+  };
+}
+
+function readRequestedProfileId(source: Record<string, unknown>): string | null {
+  return pickString(source.harnessProfileId, source.harness_profile_id, source.profileId) ?? null;
+}
+
+function resolveRouteForRequest(
+  deps: ApiDeps,
+  scope: ResolvedHarnessScope,
+  facts: GatheredFacts,
+  requestedProfileId: string | null,
+): AssistantResolvedRoute {
+  try {
+    return resolveAssistantHarnessRoute({
+      scope,
+      registry: assistantRegistryFor(deps),
+      requestedProfileId,
+      context: buildAssistantRouterContext(deps, scope, facts),
+    });
+  } catch (error) {
+    if (error instanceof AssistantHarnessRouterError) {
+      throw apiError(error.statusCode, error.message, error.code);
+    }
+    throw error;
+  }
+}
+
+function routeScopeView(
+  scope: ResolvedHarnessScope,
+  route: AssistantResolvedRoute,
+): ResolvedHarnessScope {
+  return {
+    ...scope,
+    allowedTools: route.tools,
+    allowedProposalKinds: route.proposal_kinds,
+    advisoryOnly: route.advisory_only,
+  };
+}
+
+function profileSummaries(deps: ApiDeps, scope: ResolvedHarnessScope) {
+  return availableAssistantProfiles(scope, assistantRegistryFor(deps)).map((profile) => ({
+    id: profile.id,
+    name: profile.name,
+    description: profile.description,
+    profile_revision: profile.profile_revision,
+    priority: profile.priority,
+  }));
+}
+
 function resolveScopeForRequest(
   deps: ApiDeps,
   input: HarnessScopeInput,
@@ -441,7 +565,12 @@ function roleExecutionModelFor(
   };
 }
 
-function buildV2Snapshot(deps: ApiDeps, scope: ResolvedHarnessScope, facts: GatheredFacts): HarnessSnapshotV2 {
+function buildV2Snapshot(
+  deps: ApiDeps,
+  scope: ResolvedHarnessScope,
+  facts: GatheredFacts,
+  route?: AssistantResolvedRoute,
+): HarnessSnapshotV2 {
   const brandDir =
     scope.brand && facts.tenantDir
       ? path.join(facts.tenantDir, "brands", scope.brand)
@@ -462,7 +591,7 @@ function buildV2Snapshot(deps: ApiDeps, scope: ResolvedHarnessScope, facts: Gath
   } else if (scope.page === "setup") {
     roleName = "系統設定助理";
   } else if (scope.page === "assets") {
-    roleName = "素材庫助理（唯讀）";
+    roleName = "素材庫助理";
   }
   const lockedTruths =
     brandDir && scope.brand
@@ -523,11 +652,14 @@ function buildV2Snapshot(deps: ApiDeps, scope: ResolvedHarnessScope, facts: Gath
     ...(activeHarnessPreset ? { active_harness_preset: activeHarnessPreset } : {}),
     ...(harnessScope ? { harness_scope: harnessScope } : {}),
     ...(enabledCapabilities ? { enabled_capabilities: enabledCapabilities } : {}),
-    allowed_tools: scope.allowedTools,
-    allowed_proposal_kinds: scope.allowedProposalKinds,
-    available_actions: scope.availableActions,
-    advisory_only: scope.advisoryOnly,
-    quick_prompts: quickPromptsForScope(scope),
+    allowed_tools: route?.tools ?? scope.allowedTools,
+    allowed_proposal_kinds: route?.proposal_kinds ?? scope.allowedProposalKinds,
+    available_actions: route ? [...route.proposal_kinds] : scope.availableActions,
+    advisory_only: route?.advisory_only ?? scope.advisoryOnly,
+    quick_prompts: quickPromptsForScope({
+      ...scope,
+      allowedProposalKinds: route?.proposal_kinds ?? scope.allowedProposalKinds,
+    }),
   };
 }
 
@@ -1084,16 +1216,42 @@ function deterministicGuardV2(
   const trimmed = message.trim();
   if (!trimmed) return null;
 
-  if (/改圖|重畫|重做圖|換圖/.test(trimmed) || (/沒流量|沒有流量|流量.{0,4}(差|低|少|沒|不足)|沒曝光|沒有人看|無人看/.test(trimmed) && /畫|圖|素材|視覺/.test(trimmed))) {
+  const imageEditRequest = /改圖|重畫|重做圖|換圖/.test(trimmed);
+  const trafficWithVisual = /沒流量|沒有流量|流量.{0,4}(差|低|少|沒|不足)|沒曝光|沒有人看|無人看/.test(trimmed) && /畫|圖|素材|視覺/.test(trimmed);
+  if (imageEditRequest || trafficWithVisual) {
+    if (scope.page === "assets") {
+      const canMutateAsset = scope.allowedProposalKinds.some(
+        (kind) =>
+          kind === "revise_asset" ||
+          kind === "regenerate_asset" ||
+          kind === "create_asset_variant",
+      );
+      if (canMutateAsset && !trafficWithVisual) {
+        // Assets 的明確改圖需求交由 responder / Stage 4 執行流程處理，offline guard 不改寫成 S3。
+        return null;
+      }
+      return {
+        guard: true,
+        reply:
+          "目前這個 Assets scope 沒有可用的影像修改／生成能力（或缺少 image adapter / write target）。離線規則不會把改圖需求改寫成 S3 導流；請先確認資產、美術設計角色、協作模式與模型能力。",
+      };
+    }
+    if (trafficWithVisual) {
+      return {
+        guard: true,
+        reply:
+          "先別急著重畫素材：若曝光或流量不足，問題多半在上游導流與受眾切角。已阻擋把問題錯怪到視覺下游，並提議回到 S3 補強導流切角。",
+        kind: "route_s3_traffic",
+        payload: {
+          hook: `針對目前受眾重寫一組導流切角：${trimmed.slice(0, 80)}`,
+          reason: trimmed,
+        },
+      };
+    }
     return {
       guard: true,
       reply:
-        "先別急著重畫素材：若曝光或流量不足，問題多半在上游導流與受眾切角。已阻擋把問題錯怪到視覺下游，並提議回到 S3 補強導流切角。",
-      kind: "route_s3_traffic",
-      payload: {
-        hook: `針對目前受眾重寫一組導流切角：${trimmed.slice(0, 80)}`,
-        reason: trimmed,
-      },
+        "改圖需求應在 Assets + 美術設計的視覺資產工作區處理；目前這個工作範圍沒有影像修改工具，請切換到正確 scope，我不會把它改寫成 S3 導流。",
     };
   }
   if (/高級一點|質感好一點|高級感|更有質感|質感提升|大氣一點|再高級|高級|質感/.test(trimmed)) {
@@ -1236,6 +1394,11 @@ interface PendingProposal {
   proposalId: string;
   createdAt: number;
   scopeKey: string;
+  profileId: string;
+  profileRevision: number;
+  routeFingerprint: string;
+  sourceScope: HarnessSourceScope;
+  writeTarget?: HarnessWriteTarget;
   kind: HarnessProposalKind;
   target: HarnessProposalTargetV2;
   payload: Record<string, unknown>;
@@ -1576,11 +1739,14 @@ export function registerHarnessV2Routes(app: Hono, deps: ApiDeps): void {
       throw error;
     }
     const { scope, facts } = resolved;
-    const snapshot = buildV2Snapshot(deps, scope, facts);
+    const route = resolveRouteForRequest(deps, scope, facts, readRequestedProfileId(query));
+    const snapshot = buildV2Snapshot(deps, scope, facts, route);
     const response: HarnessV2ContextResponse = {
       ok: true,
       scope: scope as unknown as HarnessScopeV2,
       snapshot,
+      resolved_route: route as unknown as import("../../shared/types").AssistantRouteView,
+      available_profiles: profileSummaries(deps, scope),
       contextKey: computeContextKey(scope, facts),
       responderMode: deps.harnessResponder ? "model" : "offline_rules",
     };
@@ -1592,6 +1758,7 @@ export function registerHarnessV2Routes(app: Hono, deps: ApiDeps): void {
     requireScopeVersion(body);
     const sourceScope = requireSourceScope(body);
     const input = readScopeInput(body);
+    const requestedProfileId = readRequestedProfileId(body);
     const message = requireString(body.message, "message");
     if (message.length > MAX_COPY_CHARS * 2) {
       throw apiError(400, "message 超過長度上限", "INVALID_BODY");
@@ -1611,14 +1778,16 @@ export function registerHarnessV2Routes(app: Hono, deps: ApiDeps): void {
     const contextKey = computeContextKey(scope, facts);
     assertContextKeyFresh(body, contextKey);
 
-    const snapshot = buildV2Snapshot(deps, scope, facts);
+    const route = resolveRouteForRequest(deps, scope, facts, requestedProfileId);
+    const routedScope = routeScopeView(scope, route);
+    const snapshot = buildV2Snapshot(deps, routedScope, facts, route);
     let reply = "";
     let guard = false;
     let proposal: HarnessProposalV2 | undefined;
     let responderMode: "model" | "offline_rules" = deps.harnessResponder ? "model" : "offline_rules";
     let errorNote: string | undefined;
 
-    const guardDecision = deterministicGuardV2(message, scope, facts);
+    const guardDecision = deterministicGuardV2(message, routedScope, facts);
     const runGuard = (): GuardDecision =>
       guardDecision ?? {
         reply: `已收到 ${snapshot.role_name}的訊息；目前沒有可執行提案，請補充具體目標或數據。`,
@@ -1640,7 +1809,8 @@ export function registerHarnessV2Routes(app: Hono, deps: ApiDeps): void {
           brand: scope.brand,
           message,
           mode: scope.mode,
-          scope,
+          scope: routedScope,
+          harness_route: route,
           harness: snapshot,
           current_assistant_model: snapshot.assistant_model ?? null,
           current_role_model: snapshot.role_execution_model ?? null,
@@ -1656,7 +1826,7 @@ export function registerHarnessV2Routes(app: Hono, deps: ApiDeps): void {
         if (record.guard === true) guard = true;
         const rawProposal = isPlainObject(record.proposal) ? record.proposal : undefined;
         if (rawProposal) {
-          const built = tryBuildProposal(deps, scope, rawProposal);
+          const built = tryBuildProposal(deps, routedScope, rawProposal, route);
           if (built.ok) {
             proposal = built.proposal;
           } else {
@@ -1674,7 +1844,7 @@ export function registerHarnessV2Routes(app: Hono, deps: ApiDeps): void {
         reply = guardFallback.guard ? guardFallback.reply : errorMessage;
         guard = guardFallback.guard === true;
         if (guardFallback.kind && guardFallback.payload) {
-          const built = tryBuildProposal(deps, scope, { kind: guardFallback.kind, payload: guardFallback.payload });
+          const built = tryBuildProposal(deps, routedScope, { kind: guardFallback.kind, payload: guardFallback.payload }, route);
           if (built.ok) proposal = built.proposal;
         }
         errorNote = errorMessage;
@@ -1684,7 +1854,7 @@ export function registerHarnessV2Routes(app: Hono, deps: ApiDeps): void {
       reply = decided.reply;
       guard = decided.guard === true;
       if (decided.kind && decided.payload) {
-        const built = tryBuildProposal(deps, scope, { kind: decided.kind, payload: decided.payload });
+        const built = tryBuildProposal(deps, routedScope, { kind: decided.kind, payload: decided.payload }, route);
         if (built.ok) {
           proposal = built.proposal;
         } else {
@@ -1696,6 +1866,7 @@ export function registerHarnessV2Routes(app: Hono, deps: ApiDeps): void {
     const response: HarnessV2ChatResponse = {
       ok: true,
       scope: scope as unknown as HarnessScopeV2,
+      resolved_route: route as unknown as import("../../shared/types").AssistantRouteView,
       contextKey,
       responderMode,
       reply,
@@ -1715,6 +1886,7 @@ export function registerHarnessV2Routes(app: Hono, deps: ApiDeps): void {
       throw apiError(400, "target 必填（discriminated union 物件）", "INVALID_BODY");
     }
     const input = readScopeInput(body);
+    const requestedProfileId = readRequestedProfileId(body);
 
     let resolved: ReturnType<typeof resolveScopeForRequest>;
     try {
@@ -1753,8 +1925,16 @@ export function registerHarnessV2Routes(app: Hono, deps: ApiDeps): void {
       };
       return c.json(replay);
     }
-    if (!scope.allowedProposalKinds.includes(pending.kind)) {
-      throw apiError(409, `此 scope 不允許套用 kind=${pending.kind}`, "PROPOSAL_NOT_ALLOWED");
+    const route = resolveRouteForRequest(deps, scope, facts, requestedProfileId);
+    if (pending.routeFingerprint !== route.fingerprint) {
+      throw apiError(
+        409,
+        "proposal 綁定的 Harness route 已更新（profile/能力/上下文不同），請重新產生提案",
+        "ROUTE_STALE",
+      );
+    }
+    if (!route.proposal_kinds.includes(pending.kind)) {
+      throw apiError(409, `此 route 不允許套用 kind=${pending.kind}`, "PROPOSAL_NOT_ALLOWED");
     }
     assertContextKeyFresh(body, computeContextKey(scope, facts));
     const target = validateTargetAgainstScope(deps, scope, pending.kind, body.target as Record<string, unknown>);
@@ -1784,13 +1964,14 @@ function tryBuildProposal(
   deps: ApiDeps,
   scope: ResolvedHarnessScope,
   raw: Record<string, unknown>,
+  route: AssistantResolvedRoute,
 ): { ok: true; proposal: HarnessProposalV2 } | { ok: false; reason: string } {
   const kind = pickString(raw.kind) as HarnessProposalKind | undefined;
   if (!kind || !(kind in PAYLOAD_KEYS)) {
     return { ok: false, reason: "proposal.kind 不在能力表" };
   }
-  if (!scope.allowedProposalKinds.includes(kind)) {
-    return { ok: false, reason: `kind=${kind} 超出此 scope 能力` };
+  if (!route.proposal_kinds.includes(kind)) {
+    return { ok: false, reason: `kind=${kind} 超出此 route 能力` };
   }
   const payload = normalizeResponderPayload(kind, raw);
   try {
@@ -1807,6 +1988,9 @@ function tryBuildProposal(
     const proposal: HarnessProposalV2 = {
       proposalId,
       kind,
+      profileId: route.profile_id,
+      profileRevision: route.profile_revision,
+      routeFingerprint: route.fingerprint,
       title: pickString(raw.title) ?? kind,
       description: pickString(raw.description) ?? "",
       sourceScope: scope as unknown as HarnessScopeV2,
@@ -1817,6 +2001,11 @@ function tryBuildProposal(
     storePendingProposal({
       proposalId,
       scopeKey: scope.scopeKey,
+      profileId: route.profile_id,
+      profileRevision: route.profile_revision,
+      routeFingerprint: route.fingerprint,
+      sourceScope: scope.sourceScope,
+      ...(scope.writeTarget ? { writeTarget: scope.writeTarget } : {}),
       kind,
       target,
       payload,

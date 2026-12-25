@@ -165,7 +165,7 @@ describe("Harness v2 API", () => {
 
     const assets = await getContext(app, { tenant: "demo-tenant", page: "/assets" });
     expect(assets.status).toBe(200);
-    expect(assets.body.snapshot.role_name).toContain("唯讀");
+    expect(assets.body.snapshot.role_name).toContain("素材庫助理");
   });
 
   it("chat：sourceScope 不符 → 409 SCOPE_MISMATCH；偽造 contextKey → 409 STALE_CONTEXT", async () => {

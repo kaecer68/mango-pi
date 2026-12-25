@@ -1666,6 +1666,52 @@ import type {
   ModelAliasSource,
 } from "./harness-scope";
 
+export interface AssistantRouteWarningView {
+  code: string;
+  message: string;
+  severity: "info" | "warn" | "block";
+}
+
+export interface AssistantRouteDeniedView {
+  capability: string;
+  reason: string;
+}
+
+export interface AssistantRouteView {
+  route_id: string;
+  profile_id: string;
+  profile_revision: number;
+  profile_name: string;
+  source: "auto" | "user_selected";
+  scope_key: string;
+  source_scope?: HarnessSourceScope;
+  write_target?: HarnessWriteTarget;
+  layers: Array<"scope" | "profile" | "context" | "pi_base">;
+  advisory_only: boolean;
+  modules: string[];
+  skills: string[];
+  tools: HarnessToolId[];
+  proposal_kinds: HarnessProposalKind[];
+  prompt_modules: string[];
+  constraints: {
+    max_prompt_tokens: number;
+    require_confirmation_for_mutation: boolean;
+    no_destructive_overwrite: boolean;
+  };
+  explain: Array<{ layer: string; rule_id: string; result: string; input_digest: string }>;
+  warnings: AssistantRouteWarningView[];
+  denied: AssistantRouteDeniedView[];
+  fingerprint: string;
+}
+
+export interface AssistantProfileSummaryView {
+  id: string;
+  name: string;
+  description: string;
+  profile_revision: number;
+  priority: number;
+}
+
 export interface HarnessScopeInputV2 {
   tenant: string;
   brand?: string;
@@ -1678,6 +1724,7 @@ export interface HarnessScopeInputV2 {
   mode?: string;
   assetId?: string;
   writeTarget?: HarnessWriteTargetInput;
+  harnessProfileId?: string;
 }
 
 export interface HarnessScopeV2 {
@@ -1764,6 +1811,9 @@ export interface HarnessProposalV2 {
   /** server 核發，模型不可偽造；apply v2 必填。 */
   proposalId: string;
   kind: HarnessProposalKind;
+  profileId?: string;
+  profileRevision?: number;
+  routeFingerprint?: string;
   title: string;
   description: string;
   sourceScope: HarnessScopeV2;
@@ -1825,6 +1875,8 @@ export interface HarnessV2ContextResponse {
   ok: true;
   scope: HarnessScopeV2;
   snapshot: HarnessSnapshotV2;
+  resolved_route?: AssistantRouteView;
+  available_profiles?: AssistantProfileSummaryView[];
   /** stale detector（非授權）：由 scopeKey + 資料指紋雜湊而得。 */
   contextKey: string;
   responderMode: "model" | "offline_rules";
@@ -1842,6 +1894,7 @@ export interface HarnessV2ChatRequest {
   mode?: string;
   assetId?: string;
   writeTarget?: HarnessWriteTargetInput;
+  harnessProfileId?: string;
   message: string;
   /** 僅限 user/assistant 純文字；untrusted data，不參與授權或 apply。 */
   history?: Array<{ role: string; content: string }>;
@@ -1853,6 +1906,7 @@ export interface HarnessV2ChatRequest {
 export interface HarnessV2ChatResponse {
   ok: true;
   scope: HarnessScopeV2;
+  resolved_route?: AssistantRouteView;
   contextKey: string;
   responderMode: "model" | "offline_rules";
   reply: string;
@@ -1875,6 +1929,7 @@ export interface HarnessV2ApplyRequest {
   mode?: string;
   assetId?: string;
   writeTarget?: HarnessWriteTargetInput;
+  harnessProfileId?: string;
   sourceScope: HarnessScopeV2;
   contextKey?: string;
   /** server 於 chat 核發；同 process 重試同 proposalId 回同結果。 */
