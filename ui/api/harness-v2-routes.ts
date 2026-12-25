@@ -417,7 +417,7 @@ function buildV2Snapshot(deps: ApiDeps, scope: ResolvedHarnessScope, facts: Gath
       : [];
   const hardBoundaries = brandDir ? collectHardBoundaries(brandDir, profile) : ["不得捏造未查證事實或對外承諾"];
   let activeHarnessPreset: string | undefined;
-  let harnessScope: "engine" | "tenant" | "brand" | undefined;
+  let harnessScope: "engine" | "tenant" | "brand" | "campaign" | undefined;
   let enabledCapabilities: string[] | undefined;
   if (brandDir) {
     try {

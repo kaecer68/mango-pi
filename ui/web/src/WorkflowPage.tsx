@@ -115,6 +115,8 @@ export function WorkflowPage() {
     setSelectedStageId,
     setSelectedRoleRef,
     setHarnessWorkflowIntent,
+    selectedWorkflowId,
+    setSelectedWorkflowId,
     dataVersion,
   } = useWorkspace();
   const [data, setData] = useState<WorkflowsResponse | null>(null);
@@ -123,11 +125,10 @@ export function WorkflowPage() {
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<"pipeline" | "loops">("pipeline");
   const [preset, setPreset] = useState("full");
-  const [workflowId, setWorkflowId] = useState("");
 
   useEffect(() => {
-    setHarnessWorkflowIntent(workflowId || null, selectedStageId || null);
-  }, [workflowId, selectedStageId, setHarnessWorkflowIntent]);
+    setHarnessWorkflowIntent(selectedWorkflowId || null, selectedStageId || null);
+  }, [selectedWorkflowId, selectedStageId, setHarnessWorkflowIntent]);
   const [planResp, setPlanResp] = useState<EditorialPlanResponse | null>(null);
   const [planDraft, setPlanDraft] = useState<EditorialPlanDto | null>(null);
   const [planLoading, setPlanLoading] = useState(false);
@@ -151,9 +152,9 @@ export function WorkflowPage() {
       .then((res) => {
         if (cancelled) return;
         setData(res);
-        if (!workflowId && res.workflows?.length) {
+        if (!selectedWorkflowId && res.workflows?.length) {
           const full = res.workflows.find((w) => w.id === "full-launch") ?? res.workflows[0];
-          setWorkflowId(full?.id ?? "");
+          setSelectedWorkflowId(full?.id ?? "");
         }
       })
       .catch((caught) => {
@@ -165,7 +166,7 @@ export function WorkflowPage() {
     return () => {
       cancelled = true;
     };
-  }, [selectedTenantId, dataVersion]);
+  }, [selectedTenantId, selectedWorkflowId, setSelectedWorkflowId, dataVersion]);
 
   useEffect(() => {
     if (!selectedTenantId) {
@@ -219,7 +220,7 @@ export function WorkflowPage() {
   }, [tab, selectedTenantId, selectedBrandId, dataVersion]);
 
   const workflows = data?.workflows ?? [];
-  const activeWorkflow = workflows.find((w) => w.id === workflowId) ?? workflows[0] ?? null;
+  const activeWorkflow = workflows.find((w) => w.id === selectedWorkflowId) ?? workflows[0] ?? null;
   const currentPreset = PRESETS.find((p) => p.id === preset) ?? PRESETS[0]!;
 
   const roleByRef = useMemo(() => {
@@ -271,9 +272,9 @@ export function WorkflowPage() {
   const presetAction = (id: string) => {
     setPreset(id);
     if (id === "lite" && workflows.some((w) => w.id === "quick-campaign")) {
-      setWorkflowId("quick-campaign");
+      setSelectedWorkflowId("quick-campaign");
     } else if (id === "full" && workflows.some((w) => w.id === "full-launch")) {
-      setWorkflowId("full-launch");
+      setSelectedWorkflowId("full-launch");
     }
   };
 
@@ -349,11 +350,13 @@ export function WorkflowPage() {
           {harnessInfo && (
             <span className="pill">
               {`Pi 底座：${harnessInfo.effective.preset_name}（${
-                harnessInfo.effective.source_scope === "brand"
-                  ? "品牌覆寫"
-                  : harnessInfo.effective.source_scope === "tenant"
-                    ? "客戶覆寫"
-                    : "引擎預設"
+                harnessInfo.effective.source_scope === "campaign"
+                  ? "專案覆寫"
+                  : harnessInfo.effective.source_scope === "brand"
+                    ? "行銷目標覆寫"
+                    : harnessInfo.effective.source_scope === "tenant"
+                      ? "工作空間覆寫"
+                      : "引擎預設"
               }）`}
             </span>
           )}
@@ -397,18 +400,7 @@ export function WorkflowPage() {
               <strong>{currentPreset.label}：</strong>
               {currentPreset.note}
             </span>
-            {workflows.length > 1 && (
-              <select
-                value={activeWorkflow?.id ?? ""}
-                onChange={(e) => setWorkflowId(e.target.value)}
-                style={{ width: "auto", maxWidth: 220, padding: "4px 8px", fontSize: 12.5 }}
-                aria-label="選擇流程"
-              >
-                {workflows.map((w) => (
-                  <option key={w.id} value={w.id}>{w.name || w.id}</option>
-                ))}
-              </select>
-            )}
+
           </div>
 
           <div className="wf-grid">

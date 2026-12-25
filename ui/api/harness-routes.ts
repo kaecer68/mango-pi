@@ -268,7 +268,7 @@ export function assembleHarnessSnapshot(
   const hardBoundaries = collectHardBoundaries(brandDir, profile);
 
   let activeHarnessPreset = "full-agency-studio";
-  let harnessScope: "engine" | "tenant" | "brand" = "engine";
+  let harnessScope: "engine" | "tenant" | "brand" | "campaign" = "engine";
   let enabledCapabilities: string[] = [];
   try {
     const effective = resolveEffectiveHarness(deps.registryDir, tenantDir, brandDir);

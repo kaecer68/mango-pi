@@ -396,14 +396,21 @@ async function main(): Promise<void> {
     // Home
     await page.goto(`${handle.url}/`, { waitUntil: "networkidle" });
     await page.waitForSelector(".topbar");
-    for (const label of ["Home", "Team", "Target", "Workflow", "Verify", "Assets"]) {
+    for (const label of ["Home", "Team", "Target", "Verify", "Assets"]) {
       const count = await page.locator(".topnav").getByText(label, { exact: true }).count();
       if (count < 1) throw new Error(`TopBar 缺少 ${label}`);
     }
-    const brandSelect = page.locator('#brandSel, select[aria-label="選擇品牌"]');
-    if ((await brandSelect.count()) !== 1) throw new Error("TopBar 缺少品牌切換選單");
-    const brandOptions = await brandSelect.locator("option").allTextContents();
-    if (brandOptions.length < 1) throw new Error("TopBar 品牌選單沒有任何品牌選項");
+    if ((await page.locator(".topnav").getByText("Workflow", { exact: true }).count()) !== 0) {
+      throw new Error("Workflow 不應出現在 TopBar 主要導覽");
+    }
+    if ((await page.locator(".center-workflow-bar #topWorkflowSel").count()) !== 1) {
+      throw new Error("中間欄頂部缺少工作流選單");
+    }
+    const targetSelect = page.locator('#targetSel, select[aria-label="選擇行銷目標"]');
+    if ((await targetSelect.count()) !== 1) throw new Error("TopBar 缺少行銷目標切換選單");
+    const targetOptions = await targetSelect.locator("option").allTextContents();
+    if (targetOptions.length < 1) throw new Error("TopBar 行銷目標選單沒有任何選項");
+    if ((await page.locator(".new-flow-btn").count()) !== 1) throw new Error("TopBar 缺少新建快捷按鈕");
     const botCount = await page.locator(".bot-item").count();
     if (botCount !== 12) throw new Error(`左側角色數應為 12，實際 ${botCount}`);
     await page.waitForSelector("text=持續進化提案");
@@ -415,16 +422,16 @@ async function main(): Promise<void> {
 
     // Target tree + honest role boundary
     await page.getByRole("link", { name: "Target", exact: true }).click();
-    await page.waitForSelector("text=父層・標的");
-    await page.waitForSelector("text=子層・專案名稱容器");
+    await page.waitForSelector("text=行銷目標（市場總監建立）");
+    await page.waitForSelector("text=專案・執行配置與產出");
     await page.locator(".bot-item", { hasText: "文案設計" }).first().click();
     await page.waitForSelector("text=不負責建立 Target 標的");
-    if ((await page.locator("text=儲存父層標的").count()) > 0) {
+    if ((await page.locator("text=儲存行銷目標").count()) > 0) {
       throw new Error("選中 copywriter 時不應顯示 Target 表單");
     }
     await page.screenshot({ path: path.join(shotsDir, "02-target-boundary.png") });
     await page.getByRole("button", { name: /切回市場總監/ }).click();
-    await page.waitForSelector("text=儲存父層標的");
+    await page.waitForSelector("text=儲存行銷目標");
     await overflow("Target");
 
     // Harness intel backfill
@@ -472,7 +479,7 @@ async function main(): Promise<void> {
     }
 
     // Workflow Always-On / Newsjacking (M8)
-    await page.getByRole("link", { name: "Workflow", exact: true }).click();
+    await page.locator(".center-workflow-bar").getByRole("button", { name: /查看流程/ }).click();
     await page.waitForSelector("text=接棒流程", { timeout: 10000 });
     await page.getByRole("button", { name: /例行排程/ }).click();
     await page.waitForSelector("text=品牌編輯日曆與內容支柱", { timeout: 10000 });
@@ -668,14 +675,14 @@ async function main(): Promise<void> {
     await page.screenshot({ path: path.join(shotsDir, "09-setup-harness-assembly.png") });
 
     await page.goto(`${handle.url}/workflow`, { waitUntil: "networkidle" });
-    await page.waitForSelector("text=Pi 底座：極速社群貼文模式（客戶覆寫）", { timeout: 10000 });
+    await page.waitForSelector("text=Pi 底座：極速社群貼文模式（工作空間覆寫）", { timeout: 10000 });
     if ((await page.getByRole("button", { name: "調整底座" }).count()) < 1) {
       throw new Error("Workflow 缺少調整底座按鈕");
     }
     await overflow("Workflow harness pill");
 
     // Reload SPA routes directly
-    for (const route of ["/team", "/target", "/workflow", "/verify", "/assets", "/setup"]) {
+    for (const route of ["/team", "/target", "/workflow", "/verify", "/assets", "/new", "/setup"]) {
       const resp = await page.goto(`${handle.url}${route}`, { waitUntil: "networkidle" });
       if (!resp || resp.status() !== 200) throw new Error(`SPA 直接載入 ${route} 失敗：${resp?.status()}`);
       await page.waitForSelector(".topbar");

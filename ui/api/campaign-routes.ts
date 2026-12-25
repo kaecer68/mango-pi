@@ -283,6 +283,7 @@ function resolveLaunchParams(body: Record<string, unknown>): {
   tenantId: string;
   brandId: string;
   mode: "pro" | "lite";
+  pipelineId?: string;
   url?: string;
   from?: string;
   productId?: string;
@@ -298,6 +299,7 @@ function resolveLaunchParams(body: Record<string, unknown>): {
   if (modeRaw !== "pro" && modeRaw !== "lite") {
     throw apiError(400, "mode 只能是 pro 或 lite", "INVALID_BODY");
   }
+  const pipelineId = pickString(body.pipelineId, body.pipeline_id, body.workflowId, body.workflow_id);
   const from = pickString(body.from, body.fromStage, body.from_stage);
   const productId = pickString(body.productId, body.product_id, body.product);
   const campaignId = pickString(body.campaignId, body.campaign_id);
@@ -308,6 +310,7 @@ function resolveLaunchParams(body: Record<string, unknown>): {
     tenantId,
     brandId,
     mode: modeRaw,
+    ...(pipelineId ? { pipelineId } : {}),
     url: pickString(body.url),
     from,
     productId,
@@ -412,6 +415,7 @@ async function updateSelectedProduct(
   }
   state.product_id = productId;
   state.selected_product_id = productId;
+  if (state.project_config) state.project_config.product_id = productId;
   state.updated_at = new Date().toISOString();
   writeState(deps, tenant, brandId, campId, state);
   return state;
@@ -494,8 +498,13 @@ export function registerCampaignRoutes(app: Hono, deps: ApiDeps): void {
     const tenantDir = deps.workspace.tenantDir(params.tenantId);
     const tenantConfig = deps.workspace.loadTenant(params.tenantId);
     const budget = tenantConfig.default_budget ?? {};
-    const pipelineId = params.mode === "pro" ? "full-launch" : "quick-campaign";
-    const pipeline = loadEffectivePipeline(deps.registryDir, pipelineId, tenantDir);
+    const pipelineId = params.pipelineId ?? (params.mode === "pro" ? "full-launch" : "quick-campaign");
+    let pipeline: ReturnType<typeof loadEffectivePipeline>;
+    try {
+      pipeline = loadEffectivePipeline(deps.registryDir, pipelineId, tenantDir);
+    } catch {
+      throw apiError(404, `找不到工作流：${pipelineId}`, "PIPELINE_NOT_FOUND");
+    }
     const defaultAlias = pipeline.default_model_alias ?? "reasoning-high";
     const warnings: string[] = [];
     const errors: string[] = [];
@@ -599,6 +608,7 @@ export function registerCampaignRoutes(app: Hono, deps: ApiDeps): void {
       tenantId: params.tenantId,
       brandId: params.brandId,
       mode,
+      ...(params.pipelineId ? { pipelineId: params.pipelineId } : {}),
       url: params.url,
       from: params.from,
       productId: params.productId,

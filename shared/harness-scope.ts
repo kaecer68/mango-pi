@@ -92,6 +92,7 @@ const ROUTE_PAGE_ALIASES: Record<string, HarnessPageKey> = {
   "/verify": "verify",
   "/assets": "assets",
   "/setup": "setup",
+  "/new": "target",
 };
 
 /** 以 pathname 換算 page key；無法對應回 null（server 轉 400）。 */

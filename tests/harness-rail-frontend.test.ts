@@ -381,14 +381,14 @@ describe("harnessRail：context request gating（前提未齊不 fetch）", () =
     expect(noTenant.status).toBe("blocked");
     const unknownTenant = resolveHarnessScopeReadiness(readiness({ tenantKnown: false }));
     expect(unknownTenant.status).toBe("blocked");
-    expect(unknownTenant.message).toContain("找不到客戶");
+    expect(unknownTenant.message).toContain("找不到行銷目標");
     const noBrands = resolveHarnessScopeReadiness(readiness({ tenantHasBrands: false, brandId: "", brandKnown: false }));
     expect(noBrands.status).toBe("blocked");
     const brandSyncing = resolveHarnessScopeReadiness(readiness({ brandId: "", brandKnown: false }));
     expect(brandSyncing.status).toBe("loading");
     const unknownBrand = resolveHarnessScopeReadiness(readiness({ brandKnown: false }));
     expect(unknownBrand.status).toBe("blocked");
-    expect(unknownBrand.message).toContain("找不到品牌");
+    expect(unknownBrand.message).toContain("找不到行銷目標");
   });
 
   it("home/target 只需 tenant+brand；未載入 campaign 時不送未知 campaignId", () => {

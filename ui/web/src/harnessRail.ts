@@ -170,20 +170,20 @@ export function resolveHarnessScopeReadiness(
     return build({ tenantId: "", brandId: "", campaignId: "", intent: null });
   }
   if (input.workspaceLoading) {
-    return { status: "loading", pageKey, message: "正在載入客戶與品牌資訊…" };
+    return { status: "loading", pageKey, message: "正在載入行銷目標資訊…" };
   }
   if (!input.tenantId) {
     return {
       status: "blocked",
       pageKey,
-      message: "尚未選擇客戶；請先從 Top Bar 選擇客戶。",
+      message: "尚未建立或選擇行銷目標；請從上方選擇，或按「新建」。",
     };
   }
   if (!input.tenantKnown) {
     return {
       status: "blocked",
       pageKey,
-      message: `找不到客戶「${input.tenantId}」；請確認網址或從 Top Bar 重新選擇。`,
+      message: `找不到行銷目標「${input.tenantId}」；請從上方重新選擇。`,
     };
   }
   if (pageKey === "assets") {
@@ -193,17 +193,17 @@ export function resolveHarnessScopeReadiness(
     return {
       status: "blocked",
       pageKey,
-      message: "此客戶尚未建立品牌；請先到 Setup 或 Target 建立品牌。",
+      message: "目前沒有可用的行銷目標；請按上方「新建」建立。",
     };
   }
   if (!input.brandId) {
-    return { status: "loading", pageKey, message: "正在載入品牌資訊…" };
+    return { status: "loading", pageKey, message: "正在載入行銷目標資訊…" };
   }
   if (!input.brandKnown) {
     return {
       status: "blocked",
       pageKey,
-      message: `找不到品牌「${input.brandId}」；請確認網址或從 Top Bar 重新選擇。`,
+      message: `找不到行銷目標「${input.brandId}」；請從上方重新選擇。`,
     };
   }
   const effectiveCampaignId = input.campaignKnown ? input.campaignId : "";

@@ -4,6 +4,7 @@ import { useWorkspace } from "./WorkspaceContext";
 import { TopBar } from "./TopBar";
 import { BotRail } from "./BotRail";
 import { HarnessChatRail } from "./HarnessChatRail";
+import { WorkflowTopMenu } from "./components/WorkflowTopMenu";
 
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
@@ -57,6 +58,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       >
         <BotRail />
         <main className={`center ${pathname === "/" ? "home-glow" : ""}`} id="centerCanvas">
+          <WorkflowTopMenu />
           {children}
         </main>
         <HarnessChatRail />

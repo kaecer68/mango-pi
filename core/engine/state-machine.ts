@@ -31,6 +31,8 @@ import {
   resolveBinding,
   resolveRoleModelBinding,
 } from "../runtime/model-binding";
+import { normalizeModelBinding } from "../../shared/model-binding";
+import type { HarnessEffectiveConfig, ModelBinding } from "../../shared/types";
 import { composeSkills } from "../runtime/skill-composer";
 import { loadPricingTable, type PricingTable } from "../runtime/circuit-breaker";
 import { sanitizeErrorMessage } from "../runtime/error-sanitize";
@@ -134,6 +136,22 @@ export interface SeedContractEntry {
   schema: string;
 }
 
+export interface CampaignProjectConfig {
+  version: 1;
+  workflow_id: string;
+  workflow_mode: "pro" | "lite";
+  url?: string;
+  product_id?: string;
+  role_bindings: Record<string, ModelBinding>;
+  role_skills: Record<string, string[]>;
+  stage_skills: Record<string, string[]>;
+  stage_checker_skills: Record<string, string[]>;
+  harness?: Pick<
+    HarnessEffectiveConfig,
+    "preset_id" | "preset_name" | "capabilities" | "params"
+  >;
+}
+
 export interface CampaignState {
   schema_version: 1;
   campaign_id: string;
@@ -141,6 +159,7 @@ export interface CampaignState {
   brand_id: string;
   mode: "pro" | "lite";
   pipeline_id: string;
+  project_config?: CampaignProjectConfig;
   created_at: string;
   updated_at: string;
   url?: string;
@@ -209,6 +228,7 @@ export interface CreateCampaignOptions {
   tenantId: string;
   brandId: string;
   mode: "pro" | "lite";
+  pipelineId?: string;
   url?: string;
   from?: string;
   fromStage?: string;
@@ -393,9 +413,18 @@ export class CampaignEngine {
     this.overrideResolver = options.overrideResolver;
   }
 
-  private resolveRoleProfile(roleRef: string, tenantDir?: string) {
+  private resolveRoleProfile(
+    roleRef: string,
+    tenantDir?: string,
+    projectConfig?: CampaignProjectConfig,
+  ) {
     const fn = this.overrideResolver?.loadRoleProfile ?? loadRoleProfile;
-    return fn(this.registryDir, roleRef, tenantDir);
+    const profile = fn(this.registryDir, roleRef, tenantDir);
+    return this.applyProjectRoleConfig(
+      profile as unknown as Record<string, unknown>,
+      roleRef,
+      projectConfig,
+    ) as unknown as typeof profile;
   }
 
   private resolveRoleOverlay(roleRef: string, tenantDir?: string): string {
@@ -499,6 +528,96 @@ export class CampaignEngine {
     );
   }
 
+  private buildProjectConfig(
+    pipeline: PipelineDefinition,
+    opts: CreateCampaignOptions,
+    tenantDir?: string,
+    brandDir?: string,
+  ): CampaignProjectConfig {
+    const roleRefs = new Set<string>();
+    for (const stage of pipeline.stages) {
+      if (stage.role) roleRefs.add(stage.role);
+      if (stage.checker_role) roleRefs.add(stage.checker_role);
+    }
+    const roleBindings: Record<string, ModelBinding> = {};
+    const roleSkills: Record<string, string[]> = {};
+    for (const roleRef of roleRefs) {
+      try {
+        const profile = loadRoleProfile(this.registryDir, roleRef, tenantDir);
+        const binding = normalizeModelBinding(profile.model_binding);
+        if (binding) roleBindings[roleRef] = binding;
+        if (Array.isArray(profile.skills)) roleSkills[roleRef] = [...profile.skills];
+      } catch {
+        // 角色不存在時保留空值；執行期仍會依原流程報錯。
+      }
+    }
+    const stageSkills: Record<string, string[]> = {};
+    const stageCheckerSkills: Record<string, string[]> = {};
+    for (const stage of pipeline.stages) {
+      if (Array.isArray(stage.skills)) stageSkills[stage.id] = [...stage.skills];
+      if (Array.isArray(stage.checker_skills)) {
+        stageCheckerSkills[stage.id] = [...stage.checker_skills];
+      }
+    }
+    const harness = resolveEffectiveHarness(this.registryDir, tenantDir, brandDir);
+    return {
+      version: 1,
+      workflow_id: pipeline.id,
+      workflow_mode: opts.mode,
+      ...(opts.url ? { url: opts.url } : {}),
+      ...(opts.productId ? { product_id: opts.productId } : {}),
+      role_bindings: roleBindings,
+      role_skills: roleSkills,
+      stage_skills: stageSkills,
+      stage_checker_skills: stageCheckerSkills,
+      harness: {
+        preset_id: harness.preset_id,
+        preset_name: harness.preset_name,
+        capabilities: { ...harness.capabilities },
+        params: { ...harness.params },
+      },
+    };
+  }
+
+  private resolveHarnessForState(
+    state: CampaignState,
+    tenantDir?: string,
+    brandDir?: string,
+  ): HarnessEffectiveConfig {
+    const snapshot = state.project_config?.harness;
+    if (!snapshot) {
+      return resolveEffectiveHarness(this.registryDir, tenantDir, brandDir);
+    }
+    const engineDefault = resolveEffectiveHarness(this.registryDir);
+    return {
+      preset_id: snapshot.preset_id,
+      preset_name: snapshot.preset_name || engineDefault.preset_name,
+      source_scope: "campaign",
+      capabilities: { ...engineDefault.capabilities, ...snapshot.capabilities },
+      params: { ...engineDefault.params, ...snapshot.params },
+      tenant_sha256: null,
+      brand_sha256: null,
+      tenant_override_exists: false,
+      brand_override_exists: false,
+    };
+  }
+
+  private applyProjectRoleConfig<T extends Record<string, unknown>>(
+    profile: T,
+    roleRef: string,
+    projectConfig?: CampaignProjectConfig,
+  ): T {
+    if (!projectConfig) return profile;
+    const binding = projectConfig.role_bindings?.[roleRef];
+    const skills = projectConfig.role_skills?.[roleRef];
+    if (!binding && !skills) return profile;
+    return {
+      ...profile,
+      ...(binding ? { model_binding: binding } : {}),
+      ...(skills ? { skills: [...skills] } : {}),
+    };
+  }
+
   private initialStageState(stage: StageDefinition): StageState {
     return {
       status: "pending",
@@ -520,7 +639,24 @@ export class CampaignEngine {
   async createCampaign(opts: CreateCampaignOptions): Promise<{ state: CampaignState; campaignDir: string }> {
     const tenant = this.workspace.loadTenant(opts.tenantId);
     const brand = this.workspace.loadBrand(opts.tenantId, opts.brandId);
-    const pipeline = this.pipelineForMode(opts.mode, opts.tenantId);
+    const requestedPipelineId = opts.pipelineId?.trim();
+    if (requestedPipelineId && !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(requestedPipelineId)) {
+      throw engineError(`工作流 id 不合法：${requestedPipelineId}`, "INVALID_PIPELINE_ID");
+    }
+    const pipeline = requestedPipelineId
+      ? (() => {
+          const tenantDir = this.workspace.tenantDir(opts.tenantId);
+          try {
+            return this.resolvePipeline(requestedPipelineId, tenantDir);
+          } catch {
+            throw engineError(`找不到工作流：${requestedPipelineId}`, "PIPELINE_NOT_FOUND", 404);
+          }
+        })()
+      : this.pipelineForMode(opts.mode, opts.tenantId);
+    const campaignMode: "pro" | "lite" =
+      requestedPipelineId && (pipeline.mode === "pro" || pipeline.mode === "lite")
+        ? pipeline.mode
+        : opts.mode;
     const fromStage = opts.from ?? opts.fromStage;
     const campaignId =
       opts.campaignId ?? `camp-${safeTimestamp()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -636,8 +772,14 @@ export class CampaignEngine {
       campaign_id: campaignId,
       tenant_id: opts.tenantId,
       brand_id: opts.brandId,
-      mode: opts.mode,
+      mode: campaignMode,
       pipeline_id: pipeline.id,
+      project_config: this.buildProjectConfig(
+        pipeline,
+        { ...opts, mode: campaignMode },
+        this.workspace.tenantDir(opts.tenantId),
+        brandDir,
+      ),
       created_at: nowIso(),
       updated_at: nowIso(),
       ...(opts.url ? { url: opts.url } : { url: brand.base_url }),
@@ -986,6 +1128,7 @@ export class CampaignEngine {
   private resolveMakerStageModel(
     stage: StageDefinition,
     tenantDir?: string,
+    projectConfig?: CampaignProjectConfig,
   ): ReturnType<typeof resolveBinding> {
     if (this.modelOverride) {
       return {
@@ -998,7 +1141,7 @@ export class CampaignEngine {
         },
       };
     }
-    const profile = this.resolveRoleProfile(stage.role, tenantDir);
+    const profile = this.resolveRoleProfile(stage.role, tenantDir, projectConfig);
     return resolveRoleModelBinding(stage.role, profile, this.mktConfig);
   }
 
@@ -1126,7 +1269,7 @@ export class CampaignEngine {
     const trace = new TraceLogger(path.join(campaignDir, "trace.jsonl"));
     const tenantDir = this.workspace.tenantDir(state.tenant_id);
     const brandDir = this.workspace.brandDir(state.tenant_id, state.brand_id);
-    const harness = resolveEffectiveHarness(this.registryDir, tenantDir, brandDir);
+    const harness = this.resolveHarnessForState(state, tenantDir, brandDir);
     const abortSignal = control?.abortSignal ?? this.abortSignal;
     const onEvent = this.makeStageEventSink(stageDef.id, control?.onEvent);
 
@@ -1173,9 +1316,11 @@ export class CampaignEngine {
 
     const schema = loadSchemaFile(this.registryDir, stageDef.schema);
     const roleOverlay = this.resolveRoleOverlay(stageDef.role, tenantDir);
-    const roleProfile = this.resolveRoleProfile(stageDef.role, tenantDir);
+    const roleProfile = this.resolveRoleProfile(stageDef.role, tenantDir, state.project_config);
     const brandNonNegotiables = buildBrandNonNegotiables(brand, rules);
-    const skillsToLoad = stageDef.skills?.length ? stageDef.skills : roleProfile.skills ?? [];
+    const skillsToLoad =
+      state.project_config?.stage_skills?.[stageDef.id] ??
+      (stageDef.skills?.length ? stageDef.skills : roleProfile.skills ?? []);
     const composed = composeSkills({
       tenantDir,
       registryDir: this.registryDir,
@@ -1232,7 +1377,7 @@ export class CampaignEngine {
         state: contractState,
       });
       const prompt = this.buildStageUserPrompt(stageDef, state, sources, brand, localFeedback, sandbox);
-      const makerSpecial = this.resolveMakerStageModel(stageDef, tenantDir);
+      const makerSpecial = this.resolveMakerStageModel(stageDef, tenantDir, state.project_config);
       const warnStart = sandbox.warnings.length;
       const run = await runIsolatedRole({
         roleId: stageDef.role,
@@ -1480,10 +1625,12 @@ export class CampaignEngine {
           note: "已依目前 Pi 底座設定跳過 Checker 自動審查，直接進入人工審批。",
         });
       } else if (stageDef.checker_role) {
-        const checkerProfile = this.resolveRoleProfile(stageDef.checker_role, tenantDir);
-        const checkerSkills = stageDef.checker_skills?.length
-          ? stageDef.checker_skills
-          : checkerProfile.skills ?? [];
+        const checkerProfile = this.resolveRoleProfile(stageDef.checker_role, tenantDir, state.project_config);
+        const checkerSkills =
+          state.project_config?.stage_checker_skills?.[stageDef.id] ??
+          (stageDef.checker_skills?.length
+            ? stageDef.checker_skills
+            : checkerProfile.skills ?? []);
         const checkerComposed = composeSkills({
           tenantDir,
           registryDir: this.registryDir,
@@ -1689,7 +1836,7 @@ export class CampaignEngine {
     const brandNonNegotiables = buildBrandNonNegotiables(brand, rules);
     const tenantDir = this.workspace.tenantDir(state.tenant_id);
     const brandDir = this.workspace.brandDir(state.tenant_id, state.brand_id);
-    const harness = resolveEffectiveHarness(this.registryDir, tenantDir, brandDir);
+    const harness = this.resolveHarnessForState(state, tenantDir, brandDir);
     const maxTurnsOverride = harness.capabilities.step_budget_guard
       ? harness.params.max_turns_override ?? undefined
       : undefined;
@@ -2398,8 +2545,10 @@ export class CampaignEngine {
 
     const schema = loadSchemaFile(this.registryDir, "art_brief.schema.json");
     const roleOverlay = this.resolveRoleOverlay(stageDef.role, tenantDir);
-    const roleProfile = this.resolveRoleProfile(stageDef.role, tenantDir);
-    const skillsToLoad = stageDef.skills?.length ? stageDef.skills : roleProfile.skills ?? [];
+    const roleProfile = this.resolveRoleProfile(stageDef.role, tenantDir, state.project_config);
+    const skillsToLoad =
+      state.project_config?.stage_skills?.[stageDef.id] ??
+      (stageDef.skills?.length ? stageDef.skills : roleProfile.skills ?? []);
     const composed = composeSkills({
       tenantDir,
       registryDir: this.registryDir,
@@ -2417,7 +2566,7 @@ export class CampaignEngine {
       maxTokens: tenant.default_budget?.max_tokens,
       maxCostUsd: tenant.default_budget?.max_cost_usd,
     };
-    const makerSpecial = this.resolveMakerStageModel(stageDef, tenantDir);
+    const makerSpecial = this.resolveMakerStageModel(stageDef, tenantDir, state.project_config);
     const contractState = createContractState();
     const contractBundle = createContractTools({
       sandbox,
@@ -2582,10 +2731,12 @@ export class CampaignEngine {
     });
 
     const checkerRole = stageDef.checker_role ?? "reviewers/brief-auditor";
-    const checkerProfile = this.resolveRoleProfile(checkerRole, tenantDir);
-    const checkerSkills = stageDef.checker_skills?.length
-      ? stageDef.checker_skills
-      : checkerProfile.skills ?? [];
+    const checkerProfile = this.resolveRoleProfile(checkerRole, tenantDir, state.project_config);
+    const checkerSkills =
+      state.project_config?.stage_checker_skills?.[stageDef.id] ??
+      (stageDef.checker_skills?.length
+        ? stageDef.checker_skills
+        : checkerProfile.skills ?? []);
     const checkerComposed = composeSkills({
       tenantDir,
       registryDir: this.registryDir,

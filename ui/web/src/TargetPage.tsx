@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import type { ProductCatalogItem, RiskAppetite } from "../../../shared/types";
+import type { ProductCatalogItem, RiskAppetite, WorkflowSummary } from "../../../shared/types";
 import { ApiError, api } from "./api";
 import { useWorkspace } from "./WorkspaceContext";
 import { useRouter } from "./router";
@@ -15,7 +15,7 @@ function friendlyLaunchError(caught: unknown): string {
     if (caught.code === "PRODUCT_NOT_FOUND" || caught.message.includes("找不到產品")) {
       return "找不到對應的產品資料，請重新整理產品清單後再試一次。";
     }
-    if (caught.status === 409) return "同名專案或品牌已存在，請改用其他名稱。";
+    if (caught.status === 409) return "同名專案或行銷目標已存在，請改用其他名稱。";
     return caught.message.replace(/(?<![\w:/])\/[^\s"'`，。；：,;)]+/g, "（本機路徑已隱藏）");
   }
   return caught instanceof Error ? caught.message : String(caught);
@@ -85,6 +85,8 @@ export function TargetPage() {
   const [newNote, setNewNote] = useState("");
   const [newProduct, setNewProduct] = useState("");
   const [newMode, setNewMode] = useState<"pro" | "lite">("pro");
+  const [workflows, setWorkflows] = useState<WorkflowSummary[]>([]);
+  const [newPipelineId, setNewPipelineId] = useState("");
   const [projectError, setProjectError] = useState<string | null>(null);
   const [projectNotice, setProjectNotice] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
@@ -92,9 +94,39 @@ export function TargetPage() {
   const [newBrandId, setNewBrandId] = useState("");
   const [newBrandName, setNewBrandName] = useState("");
   const [newBrandUrl, setNewBrandUrl] = useState("");
+  const [newBrandDescription, setNewBrandDescription] = useState("");
+  const [newBrandSource, setNewBrandSource] = useState("");
   const [brandError, setBrandError] = useState<string | null>(null);
   const [creatingBrand, setCreatingBrand] = useState(false);
   const [pendingBrandId, setPendingBrandId] = useState("");
+
+  useEffect(() => {
+    let alive = true;
+    void api
+      .getWorkflows(selectedTenantId || undefined)
+      .then((res) => {
+        if (!alive) return;
+        const list = res.workflows ?? [];
+        setWorkflows(list);
+        setNewPipelineId((current) => {
+          if (current && list.some((item) => item.id === current)) return current;
+          return list.find((item) => item.id === "full-launch")?.id ?? list[0]?.id ?? "";
+        });
+      })
+      .catch(() => {
+        if (alive) setWorkflows([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [selectedTenantId, dataVersion]);
+
+  useEffect(() => {
+    const chosen = workflows.find((item) => item.id === newPipelineId);
+    if (chosen?.mode === "lite" || chosen?.mode === "pro") {
+      setNewMode(chosen.mode);
+    }
+  }, [newPipelineId, workflows]);
 
   const gateRules = (brandDetail?.gate_rules ?? {}) as Record<string, unknown>;
   const bannedWords = Array.isArray(gateRules.banned_words)
@@ -133,7 +165,7 @@ export function TargetPage() {
     const tenant = tenants.find((t) => t.tenant_id === selectedTenantId);
     if (tenant?.brands.some((b) => b.brand_id === pendingBrandId)) {
       setSelectedBrandId(pendingBrandId);
-      setSubjectNotice(`已建立並切換至品牌：${pendingBrandId}`);
+      setSubjectNotice(`已建立並切換至行銷目標：${pendingBrandId}`);
       setPendingBrandId("");
     }
   }, [pendingBrandId, tenants, selectedTenantId, setSelectedBrandId]);
@@ -143,20 +175,41 @@ export function TargetPage() {
     setCreatingBrand(true);
     setBrandError(null);
     try {
+      const asciiSlug = (value: string) =>
+        value
+          .trim()
+          .normalize("NFKD")
+          .replace(/[^\x00-\x7F]/g, "")
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-+|-+$/g, "");
+      let autoSlug = asciiSlug(newBrandName);
+      if (!autoSlug && newBrandUrl.trim()) {
+        try {
+          autoSlug = asciiSlug(new URL(newBrandUrl.trim()).hostname.replace(/^www\./i, ""));
+        } catch {
+          // 無效網址改用時間戳後綴。
+        }
+      }
+      if (!autoSlug) autoSlug = `target-${Date.now().toString(36)}`;
       const res = await api.createBrand(selectedTenantId, {
-        brand_id: newBrandId.trim(),
+        brand_id: newBrandId.trim() || autoSlug,
         ...(newBrandName.trim() ? { name: newBrandName.trim(), display_name: newBrandName.trim() } : {}),
         ...(newBrandUrl.trim() ? { base_url: newBrandUrl.trim() } : {}),
+        ...(newBrandDescription.trim() ? { description: newBrandDescription.trim() } : {}),
+        ...(newBrandSource.trim() ? { plan_source: newBrandSource.trim() } : {}),
       });
       setBrandOpen(false);
       setNewBrandId("");
       setNewBrandName("");
       setNewBrandUrl("");
+      setNewBrandDescription("");
+      setNewBrandSource("");
       setPendingBrandId(res.brand_id);
       await refreshAll();
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 409) {
-        setBrandError("此品牌代號已存在，請改用其他代號。");
+        setBrandError("此行銷目標代號已存在，請改用其他代號。");
       } else {
         setBrandError(friendlyLaunchError(caught));
       }
@@ -238,9 +291,10 @@ export function TargetPage() {
   if (!selectedTenantId || !selectedBrandId) {
     return (
       <div className="stack">
-        <div className="page-bar"><h1>Target ・ 標的與專案階層</h1></div>
+        <div className="page-bar"><h1>行銷目標與專案</h1></div>
         <div className="card empty-card">
-          <div>尚未載入客戶與品牌。</div>
+          <div>尚未建立行銷目標。</div>
+          <button type="button" className="btn btn-grad" onClick={() => navigate("/new")}>＋ 新建行銷目標</button>
         </div>
       </div>
     );
@@ -261,12 +315,12 @@ export function TargetPage() {
         products: nextProducts,
         ...(brandDetail?.sha256 ? { expected_sha256: brandDetail.sha256 } : {}),
       });
-      setSubjectNotice(`已儲存父層標的（brand sha256 ${res.sha256.slice(0, 10)}…）`);
+      setSubjectNotice(`已儲存行銷目標（brand sha256 ${res.sha256.slice(0, 10)}…）`);
       await refreshBrand();
       await refreshAll();
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 409) {
-        setSubjectError("品牌設定已被其他操作修改（409 Conflict），請重新載入後再儲存。");
+        setSubjectError("行銷目標設定已被其他操作修改（409 Conflict），請重新載入後再儲存。");
         await refreshBrand();
       } else {
         setSubjectError(caught instanceof Error ? caught.message : String(caught));
@@ -350,12 +404,12 @@ export function TargetPage() {
         ...(brandDetail?.sha256 ? { expected_sha256: brandDetail.sha256 } : {}),
       });
       setRedlineOpen(false);
-      setSubjectNotice("已更新品牌固定規範");
+      setSubjectNotice("已更新行銷目標固定規範");
       await refreshBrand();
       await refreshAll();
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 409) {
-        setRedlineError("品牌紅線已被其他操作修改（409 Conflict），請重新載入。");
+        setRedlineError("行銷目標紅線已被其他操作修改（409 Conflict），請重新載入。");
       } else {
         setRedlineError(caught instanceof Error ? caught.message : String(caught));
       }
@@ -377,10 +431,10 @@ export function TargetPage() {
       const source = campaigns.find((c) => c.campaign_id === campaignId);
       const res = await api.cloneCampaign(selectedTenantId, selectedBrandId, campaignId, {
         name: `${source?.name || campaignId}（新檔期）`,
-        note: "由 Target 頁複製檔期",
+        note: "由 Target 頁複製配置",
       });
       setSelectedCampaignId(res.campaign_id);
-      setProjectNotice(`已建立新檔期：${res.name || res.campaign_id}`);
+      setProjectNotice(`已複製專案配置：${res.name || res.campaign_id}`);
       await refreshCampaigns();
       await refreshAll();
     } catch (caught) {
@@ -416,6 +470,7 @@ export function TargetPage() {
         tenantId: selectedTenantId,
         brandId: selectedBrandId,
         mode: newMode,
+        ...(newPipelineId ? { pipelineId: newPipelineId } : {}),
         url: baseUrl.trim(),
         ...(newProduct ? { productId: newProduct } : {}),
         campaignId,
@@ -442,11 +497,11 @@ export function TargetPage() {
   return (
     <div className="stack">
       <div className="page-bar">
-        <h1>Target ・ 標的與專案階層</h1>
+        <h1>行銷目標與專案</h1>
         <div className="row">
-          <span className="tiny">品牌</span>
+          <span className="tiny">行銷目標</span>
           <select
-            aria-label="切換品牌"
+            aria-label="切換行銷目標"
             value={selectedBrandId}
             onChange={(e) => setSelectedBrandId(e.target.value)}
             style={{ width: "auto", maxWidth: 190 }}
@@ -462,7 +517,7 @@ export function TargetPage() {
             className="btn btn-sm"
             onClick={() => { setBrandError(null); setBrandOpen(true); }}
           >
-            <IPlus width={14} height={14} /> 新增品牌
+            <IPlus width={14} height={14} /> 新增行銷目標
           </button>
           <button
             type="button"
@@ -474,14 +529,14 @@ export function TargetPage() {
               setNewProjectOpen(true);
             }}
           >
-            <IPlus width={14} height={14} /> 新增專案名稱
+            <IPlus width={14} height={14} /> 新增專案
           </button>
         </div>
       </div>
 
       <div className="banner banner-red">
         <div className="row">
-          <strong>品牌固定規範：</strong>
+          <strong>行銷目標固定規範：</strong>
           {bannedWords.length === 0 && <span className="tiny">尚無禁用詞</span>}
           {bannedWords.map((word) => (
             <span className="pill pill-red" key={word}>{word}</span>
@@ -494,7 +549,7 @@ export function TargetPage() {
           ))}
         </div>
         <button type="button" className="btn btn-sm" onClick={openRedline}>
-          編輯品牌固定規範
+          編輯行銷目標固定規範
         </button>
       </div>
 
@@ -504,7 +559,7 @@ export function TargetPage() {
       <div className="card card-hl-exec stack">
         <div className="between">
           <div className="row">
-            <span className="pill pill-exec">父層・標的（市場總監建立）</span>
+            <span className="pill pill-exec">行銷目標（市場總監建立）</span>
             <h2>{brandDetail?.name || selectedBrandId}</h2>
             {brandDetail?.sha256 && <span className="tiny inline-code">sha {brandDetail.sha256.slice(0, 8)}</span>}
           </div>
@@ -542,7 +597,7 @@ export function TargetPage() {
         </div>
 
         <div className="field">
-          <label>品牌風險胃納（L2 語氣指引與 L3 軟提醒火力）</label>
+          <label>行銷目標風險胃納（L2 語氣指引與 L3 軟提醒火力）</label>
           <div className="row">
             {RISK_OPTIONS.map((option) => (
               <button
@@ -577,7 +632,7 @@ export function TargetPage() {
         <div className="between" style={{ marginTop: 2 }}>
           <span className="block-tag">產品清單與主打產品</span>
           <button type="button" className="btn btn-sm" onClick={() => void saveSubject()} disabled={savingSubject}>
-            {savingSubject ? "儲存中…" : "儲存父層標的"}
+            {savingSubject ? "儲存中…" : "儲存行銷目標"}
           </button>
         </div>
         <div className="grid-3">
@@ -622,7 +677,7 @@ export function TargetPage() {
         <div className="card stack">
           <div className="between">
             <div className="row">
-              <span className="pill pill-green">子層・專案名稱容器（保存後續各角色所有產出）</span>
+              <span className="pill pill-green">專案・執行配置與產出（保存後續各角色所有產出）</span>
               <span className="tiny">共 {campaigns.length} 個專案</span>
             </div>
             <div className="field-row" style={{ maxWidth: 240 }}>
@@ -680,7 +735,7 @@ export function TargetPage() {
                           </button>
                         )}
                         <button type="button" className="btn btn-sm" onClick={() => void cloneProject(campaign.campaign_id)}>
-                          複製檔期
+                          複製配置
                         </button>
                         <button type="button" className="btn btn-ghost btn-sm" style={{ color: "var(--red)" }} onClick={() => void deleteProject(campaign.campaign_id)}>
                           刪除
@@ -693,7 +748,7 @@ export function TargetPage() {
               {filteredCampaigns.length === 0 && (
                 <tr>
                   <td colSpan={5} className="sub" style={{ textAlign: "center", padding: 18 }}>
-                    {projectQuery ? "找不到符合搜尋的專案。" : "尚未建立專案，請點右上角「新增專案名稱」。"}
+                    {projectQuery ? "找不到符合搜尋的專案。" : "尚未建立專案，請點右上角「新增專案」。"}
                   </td>
                 </tr>
               )}
@@ -712,12 +767,12 @@ export function TargetPage() {
         <div className="backdrop center-modal" onClick={(e) => e.target === e.currentTarget && setRedlineOpen(false)}>
           <div className="modal stack modal-stack">
             <div>
-              <h2>編輯品牌固定規範</h2>
+              <h2>編輯行銷目標固定規範</h2>
               <p className="sub">儲存後即時連動 Verify 與 Harness 後置安檢。</p>
             </div>
             <div className="grid-2">
               <div className="field">
-                <label>L1 法定／品牌硬死線（命中擋稿 BLOCK）</label>
+                <label>L1 法定／行銷目標硬死線（命中擋稿 BLOCK）</label>
                 <textarea rows={3} value={redlineWords} onChange={(e) => setRedlineWords(e.target.value)} />
               </div>
               <div className="field">
@@ -760,44 +815,62 @@ export function TargetPage() {
         <div className="backdrop center-modal" onClick={(e) => e.target === e.currentTarget && setBrandOpen(false)}>
           <div className="modal stack modal-stack">
             <div>
-              <h2>新增品牌</h2>
-              <p className="sub">建立標準品牌目錄骨架，建立後可在 Top Bar 或 Target 品牌選單自由切換。</p>
+              <h2>新增行銷目標</h2>
+              <p className="sub">建立行銷目標（網址或產品）；同一個行銷目標可以建立多個專案，保存不同配置。</p>
             </div>
             <div className="field">
-              <label>品牌代號（英文 slug）</label>
+              <label>系統代號（可留空，系統自動產生）</label>
               <input
                 type="text"
                 value={newBrandId}
                 onChange={(e) => setNewBrandId(e.target.value)}
-                placeholder="例如：nordic-roast"
-                aria-label="品牌代號"
+                placeholder="可留空；例如 nordic-roast"
+                aria-label="行銷目標代號"
               />
             </div>
             <div className="field">
-              <label>品牌顯示名稱</label>
+              <label>行銷目標名稱</label>
               <input
                 type="text"
                 value={newBrandName}
                 onChange={(e) => setNewBrandName(e.target.value)}
-                placeholder="例如：北歐烘焙"
-                aria-label="品牌顯示名稱"
+                placeholder="例如：北歐烘焙體驗盒"
+                aria-label="行銷目標名稱"
               />
             </div>
             <div className="field">
-              <label>官網網址（選填）</label>
+              <label>官網或產品網址（選填）</label>
               <input
                 type="text"
                 value={newBrandUrl}
                 onChange={(e) => setNewBrandUrl(e.target.value)}
                 placeholder="https://example.com/"
-                aria-label="品牌官網網址"
+                aria-label="行銷目標網址"
+              />
+            </div>
+            <div className="field">
+              <label>客戶說明（選填）</label>
+              <input
+                type="text"
+                value={newBrandDescription}
+                onChange={(e) => setNewBrandDescription(e.target.value)}
+                placeholder="例如：主打小家庭、希望強調可比較的體驗盒"
+              />
+            </div>
+            <div className="field">
+              <label>計畫來源（選填）</label>
+              <input
+                type="text"
+                value={newBrandSource}
+                onChange={(e) => setNewBrandSource(e.target.value)}
+                placeholder="例如：業主提供、舊專案遷移"
               />
             </div>
             {brandError && <div className="banner banner-red"><span>{brandError}</span></div>}
             <div className="row" style={{ justifyContent: "flex-end" }}>
               <button type="button" className="btn" onClick={() => setBrandOpen(false)}>取消</button>
               <button type="button" className="btn btn-grad" onClick={() => void createBrand()} disabled={creatingBrand}>
-                {creatingBrand ? "建立中…" : "建立品牌"}
+                {creatingBrand ? "建立中…" : "建立行銷目標"}
               </button>
             </div>
           </div>
@@ -808,7 +881,7 @@ export function TargetPage() {
         <div className="backdrop center-modal" onClick={(e) => e.target === e.currentTarget && setNewProjectOpen(false)}>
           <div className="modal stack modal-stack">
             <div>
-              <h2>新增專案名稱</h2>
+              <h2>新增專案</h2>
               <p className="sub">在目前標的底下開立新專案，獨立保存後續所有角色的產出。</p>
             </div>
             <div className="field">
@@ -828,10 +901,18 @@ export function TargetPage() {
               </select>
             </div>
             <div className="field">
-              <label>執行模式</label>
-              <select value={newMode} onChange={(e) => setNewMode(e.target.value as "pro" | "lite")}>
-                <option value="pro">完整多關卡管線（Pro）</option>
-                <option value="lite">精簡策略確認單（Lite）</option>
+              <label>工作流</label>
+              <select
+                value={newPipelineId}
+                onChange={(e) => setNewPipelineId(e.target.value)}
+                disabled={workflows.length === 0}
+              >
+                {workflows.length === 0 && <option value="">尚無可用工作流</option>}
+                {workflows.map((workflow) => (
+                  <option key={workflow.id} value={workflow.id}>
+                    {(workflow.name || workflow.id)}（{workflow.stage_count} 關）
+                  </option>
+                ))}
               </select>
             </div>
             {projectError && <div className="banner banner-red"><span>{projectError}</span></div>}

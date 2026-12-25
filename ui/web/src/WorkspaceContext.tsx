@@ -30,6 +30,7 @@ interface WorkspaceContextValue {
   selectedBrandId: string;
   selectedCampaignId: string;
   selectedCampaign: CampaignSummary | null;
+  selectedWorkflowId: string;
   selectedRoleRef: string | null;
   selectedRole: RoleSummary | null;
   selectedStageId: string;
@@ -56,6 +57,9 @@ interface WorkspaceContextValue {
   setSelectedTenantId: (id: string) => void;
   setSelectedBrandId: (id: string) => void;
   setSelectedCampaignId: (id: string) => void;
+  /** 以行銷目標（tenant + brand）為單位切換，清除不屬於新目標的專案與角色。 */
+  setSelectedTarget: (tenantId: string, brandId: string) => void;
+  setSelectedWorkflowId: (id: string) => void;
   setSelectedRoleRef: (ref: string | null) => void;
   setSelectedStageId: (id: string) => void;
   refreshAll: () => Promise<void>;
@@ -78,6 +82,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [selectedTenantId, setSelectedTenantIdState] = useState("");
   const [selectedBrandId, setSelectedBrandIdState] = useState("");
   const [selectedCampaignId, setSelectedCampaignIdState] = useState("");
+  const [selectedWorkflowId, setSelectedWorkflowIdState] = useState("");
   const [selectedRoleRef, setSelectedRoleRefState] = useState<string | null>(null);
   const [selectedStageId, setSelectedStageIdState] = useState("S3_COPY");
   const [harnessIntent, setHarnessIntent] = useState<HarnessScopeIntent>({
@@ -143,6 +148,22 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, []);
   const setSelectedCampaignId = useCallback((id: string) => {
     setSelectedCampaignIdState(id);
+  }, []);
+  const setSelectedTarget = useCallback(
+    (tenantId: string, brandId: string) => {
+      const sameTarget = tenantId === selectedTenantId && brandId === selectedBrandId;
+      setSelectedTenantIdState(tenantId);
+      setSelectedBrandIdState(brandId);
+      if (!sameTarget) {
+        setSelectedCampaignIdState("");
+        setSelectedRoleRefState(null);
+        setHarnessIntent((prev) => ({ ...prev, roleIntent: null }));
+      }
+    },
+    [selectedTenantId, selectedBrandId],
+  );
+  const setSelectedWorkflowId = useCallback((id: string) => {
+    setSelectedWorkflowIdState(id);
   }, []);
 
   const setHarnessRoleIntent = useCallback(
@@ -404,6 +425,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       selectedBrandId,
       selectedCampaignId,
       selectedCampaign,
+      selectedWorkflowId,
       selectedRoleRef,
       selectedRole,
       selectedStageId,
@@ -426,6 +448,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setSelectedTenantId,
       setSelectedBrandId,
       setSelectedCampaignId,
+      setSelectedTarget,
+      setSelectedWorkflowId,
       setSelectedRoleRef,
       setSelectedStageId,
       refreshAll,
@@ -444,6 +468,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     selectedTenantId,
     selectedBrandId,
     selectedCampaignId,
+    selectedWorkflowId,
     selectedRoleRef,
     selectedStageId,
     scopeIntent,

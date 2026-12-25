@@ -86,8 +86,9 @@ function defaultHarnessParams(): HarnessParams {
 }
 
 function harnessScopeLabel(scope: string): string {
-  if (scope === "brand") return "品牌覆寫";
-  if (scope === "tenant") return "客戶覆寫";
+  if (scope === "campaign") return "專案覆寫";
+  if (scope === "brand") return "行銷目標覆寫";
+  if (scope === "tenant") return "工作空間覆寫";
   return "引擎預設";
 }
 

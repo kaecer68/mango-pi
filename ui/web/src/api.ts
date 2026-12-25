@@ -204,6 +204,15 @@ export const api = {
     });
   },
 
+  async createMarketingTarget(
+    payload: BrandCreateRequest & { tenant?: string },
+  ): Promise<BrandCreateResponse & { tenant_id: string }> {
+    return request<BrandCreateResponse & { tenant_id: string }>("/api/marketing-targets", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
   async previewLaunch(payload: LaunchPreviewRequest): Promise<LaunchPreviewResponse> {
     return request<LaunchPreviewResponse>("/api/launch/preview", {
       method: "POST",

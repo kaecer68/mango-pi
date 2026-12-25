@@ -578,6 +578,7 @@ export function createUiApp(options: UiServerOptions = {}): Hono {
       "/workflow",
       "/verify",
       "/assets",
+      "/new",
       "/setup",
       "/campaigns/:tenant/:brand/:campId",
     ]) {

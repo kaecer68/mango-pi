@@ -44,6 +44,9 @@ export interface BrandCreateRequest {
   risk_appetite?: RiskAppetite;
   owner_scale_goal?: string;
   mode?: string;
+  description?: string;
+  plan_source?: string;
+  source?: string;
 }
 
 export interface BrandDetail extends BrandSummary {
@@ -62,6 +65,8 @@ export interface BrandDetail extends BrandSummary {
   sources?: string[];
   owner_scale_goal?: "300k" | "10m" | "100m" | string;
   mode?: "url" | "product" | string;
+  description?: string;
+  source?: string;
   sha256?: string;
 }
 
@@ -253,6 +258,7 @@ export interface LaunchPreviewRequest {
   tenantId: string;
   brandId: string;
   mode: "pro" | "lite";
+  pipelineId?: string;
   url?: string;
   from?: string;
   productId?: string;
@@ -309,6 +315,7 @@ export interface LaunchRequest {
   tenantId: string;
   brandId: string;
   mode: "pro" | "lite";
+  pipelineId?: string;
   url?: string;
   from?: string;
   fromStage?: string;
@@ -847,7 +854,7 @@ export interface HarnessSnapshot {
   active_skills: string[];
   hard_boundaries: string[];
   active_harness_preset?: string;
-  harness_scope?: "engine" | "tenant" | "brand";
+  harness_scope?: "engine" | "tenant" | "brand" | "campaign";
   enabled_capabilities?: string[];
   [key: string]: unknown;
 }
@@ -1457,7 +1464,7 @@ export interface HarnessPresetSummary {
 export interface HarnessEffectiveConfig {
   preset_id: string;
   preset_name: string;
-  source_scope: "engine" | "tenant" | "brand";
+  source_scope: "engine" | "tenant" | "brand" | "campaign";
   capabilities: Record<string, boolean>;
   params: HarnessParams;
   tenant_sha256: string | null;
@@ -1687,7 +1694,7 @@ export interface HarnessSnapshotV2 {
   hard_boundaries: string[];
   active_skills: string[];
   active_harness_preset?: string;
-  harness_scope?: "engine" | "tenant" | "brand";
+  harness_scope?: "engine" | "tenant" | "brand" | "campaign";
   enabled_capabilities?: string[];
   allowed_proposal_kinds: HarnessProposalKind[];
   available_actions: string[];

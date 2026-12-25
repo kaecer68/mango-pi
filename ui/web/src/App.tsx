@@ -9,6 +9,7 @@ import { WorkflowPage } from "./WorkflowPage";
 import { VerifyPage } from "./VerifyPage";
 import { AssetsPage } from "./AssetsPage";
 import { SetupPage } from "./SetupPage";
+import { NewPage } from "./NewPage";
 
 function NotFoundPage() {
   return (
@@ -34,6 +35,7 @@ function AppRoutes() {
   else if (pathname === "/workflow" || pathname === "/workflows") page = <WorkflowPage />;
   else if (pathname === "/verify" || matchCampaignRoute(pathname)) page = <VerifyPage />;
   else if (pathname === "/assets") page = <AssetsPage />;
+  else if (pathname === "/new") page = <NewPage />;
   else if (pathname === "/setup") page = <SetupPage />;
   else page = <NotFoundPage />;
   return <AppShell>{page}</AppShell>;

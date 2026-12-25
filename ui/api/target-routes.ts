@@ -20,7 +20,7 @@ import {
   writeTextAtomic,
 } from "./utils";
 import { probeSite } from "../../core/adapters/site-probe";
-import { initBrand } from "../../core/tenant/workspace";
+import { initBrand, initTenant } from "../../core/tenant/workspace";
 import {
   ConflictError,
   sha256Text,
@@ -77,10 +77,12 @@ function parseRiskAppetite(value: unknown): "safe" | "bold" | "wild" | undefined
 }
 
 export function registerTargetRoutes(app: Hono, deps: ApiDeps): void {
-  app.post("/api/tenants/:tenant/brands", async (c) => {
-    const tenant = requireParam(c, "tenant", "tenant");
-    const tenantDir = requireTenantDir(deps, tenant);
-    const body = await readJsonBody(c);
+  async function createBrandForTenant(
+  deps: ApiDeps,
+  tenant: string,
+  body: Record<string, any>,
+): Promise<Record<string, unknown>> {
+  const tenantDir = requireTenantDir(deps, tenant);
     const rawBrandId = pickString(body.brand_id, body.brandId, body.id, body.slug);
     if (!rawBrandId) {
       throw apiError(400, "brand_id 必須為非空字串", "INVALID_BODY");
@@ -109,6 +111,8 @@ export function registerTargetRoutes(app: Hono, deps: ApiDeps): void {
       throw apiError(400, "mode 只能是 url 或 product", "INVALID_BODY");
     }
     const riskAppetite = parseRiskAppetite(body.risk_appetite);
+    const description = pickString(body.description, body.note);
+    const planSource = pickString(body.plan_source, body.source);
     const brandDir = path.join(tenantDir, "brands", brandId);
     if (fs.existsSync(brandDir) || fs.existsSync(path.join(brandDir, "brand.yaml"))) {
       throw apiError(409, `品牌已存在：${brandId}`, "CONFLICT");
@@ -134,6 +138,8 @@ export function registerTargetRoutes(app: Hono, deps: ApiDeps): void {
         doc.set("owner_scale_goal", ownerScale ?? "300k");
         doc.set("mode", mode ?? "url");
         if (riskAppetite !== undefined) doc.set("risk_appetite", riskAppetite);
+        if (description) doc.set("description", description);
+        if (planSource) doc.set("source", planSource);
         doc.set("status", "draft-needs-verification");
       });
       writeTextAtomic(brandPath, nextBrandRaw);
@@ -176,6 +182,8 @@ export function registerTargetRoutes(app: Hono, deps: ApiDeps): void {
           typeof brand.owner_scale_goal === "string" ? brand.owner_scale_goal : ownerScale ?? "300k",
         mode: typeof brand.mode === "string" ? brand.mode : mode ?? "url",
         ...(typeof brand.risk_appetite === "string" ? { risk_appetite: brand.risk_appetite } : {}),
+        ...(typeof brand.description === "string" ? { description: brand.description } : {}),
+        ...(typeof brand.source === "string" ? { source: brand.source } : {}),
         products_catalog: products,
         products,
         product_count: products.length,
@@ -195,19 +203,16 @@ export function registerTargetRoutes(app: Hono, deps: ApiDeps): void {
         })(),
         sha256: sha256Text(nextBrandRaw),
       };
-      return c.json(
-        {
-          ok: true,
-          tenant_id: tenant,
-          brand_id: brandId,
-          created: true,
-          ...(typeof detail.risk_appetite === "string"
-            ? { risk_appetite: detail.risk_appetite }
-            : {}),
-          brand: detail,
-        },
-        201,
-      );
+      return {
+        ok: true,
+        tenant_id: tenant,
+        brand_id: brandId,
+        created: true,
+        ...(typeof detail.risk_appetite === "string"
+          ? { risk_appetite: detail.risk_appetite }
+          : {}),
+        brand: detail,
+      };
     } catch (error) {
       if (created) {
         try {
@@ -218,6 +223,25 @@ export function registerTargetRoutes(app: Hono, deps: ApiDeps): void {
       }
       throw error;
     }
+}
+
+  app.post("/api/tenants/:tenant/brands", async (c) => {
+    const tenant = requireParam(c, "tenant", "tenant");
+    const body = await readJsonBody(c);
+    const result = await createBrandForTenant(deps, tenant, body);
+    return c.json(result, 201);
+  });
+
+  app.post("/api/marketing-targets", async (c) => {
+    const body = await readJsonBody(c);
+    const existing = deps.workspace.listTenantIds();
+    let tenant = pickString(body.tenant, body.tenant_id, body.tenantId) || existing[0] || "main";
+    tenant = assertSafeSlug(tenant, "tenant");
+    if (!fs.existsSync(path.join(deps.tenantsRoot, tenant, "tenant.yaml"))) {
+      initTenant({ slug: tenant, tenantsRoot: deps.tenantsRoot });
+    }
+    const result = await createBrandForTenant(deps, tenant, body);
+    return c.json(result, 201);
   });
 
   app.post("/api/targets/probe", async (c) => {
@@ -500,6 +524,13 @@ export function registerTargetRoutes(app: Hono, deps: ApiDeps): void {
     }
     if (note) cloned.note = note;
     if (productId !== undefined) cloned.product_id = productId;
+    if (cloned.project_config && typeof cloned.project_config === "object") {
+      const cfg = cloned.project_config as unknown as Record<string, unknown>;
+      if (productId !== undefined) cfg.product_id = productId;
+      if (cloned.url) cfg.url = cloned.url;
+      if (cloned.pipeline_id) cfg.workflow_id = cloned.pipeline_id;
+      if (cloned.mode) cfg.workflow_mode = cloned.mode;
+    }
     cloned.source_campaign_id = campId;
     const freshStages: CampaignState["stages"] = {};
     for (const [stageId, st] of Object.entries(source.stages ?? {})) {

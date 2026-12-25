@@ -10,6 +10,7 @@ function S({ children, ...p }: P & { children: ReactNode }) {
 }
 
 export const IMenu = (p: P) => <S {...p}><line x1="4" y1="6" x2="20" y2="6" /><line x1="4" y1="12" x2="20" y2="12" /><line x1="4" y1="18" x2="20" y2="18" /></S>;
+export const ISidebar = (p: P) => <S {...p}><rect x="3" y="4" width="18" height="16" rx="2.5" /><line x1="9" y1="4" x2="9" y2="20" /></S>;
 export const IHome = (p: P) => <S {...p}><path d="M3 10.5 12 3l9 7.5" /><path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5" /></S>;
 export const ITeam = (p: P) => <S {...p}><circle cx="9" cy="8" r="3.5" /><path d="M2.5 19.5c0-3.2 2.9-5.5 6.5-5.5s6.5 2.3 6.5 5.5" /><circle cx="17" cy="9" r="2.5" /><path d="M18 14.5c2 .5 3.5 2.2 3.5 4.5" /></S>;
 export const ITarget = (p: P) => <S {...p}><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="5" /><circle cx="12" cy="12" r="1.5" fill="currentColor" /></S>;
