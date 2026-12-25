@@ -174,9 +174,9 @@ export function BotRail() {
                     >
                       <span className={`bot-avatar ${kind}`}>
                         {kind === "exec" ? (
-                          <IPersonExec width={16} height={16} />
+                          <IPersonExec width={18} height={18} />
                         ) : (
-                          <IPersonReview width={16} height={16} />
+                          <IPersonReview width={18} height={18} />
                         )}
                         <span className={`bot-dot ${selected ? "ok" : ""}`} />
                       </span>
