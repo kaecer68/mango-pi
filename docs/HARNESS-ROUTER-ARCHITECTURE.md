@@ -1,6 +1,6 @@
 # MANGO-PI AI 助理 Harness Router 架構設計（v1.1，經 k3.1-pro 審查修訂）
 
-> 狀態：Stage 0 設計定案（2026-12-25，v1.2；k3.1-pro 第三輪 verdict = APPROVE）；Stage 1 純 Router Core 已實作；Stage 2 responder/tool executor/apply binding 已實作；Stage 3 Harness UI 與五個 profiles 已實作；Stage 4A Asset Version／Durable Job／RenderAdapter 基礎已實作並完成 k3.1-pro 驗收修正；Stage 4B Assets 影像工作路徑第一版（mock/API/UI/lineage/compare）已實作（2026-12-25；真實 provider 冒煙與人工 UAT 待業主）
+> 狀態：Stage 0 設計定案（2026-12-25，v1.2；k3.1-pro 第三輪 verdict = APPROVE）；Stage 1 純 Router Core 已實作；Stage 2 responder/tool executor/apply binding 已實作；Stage 3 Harness UI 與五個 profiles 已實作；Stage 4A Asset Version／Durable Job／RenderAdapter 基礎已實作並完成 k3.1-pro 驗收修正；Stage 4B Assets 影像工作路徑第一版（mock/API/UI/lineage/compare）已實作（2026-12-25；真實 provider 冒煙腳本已備（scripts/asset-provider-smoke.ts，需業主憑證與明確同意）；人工 UAT 待業主）
 > 核心定位：AI 助理 Harness Router 是 MANGO-PI 的差異化核心，不是通用 coding-agent 的 AGENTS.md／skill 自動掃描，也不是一般設定頁。
 > 審查紀錄：`kimi-coding/k3.1-pro` 第一輪 = **REVISE**；第二輪剩 Layer 0 權限上限與 write_target 綁定兩點，已於 v1.2 補齊；第三輪 verdict = **APPROVE**。可進 Stage 1。
 > 實作要求：每個階段的實作與權限變更，必須在同一變更同步更新 `docs/CONSTITUTION-SSOT.md`，不可先做再回填。
