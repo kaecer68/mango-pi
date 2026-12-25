@@ -911,3 +911,20 @@ summary:focus-visible,
 .new-step-card .sub { margin: 0; }
 .new-target-summary { display: flex; align-items: center; gap: 8px; }
 .new-target-summary strong { font-size: 13px; }
+
+/* 中間欄自己的 Top Bar：核心頁面導覽 + 工作流選單 */
+.center-topbar {
+  position: sticky;
+  top: -18px;
+  z-index: 26;
+  margin: -18px -22px 12px;
+  padding: 10px 22px 0;
+  background: rgba(20, 20, 24, 0.94);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--border);
+}
+.center-topbar .topnav { width: fit-content; max-width: 100%; margin-bottom: 8px; }
+.center-topbar .center-workflow-bar { margin-bottom: 10px; }
+@media (max-width: 1180px) {
+  .center-topbar { margin-left: -12px; margin-right: -12px; padding-left: 12px; padding-right: 12px; }
+}

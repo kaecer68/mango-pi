@@ -1,28 +1,9 @@
-import { Link, usePathname, useRouter } from "./router";
+import { Link, useRouter } from "./router";
 import { useWorkspace } from "./WorkspaceContext";
 import { MangoMark } from "./MangoMark";
-import {
-  IHome,
-  ITeam,
-  ITarget,
-  IVerify,
-  IAssets,
-  ISidebar,
-  ISettings,
-  IChat,
-  IPlus,
-} from "./icons3";
-
-const NAV_ITEMS = [
-  { to: "/", label: "Home", icon: IHome, match: (p: string) => p === "/" },
-  { to: "/team", label: "Team", icon: ITeam, match: (p: string) => p === "/team" || p === "/roles" },
-  { to: "/target", label: "Target", icon: ITarget, match: (p: string) => p === "/target" || p === "/launch" },
-  { to: "/verify", label: "Verify", icon: IVerify, match: (p: string) => p === "/verify" || p.startsWith("/campaigns/") },
-  { to: "/assets", label: "Assets", icon: IAssets, match: (p: string) => p === "/assets" },
-];
+import { ISidebar, ISettings, IChat, IPlus } from "./icons3";
 
 export function TopBar() {
-  const pathname = usePathname();
   const { navigate } = useRouter();
   const {
     tenants,
@@ -69,24 +50,6 @@ export function TopBar() {
           <ISidebar width={17} height={17} />
         </button>
       </div>
-
-      <nav className="topnav" aria-label="核心導覽">
-        {NAV_ITEMS.map((item) => {
-          const Icon = item.icon;
-          const active = item.match(pathname);
-          return (
-            <Link
-              key={item.to}
-              to={item.to}
-              className={`nav-btn ${active ? "active" : ""}`}
-              aria-current={active ? "page" : undefined}
-            >
-              <Icon width={15} height={15} />
-              {item.label}
-            </Link>
-          );
-        })}
-      </nav>
 
       <div className="context-pill target-context" aria-label="行銷目標與專案名稱">
         <label className="context-select">

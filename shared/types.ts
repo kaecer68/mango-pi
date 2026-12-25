@@ -1301,6 +1301,115 @@ export interface ModelBinding {
   max_tokens?: number;
 }
 
+
+export interface CampaignProjectOverrides {
+  role_bindings?: Record<string, ModelBinding>;
+  role_skills?: Record<string, string[]>;
+  stage_skills?: Record<string, string[]>;
+  stage_checker_skills?: Record<string, string[]>;
+  stage_models?: Record<string, ModelBinding>;
+  checker_stage_models?: Record<string, ModelBinding>;
+  harness?: Pick<
+    HarnessEffectiveConfig,
+    "preset_id" | "preset_name" | "capabilities" | "params"
+  >;
+}
+
+export interface CampaignProjectConfig {
+  version: 1 | 2;
+  workflow_id: string;
+  workflow_mode: "pro" | "lite";
+  url?: string;
+  product_id?: string;
+  note?: string;
+  overrides?: CampaignProjectOverrides;
+  imported_from?: Record<string, unknown>;
+  updated_at?: string;
+}
+
+export interface CampaignConfigUpdateRequest {
+  name?: string;
+  note?: string;
+  url?: string;
+  product_id?: string | null;
+  workflow_id?: string;
+  pipeline_id?: string;
+  reset_overrides?: boolean;
+  stage_models?: Record<string, ModelBinding | null>;
+  checker_stage_models?: Record<string, ModelBinding | null>;
+}
+
+export interface CampaignConfigUpdateResponse {
+  ok: true;
+  campaign_id: string;
+  project_config: CampaignProjectConfig;
+  name?: string;
+  note?: string;
+  url?: string | null;
+  product_id?: string | null;
+  mode: "pro" | "lite";
+  pipeline_id: string;
+}
+
+export interface CampaignConfigResponse {
+  ok: true;
+  campaign_id: string;
+  name?: string;
+  note?: string;
+  project_config: CampaignProjectConfig;
+  effective: {
+    workflow_id: string;
+    workflow_mode: "pro" | "lite";
+    url?: string | null;
+    product_id?: string | null;
+    harness: Pick<HarnessEffectiveConfig, "preset_id" | "preset_name" | "capabilities" | "params">;
+    roles: Record<string, { model_binding: ModelBinding | null; skills: string[] }>;
+    stage_skills: Record<string, string[]>;
+    stage_checker_skills: Record<string, string[]>;
+    stage_models: Record<string, ModelBinding>;
+    checker_stage_models: Record<string, ModelBinding>;
+    stages: Array<{ id: string; name?: string; role?: string; checker_role?: string | null }>;
+  };
+}
+
+export interface CampaignConfigBundle {
+  format: "mango-pi-project-config";
+  version: 1;
+  exported_at: string;
+  source: {
+    tenant_id: string;
+    brand_id: string;
+    campaign_id: string;
+    name?: string;
+  };
+  workflow: { id: string; mode: "pro" | "lite" };
+  project: { url?: string; product_id?: string; note?: string };
+  harness: Pick<
+    HarnessEffectiveConfig,
+    "preset_id" | "preset_name" | "capabilities" | "params"
+  >;
+  roles: Record<string, { model_binding: ModelBinding; skills: string[] }>;
+  stage_skills: Record<string, string[]>;
+  stage_checker_skills: Record<string, string[]>;
+  stage_models: Record<string, ModelBinding>;
+  checker_stage_models: Record<string, ModelBinding>;
+}
+
+export interface CampaignConfigExportResponse {
+  ok: true;
+  file_name: string;
+  bundle: CampaignConfigBundle;
+}
+
+export interface CampaignConfigImportRequest {
+  tenantId: string;
+  brandId: string;
+  name: string;
+  note?: string;
+  productId?: string;
+  bundle: CampaignConfigBundle;
+}
+
 export interface ModelSlotBinding {
   slot: string;
   label: string;

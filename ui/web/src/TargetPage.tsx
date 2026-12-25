@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import type { ProductCatalogItem, RiskAppetite, WorkflowSummary } from "../../../shared/types";
+import type { CampaignConfigBundle, CampaignConfigResponse, ModelBinding, ProductCatalogItem, ProviderCenterSnapshot, RiskAppetite, WorkflowSummary } from "../../../shared/types";
 import { ApiError, api } from "./api";
 import { useWorkspace } from "./WorkspaceContext";
 import { useRouter } from "./router";
@@ -19,6 +19,17 @@ function friendlyLaunchError(caught: unknown): string {
     return caught.message.replace(/(?<![\w:/])\/[^\s"'`，。；：,;)]+/g, "（本機路徑已隱藏）");
   }
   return caught instanceof Error ? caught.message : String(caught);
+}
+
+
+function modelKey(binding: { provider: string; model: string } | null | undefined): string {
+  return binding ? `${binding.provider}::${binding.model}` : "";
+}
+
+function parseModelKey(value: string): ModelBinding | null {
+  const split = value.indexOf("::");
+  if (split <= 0) return null;
+  return { provider: value.slice(0, split), model: value.slice(split + 2) };
 }
 
 const RISK_OPTIONS: Array<{ id: RiskAppetite; label: string; note: string }> = [
@@ -99,6 +110,30 @@ export function TargetPage() {
   const [brandError, setBrandError] = useState<string | null>(null);
   const [creatingBrand, setCreatingBrand] = useState(false);
   const [pendingBrandId, setPendingBrandId] = useState("");
+  const [configOpen, setConfigOpen] = useState(false);
+  const [configCampaignId, setConfigCampaignId] = useState("");
+  const [configData, setConfigData] = useState<CampaignConfigResponse | null>(null);
+  const [configLoading, setConfigLoading] = useState(false);
+  const [configSaving, setConfigSaving] = useState(false);
+  const [configName, setConfigName] = useState("");
+  const [configNote, setConfigNote] = useState("");
+  const [configUrl, setConfigUrl] = useState("");
+  const [configProduct, setConfigProduct] = useState("");
+  const [configWorkflow, setConfigWorkflow] = useState("");
+  const [configStageModels, setConfigStageModels] = useState<Record<string, string>>({});
+  const [configCheckerModels, setConfigCheckerModels] = useState<Record<string, string>>({});
+  const [providerSnapshot, setProviderSnapshot] = useState<ProviderCenterSnapshot | null>(null);
+  const [configError, setConfigError] = useState<string | null>(null);
+  const [configNotice, setConfigNotice] = useState<string | null>(null);
+  const [configExporting, setConfigExporting] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importText, setImportText] = useState("");
+  const [importName, setImportName] = useState("");
+  const [importNote, setImportNote] = useState("");
+  const [importProduct, setImportProduct] = useState("");
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importNotice, setImportNotice] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -491,8 +526,219 @@ export function TargetPage() {
     }
   };
 
+  const refreshConfig = async (campaignId: string): Promise<void> => {
+    if (!selectedTenantId || !selectedBrandId) return;
+    setConfigLoading(true);
+    setConfigError(null);
+    try {
+      const res = await api.getCampaignConfig(selectedTenantId, selectedBrandId, campaignId);
+      setConfigData(res);
+      const summary = campaigns.find((item) => item.campaign_id === campaignId);
+      setConfigName(res.name || summary?.name || "");
+      setConfigNote(res.project_config.note || res.note || summary?.note || "");
+      setConfigUrl(res.effective.url || summary?.url || "");
+      setConfigProduct(res.effective.product_id || summary?.product_id || "");
+      setConfigWorkflow(res.effective.workflow_id);
+      const makerMap: Record<string, string> = {};
+      for (const [stageId, binding] of Object.entries(res.effective.stage_models ?? {})) {
+        makerMap[stageId] = modelKey(binding);
+      }
+      const checkerMap: Record<string, string> = {};
+      for (const [stageId, binding] of Object.entries(res.effective.checker_stage_models ?? {})) {
+        checkerMap[stageId] = modelKey(binding);
+      }
+      setConfigStageModels(makerMap);
+      setConfigCheckerModels(checkerMap);
+    } catch (caught) {
+      setConfigError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setConfigLoading(false);
+    }
+  };
+
+  const openCampaignConfig = (campaignId: string): void => {
+    setConfigCampaignId(campaignId);
+    setConfigData(null);
+    setConfigNotice(null);
+    setConfigError(null);
+    setConfigOpen(true);
+    void refreshConfig(campaignId);
+    if (!providerSnapshot) {
+      void api.getSetupProviders().then(setProviderSnapshot).catch(() => setProviderSnapshot(null));
+    }
+  };
+
+  const saveCampaignConfig = async (): Promise<void> => {
+    if (!selectedTenantId || !selectedBrandId || !configCampaignId || configSaving) return;
+    setConfigSaving(true);
+    setConfigError(null);
+    setConfigNotice(null);
+    try {
+      const stageModelsPayload: Record<string, ModelBinding | null> = {};
+      const checkerModelsPayload: Record<string, ModelBinding | null> = {};
+      if (configData) {
+        for (const stage of configData.effective.stages) {
+          const makerVal = configStageModels[stage.id] || "";
+          if (makerVal) {
+            const binding = parseModelKey(makerVal);
+            if (binding) stageModelsPayload[stage.id] = binding;
+          } else if (configData.effective.stage_models?.[stage.id]) {
+            stageModelsPayload[stage.id] = null;
+          }
+          if (stage.checker_role) {
+            const checkerVal = configCheckerModels[stage.id] || "";
+            if (checkerVal) {
+              const binding = parseModelKey(checkerVal);
+              if (binding) checkerModelsPayload[stage.id] = binding;
+            } else if (configData.effective.checker_stage_models?.[stage.id]) {
+              checkerModelsPayload[stage.id] = null;
+            }
+          }
+        }
+      }
+      const res = await api.updateCampaignConfig(selectedTenantId, selectedBrandId, configCampaignId, {
+        name: configName.trim(),
+        note: configNote.trim(),
+        url: configUrl.trim(),
+        product_id: configProduct || null,
+        workflow_id: configWorkflow,
+        ...(Object.keys(stageModelsPayload).length > 0 ? { stage_models: stageModelsPayload } : {}),
+        ...(Object.keys(checkerModelsPayload).length > 0 ? { checker_stage_models: checkerModelsPayload } : {}),
+      });
+      setConfigData((prev) =>
+        prev
+          ? {
+              ...prev,
+              project_config: res.project_config,
+              effective: {
+                ...prev.effective,
+                workflow_id: res.pipeline_id,
+                workflow_mode: res.mode,
+                url: res.url ?? null,
+                product_id: res.product_id ?? null,
+              },
+            }
+          : prev,
+      );
+      setConfigNotice("已儲存專案配置");
+      await refreshConfig(configCampaignId);
+      await refreshCampaigns();
+      await refreshAll();
+    } catch (caught) {
+      if (caught instanceof ApiError && caught.status === 409) {
+        setConfigError(caught.message || "此專案目前無法修改工作流。");
+      } else {
+        setConfigError(caught instanceof Error ? caught.message : String(caught));
+      }
+    } finally {
+      setConfigSaving(false);
+    }
+  };
+
+  const resetProjectOverrides = async (): Promise<void> => {
+    if (!selectedTenantId || !selectedBrandId || !configCampaignId || configSaving) return;
+    setConfigSaving(true);
+    setConfigError(null);
+    setConfigNotice(null);
+    try {
+      await api.updateCampaignConfig(selectedTenantId, selectedBrandId, configCampaignId, {
+        reset_overrides: true,
+      });
+      setConfigNotice("已改回跟隨 Team／平台目前設定");
+      await refreshConfig(configCampaignId);
+      await refreshCampaigns();
+      await refreshAll();
+    } catch (caught) {
+      setConfigError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setConfigSaving(false);
+    }
+  };
+
+  const exportProjectConfig = async (): Promise<void> => {
+    if (!selectedTenantId || !selectedBrandId || !configCampaignId || configExporting) return;
+    setConfigExporting(true);
+    setConfigError(null);
+    setConfigNotice(null);
+    try {
+      const res = await api.exportCampaignConfig(selectedTenantId, selectedBrandId, configCampaignId);
+      const text = JSON.stringify(res.bundle, null, 2);
+      const blob = new Blob([text], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = res.file_name;
+      link.click();
+      URL.revokeObjectURL(url);
+      try {
+        await navigator.clipboard.writeText(text);
+        setConfigNotice(`已下載 ${res.file_name}，並複製分享 JSON`);
+      } catch {
+        setConfigNotice(`已下載 ${res.file_name}`);
+      }
+    } catch (caught) {
+      setConfigError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setConfigExporting(false);
+    }
+  };
+
+  const openImportConfig = (): void => {
+    setImportText("");
+    setImportName("");
+    setImportNote("");
+    setImportProduct("");
+    setImportError(null);
+    setImportNotice(null);
+    setImportOpen(true);
+  };
+
+  const importProjectConfig = async (): Promise<void> => {
+    if (!selectedTenantId || !selectedBrandId || importing) return;
+    const name = importName.trim();
+    if (!name) {
+      setImportError("請填寫新專案名稱。");
+      return;
+    }
+    let bundle: unknown;
+    try {
+      bundle = JSON.parse(importText);
+    } catch {
+      setImportError("分享配置不是有效 JSON，請重新貼上或選擇檔案。");
+      return;
+    }
+    setImporting(true);
+    setImportError(null);
+    setImportNotice(null);
+    try {
+      const res = await api.importCampaignConfig({
+        tenantId: selectedTenantId,
+        brandId: selectedBrandId,
+        name,
+        ...(importNote.trim() ? { note: importNote.trim() } : {}),
+        ...(importProduct ? { productId: importProduct } : {}),
+        bundle: bundle as CampaignConfigBundle,
+      });
+      setImportOpen(false);
+      setSelectedCampaignId(res.campaign_id);
+      setProjectNotice(`已匯入分享配置並建立專案：${res.name || name}`);
+      await refreshCampaigns();
+      await refreshAll();
+    } catch (caught) {
+      setImportError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setImporting(false);
+    }
+  };
+
   const currentScale = SCALE_OPTIONS.find((s) => s.id === scale) ?? SCALE_OPTIONS[0]!;
   const tenantBrands = tenants.find((t) => t.tenant_id === selectedTenantId)?.brands ?? [];
+  const configCampaignSummary = campaigns.find((item) => item.campaign_id === configCampaignId);
+  const configHasOverrides = Boolean(configData?.project_config.overrides);
+  const configWorkflowLocked = Boolean(
+    configCampaignSummary?.stages &&
+      Object.values(configCampaignSummary.stages).some((stage) => stage.status !== "pending"),
+  );
 
   return (
     <div className="stack">
@@ -530,6 +776,9 @@ export function TargetPage() {
             }}
           >
             <IPlus width={14} height={14} /> 新增專案
+          </button>
+          <button type="button" className="btn btn-sm" onClick={openImportConfig}>
+            匯入分享配置
           </button>
         </div>
       </div>
@@ -734,6 +983,9 @@ export function TargetPage() {
                             載入
                           </button>
                         )}
+                        <button type="button" className="btn btn-sm" onClick={() => openCampaignConfig(campaign.campaign_id)}>
+                          配置
+                        </button>
                         <button type="button" className="btn btn-sm" onClick={() => void cloneProject(campaign.campaign_id)}>
                           複製配置
                         </button>
@@ -920,6 +1172,257 @@ export function TargetPage() {
               <button type="button" className="btn" onClick={() => setNewProjectOpen(false)}>取消</button>
               <button type="button" className="btn btn-grad" onClick={() => void createProject()} disabled={creating}>
                 {creating ? "建立中…" : "建立專案"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {configOpen && (
+        <div className="backdrop center-modal" onClick={(e) => e.target === e.currentTarget && !configSaving && setConfigOpen(false)}>
+          <div className="modal stack modal-stack" style={{ maxWidth: 680, maxHeight: "86vh", overflowY: "auto" }}>
+            <div className="between" style={{ flexWrap: "nowrap", alignItems: "flex-start" }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <h2>專案配置</h2>
+                <p className="sub">專案名稱、產品、入口與工作流屬於這個專案；角色模型與技能預設跟隨 Team 與平台目前設定。</p>
+              </div>
+              <button type="button" className="icon-only" style={{ width: 28, height: 28, flexShrink: 0 }} onClick={() => setConfigOpen(false)} aria-label="關閉專案配置">×</button>
+            </div>
+            {configLoading && <div className="sub">正在讀取專案配置…</div>}
+            {configError && <div className="banner banner-red" role="alert"><span>{configError}</span></div>}
+            {configNotice && <div className="banner banner-green" role="status"><span>{configNotice}</span></div>}
+            {!configLoading && configData && (
+              <>
+                <div className="grid-2">
+                  <div className="field">
+                    <label>專案名稱</label>
+                    <input
+                      type="text"
+                      value={configName}
+                      onChange={(e) => setConfigName(e.target.value)}
+                      placeholder="例如：2026 春季體驗盒"
+                    />
+                  </div>
+                  <div className="field">
+                    <label>專案備註（選填）</label>
+                    <input
+                      type="text"
+                      value={configNote}
+                      onChange={(e) => setConfigNote(e.target.value)}
+                      placeholder="例如：Q2 活動版本"
+                    />
+                  </div>
+                  <div className="field">
+                    <label>工作流</label>
+                    <select
+                      value={configWorkflow}
+                      onChange={(e) => setConfigWorkflow(e.target.value)}
+                      disabled={configWorkflowLocked || workflows.length === 0}
+                    >
+                      {workflows.length === 0 && <option value="">尚無可用工作流</option>}
+                      {workflows.map((workflow) => (
+                        <option key={workflow.id} value={workflow.id}>
+                          {(workflow.name || workflow.id)}（{workflow.stage_count} 關）
+                        </option>
+                      ))}
+                    </select>
+                    {configWorkflowLocked && (
+                      <span className="tiny">此專案已開始執行，工作流已鎖定；可複製配置成新專案再切換。</span>
+                    )}
+                  </div>
+                  <div className="field">
+                    <label>主打產品</label>
+                    <select value={configProduct} onChange={(e) => setConfigProduct(e.target.value)}>
+                      <option value="">未指定</option>
+                      {products.map((product) => (
+                        <option key={product.product_id} value={product.product_id}>
+                          {String(product.name ?? product.product_id)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="field" style={{ gridColumn: "1 / -1" }}>
+                    <label>官網或產品入口網址（選填）</label>
+                    <input
+                      type="url"
+                      value={configUrl}
+                      onChange={(e) => setConfigUrl(e.target.value)}
+                      placeholder="https://example.com/"
+                    />
+                  </div>
+                </div>
+                <details className="model-picker-more">
+                  <summary>每一步模型覆寫（選填；留空跟隨角色 Team 設定）</summary>
+                  <div className="stack-sm" style={{ marginTop: 8 }}>
+                    {configData.effective.stages.length === 0 && (
+                      <span className="tiny">此工作流沒有可設定的關卡。</span>
+                    )}
+                    {configData.effective.stages.map((stage) => (
+                      <div className="grid-2" key={stage.id}>
+                        <label className="field">
+                          <span>{stage.id}{stage.name ? ` ・ ${stage.name}` : ""}</span>
+                          <select
+                            value={configStageModels[stage.id] || ""}
+                            onChange={(e) =>
+                              setConfigStageModels((prev) => ({ ...prev, [stage.id]: e.target.value }))
+                            }
+                          >
+                            <option value="">跟隨角色 Team 設定</option>
+                            {(providerSnapshot?.enabled_llm_models ?? []).map((option) => {
+                              const value = `${option.provider}::${option.model}`;
+                              return (
+                                <option key={value} value={value}>
+                                  {option.label}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        </label>
+                        {stage.checker_role && (
+                          <label className="field">
+                            <span>Checker（{stage.checker_role}）</span>
+                            <select
+                              value={configCheckerModels[stage.id] || ""}
+                              onChange={(e) =>
+                                setConfigCheckerModels((prev) => ({ ...prev, [stage.id]: e.target.value }))
+                              }
+                            >
+                              <option value="">跟隨 Checker Team 設定</option>
+                              {(providerSnapshot?.enabled_llm_models ?? []).map((option) => {
+                                const value = `${option.provider}::${option.model}`;
+                                return (
+                                  <option key={value} value={value}>
+                                    {option.label}
+                                  </option>
+                                );
+                              })}
+                            </select>
+                          </label>
+                        )}
+                      </div>
+                    ))}
+                    <div className="tiny">關卡模型覆寫屬於此專案；Team 改角色模型時，未覆寫的關卡會自動跟上。</div>
+                  </div>
+                </details>
+                <div className="card card-sm stack">
+                  <div className="between">
+                    <strong>角色模型、技能與 Pi 底座</strong>
+                    <span className={`pill ${configHasOverrides ? "pill-amber" : "pill-green"}`}>
+                      {configHasOverrides ? "含分享覆寫" : "跟隨 Team／平台目前設定"}
+                    </span>
+                  </div>
+                  <div className="tiny">
+                    {configHasOverrides
+                      ? "此專案帶有匯入或自訂的覆寫；Team 新設定不會自動覆蓋這些覆寫，可重設回目前設定。"
+                      : "Team 修改角色模型或技能後，會直接套用到此專案；既有文案與圖片等資產不會遺失。"}
+                  </div>
+                  <div className="tiny">
+                    Pi 底座：{configData.effective.harness.preset_name} ｜ 角色 {Object.keys(configData.effective.roles).length} ｜ 關卡模型覆寫 {Object.keys(configData.effective.stage_models).length + Object.keys(configData.effective.checker_stage_models).length}
+                  </div>
+                  {configHasOverrides && (
+                    <div>
+                      <button type="button" className="btn btn-amber btn-sm" onClick={() => void resetProjectOverrides()} disabled={configSaving}>
+                        重設為 Team／平台目前設定
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <div className="row" style={{ justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                  <button type="button" className="btn btn-sm" onClick={() => void exportProjectConfig()} disabled={configExporting}>
+                    {configExporting ? "匯出中…" : "匯出分享配置"}
+                  </button>
+                  <div className="row" style={{ gap: 6 }}>
+                    <button type="button" className="btn" onClick={() => setConfigOpen(false)} disabled={configSaving}>關閉</button>
+                    <button type="button" className="btn btn-grad" onClick={() => void saveCampaignConfig()} disabled={configSaving}>
+                      {configSaving ? "儲存中…" : "儲存專案配置"}
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {importOpen && (
+        <div className="backdrop center-modal" onClick={(e) => e.target === e.currentTarget && !importing && setImportOpen(false)}>
+          <div className="modal stack modal-stack" style={{ maxWidth: 680, maxHeight: "86vh", overflowY: "auto" }}>
+            <div className="between" style={{ flexWrap: "nowrap", alignItems: "flex-start" }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <h2>匯入分享配置</h2>
+                <p className="sub">貼上或選擇其他工作空間／專案匯出的 JSON，建立一個帶相同配置的新專案。</p>
+              </div>
+              <button type="button" className="icon-only" style={{ width: 28, height: 28, flexShrink: 0 }} onClick={() => setImportOpen(false)} aria-label="關閉匯入分享配置">×</button>
+            </div>
+            <label className="field">
+              <span>分享配置 JSON</span>
+              <textarea
+                rows={8}
+                value={importText}
+                onChange={(e) => setImportText(e.target.value)}
+                placeholder='{"format":"mango-pi-project-config","version":1,...}'
+                style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 12 }}
+              />
+            </label>
+            <div className="field">
+              <label>或選擇 JSON 檔案</label>
+              <input
+                type="file"
+                accept="application/json,.json"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  void file.text().then((text) => {
+                    setImportText(text);
+                    if (!importName) {
+                      try {
+                        const parsed = JSON.parse(text) as { source?: { name?: string } };
+                        if (parsed.source?.name) setImportName(`${parsed.source.name}（分享）`);
+                      } catch {
+                        // 由送出時統一驗證 JSON。
+                      }
+                    }
+                  });
+                }}
+              />
+            </div>
+            <div className="grid-2">
+              <div className="field">
+                <label>新專案名稱</label>
+                <input
+                  type="text"
+                  value={importName}
+                  onChange={(e) => setImportName(e.target.value)}
+                  placeholder="例如：春季體驗盒（分享版）"
+                />
+              </div>
+              <div className="field">
+                <label>專案備註（選填）</label>
+                <input
+                  type="text"
+                  value={importNote}
+                  onChange={(e) => setImportNote(e.target.value)}
+                  placeholder="例如：來自分店配置"
+                />
+              </div>
+              <div className="field">
+                <label>主打產品（選填）</label>
+                <select value={importProduct} onChange={(e) => setImportProduct(e.target.value)}>
+                  <option value="">未指定</option>
+                  {products.map((product) => (
+                    <option key={product.product_id} value={product.product_id}>
+                      {String(product.name ?? product.product_id)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            {importError && <div className="banner banner-red" role="alert"><span>{importError}</span></div>}
+            {importNotice && <div className="banner banner-green" role="status"><span>{importNotice}</span></div>}
+            <div className="row" style={{ justifyContent: "flex-end" }}>
+              <button type="button" className="btn" onClick={() => setImportOpen(false)} disabled={importing}>取消</button>
+              <button type="button" className="btn btn-grad" onClick={() => void importProjectConfig()} disabled={importing}>
+                {importing ? "匯入中…" : "匯入並建立專案"}
               </button>
             </div>
           </div>

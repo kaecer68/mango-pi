@@ -15,15 +15,31 @@ import {
 } from "./utils";
 import { SandboxFs } from "../../core/runtime/sandbox-fs";
 import { probeSite } from "../../core/adapters/site-probe";
-import { loadEffectivePipeline } from "../../core/engine/override-resolver";
+import {
+  loadEffectivePipeline,
+  loadEffectiveRoleProfile,
+} from "../../core/engine/override-resolver";
+import {
+  loadHarnessPreset,
+  resolveEffectiveHarness,
+  validateHarnessConfig,
+} from "../../core/runtime/harness-assembler";
+import { normalizeModelBinding } from "../../shared/model-binding";
 import type { CampaignState, StageState } from "../../core/engine/state-machine";
 import type {
+  CampaignConfigBundle,
+  CampaignConfigExportResponse,
+  CampaignConfigResponse,
+  CampaignConfigUpdateResponse,
   CampaignDetail,
+  CampaignProjectConfig,
+  CampaignProjectOverrides,
   CampaignSummary,
   DraftFileDto,
   GateCheckItem,
   GateSummaryDto,
   LaunchPreviewStage,
+  ModelBinding,
   ReviewVerdictDto,
   StageDetail,
   StageStatus,
@@ -483,6 +499,319 @@ async function prepareLaunchSiteProbe(
   }
 }
 
+function projectConfigOf(state: CampaignState): CampaignProjectConfig {
+  const raw = state.project_config;
+  const overrides =
+    raw && raw.version === 2 && raw.overrides && Object.keys(raw.overrides).length > 0
+      ? raw.overrides
+      : undefined;
+  return {
+    version: 2,
+    workflow_id: raw?.workflow_id || state.pipeline_id,
+    workflow_mode: raw?.workflow_mode ?? state.mode,
+    ...(raw?.url || state.url ? { url: raw?.url ?? state.url } : {}),
+    ...(raw?.product_id || state.product_id
+      ? { product_id: raw?.product_id ?? state.product_id }
+      : {}),
+    ...(raw?.note || state.note ? { note: raw?.note ?? state.note } : {}),
+    ...(overrides ? { overrides } : {}),
+    ...(raw?.imported_from ? { imported_from: raw.imported_from } : {}),
+    ...(raw?.updated_at ? { updated_at: raw.updated_at } : {}),
+  };
+}
+
+function stringsOf(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const items = value.filter((item): item is string => typeof item === "string").map((item) => item.trim()).filter(Boolean);
+  return items;
+}
+
+function normalizeBindingMap(value: unknown): Record<string, ModelBinding> | undefined {
+  if (!isPlainObject(value)) return undefined;
+  const out: Record<string, ModelBinding> = {};
+  for (const [key, raw] of Object.entries(value)) {
+    const binding = normalizeModelBinding(raw);
+    if (binding) out[key] = binding;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function normalizeStringArrayMap(value: unknown): Record<string, string[]> | undefined {
+  if (!isPlainObject(value)) return undefined;
+  const out: Record<string, string[]> = {};
+  for (const [key, raw] of Object.entries(value)) {
+    const arr = stringsOf(raw);
+    if (arr) out[key] = arr;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function resolveProjectHarness(
+  deps: ApiDeps,
+  state: CampaignState,
+  tenantDir: string,
+  brandDir: string,
+): Pick<CampaignConfigBundle["harness"], "preset_id" | "preset_name" | "capabilities" | "params"> {
+  const override = state.project_config?.overrides?.harness;
+  if (!override) {
+    const live = resolveEffectiveHarness(deps.registryDir, tenantDir, brandDir);
+    return {
+      preset_id: live.preset_id,
+      preset_name: live.preset_name,
+      capabilities: { ...live.capabilities },
+      params: { ...live.params },
+    };
+  }
+  const engineDefault = resolveEffectiveHarness(deps.registryDir);
+  return {
+    preset_id: override.preset_id,
+    preset_name: override.preset_name || engineDefault.preset_name,
+    capabilities: { ...engineDefault.capabilities, ...override.capabilities },
+    params: { ...engineDefault.params, ...override.params },
+  };
+}
+
+function resolveProjectEffectiveConfig(
+  deps: ApiDeps,
+  tenant: string,
+  brandId: string,
+  state: CampaignState,
+  pipelineId?: string,
+) {
+  const tenantDir = deps.workspace.tenantDir(tenant);
+  const brandDir = deps.workspace.brandDir(tenant, brandId);
+  const pipeline = loadEffectivePipeline(deps.registryDir, pipelineId ?? state.pipeline_id, tenantDir);
+  const config = projectConfigOf(state);
+  const overrides = config.overrides;
+  const harness = resolveProjectHarness(deps, state, tenantDir, brandDir);
+  const roleRefs = new Set<string>();
+  for (const stage of pipeline.stages) {
+    if (stage.role) roleRefs.add(stage.role);
+    if (stage.checker_role) roleRefs.add(stage.checker_role);
+  }
+  for (const key of Object.keys(overrides?.role_bindings ?? {})) roleRefs.add(key);
+  for (const key of Object.keys(overrides?.role_skills ?? {})) roleRefs.add(key);
+  const roles: CampaignConfigResponse["effective"]["roles"] = {};
+  const rolesWithBinding: CampaignConfigBundle["roles"] = {};
+  for (const roleRef of roleRefs) {
+    let baseBinding: ModelBinding | undefined;
+    let baseSkills: string[] = [];
+    try {
+      const profile = loadEffectiveRoleProfile(deps.registryDir, roleRef, tenantDir).profile as Record<string, unknown>;
+      const normalized = normalizeModelBinding(profile.model_binding);
+      if (normalized) baseBinding = normalized;
+      baseSkills = stringsOf(profile.skills) ?? [];
+    } catch {
+      // 角色可能已不存在；仍保留覆寫值。
+    }
+    const binding = overrides?.role_bindings?.[roleRef] ?? baseBinding ?? null;
+    const skills = overrides?.role_skills?.[roleRef] ?? baseSkills;
+    roles[roleRef] = { model_binding: binding, skills };
+    if (binding) rolesWithBinding[roleRef] = { model_binding: binding, skills };
+  }
+  const stageSkills: Record<string, string[]> = {};
+  const stageCheckerSkills: Record<string, string[]> = {};
+  for (const stage of pipeline.stages) {
+    const stageOverride = overrides?.stage_skills;
+    if (stageOverride && Object.prototype.hasOwnProperty.call(stageOverride, stage.id)) {
+      stageSkills[stage.id] = [...(stageOverride[stage.id] ?? [])];
+    } else if (Array.isArray(stage.skills)) {
+      stageSkills[stage.id] = [...stage.skills];
+    }
+    const checkerOverride = overrides?.stage_checker_skills;
+    if (checkerOverride && Object.prototype.hasOwnProperty.call(checkerOverride, stage.id)) {
+      stageCheckerSkills[stage.id] = [...(checkerOverride[stage.id] ?? [])];
+    } else if (Array.isArray(stage.checker_skills)) {
+      stageCheckerSkills[stage.id] = [...stage.checker_skills];
+    }
+  }
+  for (const [stageId, arr] of Object.entries(overrides?.stage_skills ?? {})) {
+    if (!(stageId in stageSkills)) stageSkills[stageId] = [...arr];
+  }
+  for (const [stageId, arr] of Object.entries(overrides?.stage_checker_skills ?? {})) {
+    if (!(stageId in stageCheckerSkills)) stageCheckerSkills[stageId] = [...arr];
+  }
+  return {
+    config,
+    pipeline,
+    effective: {
+      workflow_id: pipeline.id,
+      workflow_mode: pipeline.mode === "lite" ? "lite" as const : "pro" as const,
+      url: config.url ?? null,
+      product_id: config.product_id ?? null,
+      harness,
+      roles,
+      stage_skills: stageSkills,
+      stage_checker_skills: stageCheckerSkills,
+      stage_models: { ...(overrides?.stage_models ?? {}) },
+      checker_stage_models: { ...(overrides?.checker_stage_models ?? {}) },
+      stages: pipeline.stages.map((stage) => ({
+        id: stage.id,
+        ...(stage.name ? { name: stage.name } : {}),
+        ...(stage.role ? { role: stage.role } : {}),
+        ...(stage.checker_role !== undefined ? { checker_role: stage.checker_role } : {}),
+      })),
+    },
+    bundleRoles: rolesWithBinding,
+  };
+}
+
+function buildConfigBundle(
+  deps: ApiDeps,
+  tenant: string,
+  brandId: string,
+  state: CampaignState,
+): CampaignConfigBundle {
+  const resolved = resolveProjectEffectiveConfig(deps, tenant, brandId, state);
+  const cfg = resolved.config;
+  return {
+    format: "mango-pi-project-config",
+    version: 1,
+    exported_at: new Date().toISOString(),
+    source: {
+      tenant_id: tenant,
+      brand_id: brandId,
+      campaign_id: state.campaign_id,
+      ...(state.name ? { name: state.name } : {}),
+    },
+    workflow: { id: resolved.pipeline.id, mode: resolved.pipeline.mode === "lite" ? "lite" : "pro" },
+    project: {
+      ...(cfg.url ? { url: cfg.url } : {}),
+      ...(cfg.product_id ? { product_id: cfg.product_id } : {}),
+      ...(cfg.note ? { note: cfg.note } : {}),
+    },
+    harness: resolved.effective.harness,
+    roles: resolved.bundleRoles,
+    stage_skills: resolved.effective.stage_skills,
+    stage_checker_skills: resolved.effective.stage_checker_skills,
+    stage_models: resolved.effective.stage_models,
+    checker_stage_models: resolved.effective.checker_stage_models,
+  };
+}
+
+function parseConfigBundle(deps: ApiDeps, raw: unknown): CampaignConfigBundle {
+  let obj: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      obj = JSON.parse(raw) as unknown;
+    } catch {
+      throw apiError(400, "分享配置不是有效 JSON", "INVALID_CONFIG_BUNDLE");
+    }
+  }
+  if (!isPlainObject(obj) || obj.format !== "mango-pi-project-config" || obj.version !== 1) {
+    throw apiError(400, "分享配置格式不符（需為 mango-pi-project-config v1）", "INVALID_CONFIG_BUNDLE");
+  }
+  const workflow = isPlainObject(obj.workflow) ? obj.workflow : {};
+  const workflowId = pickString(workflow.id);
+  if (!workflowId || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(workflowId)) {
+    throw apiError(400, "分享配置缺少有效的工作流 id", "INVALID_CONFIG_BUNDLE");
+  }
+  const harnessRaw = isPlainObject(obj.harness) ? obj.harness : null;
+  const presetId = harnessRaw ? pickString(harnessRaw.preset_id) : "";
+  if (!presetId) throw apiError(400, "分享配置缺少 Pi 底座 preset_id", "INVALID_CONFIG_BUNDLE");
+  let preset;
+  try {
+    preset = loadHarnessPreset(deps.registryDir, presetId);
+  } catch {
+    throw apiError(400, `分享配置的 Pi 底座 preset 不存在：${presetId}`, "INVALID_CONFIG_BUNDLE");
+  }
+  const caps = {
+    ...preset.capabilities,
+    ...(isPlainObject(harnessRaw?.capabilities) ? harnessRaw!.capabilities as Record<string, boolean> : {}),
+  };
+  const params = {
+    ...preset.params,
+    ...(isPlainObject(harnessRaw?.params) ? harnessRaw!.params as Record<string, unknown> : {}),
+  };
+  try {
+    validateHarnessConfig(caps, params);
+  } catch (error) {
+    throw apiError(400, `分享配置的 Pi 底座參數不合法：${sanitizeErrorMessage(error instanceof Error ? error.message : String(error))}`, "INVALID_CONFIG_BUNDLE");
+  }
+  const rolesRaw = isPlainObject(obj.roles) ? obj.roles : {};
+  const roles: CampaignConfigBundle["roles"] = {};
+  for (const [roleRef, val] of Object.entries(rolesRaw)) {
+    if (!isPlainObject(val)) continue;
+    const binding = normalizeModelBinding(val.model_binding);
+    if (!binding) continue;
+    roles[roleRef] = { model_binding: binding, skills: stringsOf(val.skills) ?? [] };
+  }
+  const source = isPlainObject(obj.source) ? obj.source : {};
+  const project = isPlainObject(obj.project) ? obj.project : {};
+  return {
+    format: "mango-pi-project-config",
+    version: 1,
+    exported_at: pickString(obj.exported_at) ?? new Date().toISOString(),
+    source: {
+      tenant_id: pickString(source.tenant_id) ?? "",
+      brand_id: pickString(source.brand_id) ?? "",
+      campaign_id: pickString(source.campaign_id) ?? "",
+      ...(pickString(source.name) ? { name: pickString(source.name)! } : {}),
+    },
+    workflow: {
+      id: workflowId,
+      mode: workflow.mode === "lite" ? "lite" : "pro",
+    },
+    project: {
+      ...(pickString(project.url) ? { url: pickString(project.url)! } : {}),
+      ...(pickString(project.product_id) ? { product_id: pickString(project.product_id)! } : {}),
+      ...(pickString(project.note) ? { note: pickString(project.note)! } : {}),
+    },
+    harness: {
+      preset_id: presetId,
+      preset_name: preset.name,
+      capabilities: caps,
+      params: params as CampaignConfigBundle["harness"]["params"],
+    },
+    roles,
+    stage_skills: normalizeStringArrayMap(obj.stage_skills) ?? {},
+    stage_checker_skills: normalizeStringArrayMap(obj.stage_checker_skills) ?? {},
+    stage_models: normalizeBindingMap(obj.stage_models) ?? {},
+    checker_stage_models: normalizeBindingMap(obj.checker_stage_models) ?? {},
+  };
+}
+
+function bundleToOverrides(bundle: CampaignConfigBundle): CampaignProjectOverrides {
+  const roleBindings: Record<string, ModelBinding> = {};
+  const roleSkills: Record<string, string[]> = {};
+  for (const [roleRef, value] of Object.entries(bundle.roles)) {
+    roleBindings[roleRef] = value.model_binding;
+    roleSkills[roleRef] = value.skills;
+  }
+  return {
+    role_bindings: roleBindings,
+    role_skills: roleSkills,
+    stage_skills: bundle.stage_skills,
+    stage_checker_skills: bundle.stage_checker_skills,
+    stage_models: bundle.stage_models,
+    checker_stage_models: bundle.checker_stage_models,
+    harness: bundle.harness,
+  };
+}
+
+function freshStagesForPipeline(pipeline: ReturnType<typeof loadEffectivePipeline>): Record<string, StageState> {
+  return Object.fromEntries(
+    pipeline.stages.map((stage) => [
+      stage.id,
+      {
+        status: "pending" as const,
+        role: stage.role,
+        schema: stage.schema,
+        artifact: stage.artifact,
+        requires_contracts: stage.requires_contracts ?? [],
+        provides: stage.provides,
+        input_hashes: {},
+        output_paths: [],
+        output_hashes: {},
+        gate_history: [],
+        revision_notes: [],
+        revision_count: 0,
+        attempts: 0,
+      },
+    ]),
+  );
+}
+
 export function registerCampaignRoutes(app: Hono, deps: ApiDeps): void {
   app.post("/api/launch/preview", async (c) => {
     const body = await readJsonBody(c);
@@ -631,6 +960,222 @@ export function registerCampaignRoutes(app: Hono, deps: ApiDeps): void {
         run_id: run.run_id,
         ...(created.state.name ? { name: created.state.name } : {}),
         ...(created.state.note ? { note: created.state.note } : {}),
+      },
+      202,
+    );
+  });
+
+  app.get("/api/campaigns/:tenant/:brand/:campId/config", (c) => {
+    const tenant = requireParam(c, "tenant", "tenant");
+    const brandId = requireParam(c, "brand", "brandId");
+    const campId = requireParam(c, "campId", "campId");
+    const state = readState(deps, tenant, brandId, campId);
+    const resolved = resolveProjectEffectiveConfig(deps, tenant, brandId, state);
+    const response: CampaignConfigResponse = {
+      ok: true,
+      campaign_id: state.campaign_id,
+      ...(state.name ? { name: state.name } : {}),
+      ...(state.note ? { note: state.note } : {}),
+      project_config: resolved.config,
+      effective: resolved.effective,
+    };
+    return c.json(response);
+  });
+
+  app.put("/api/campaigns/:tenant/:brand/:campId/config", async (c) => {
+    const tenant = requireParam(c, "tenant", "tenant");
+    const brandId = requireParam(c, "brand", "brandId");
+    const campId = requireParam(c, "campId", "campId");
+    const state = readState(deps, tenant, brandId, campId);
+    const body = await readJsonBody(c);
+    const tenantDir = deps.workspace.tenantDir(tenant);
+    const nextPipelineId = pickString(body.workflow_id, body.pipeline_id);
+    if (nextPipelineId && nextPipelineId !== state.pipeline_id) {
+      if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(nextPipelineId)) {
+        throw apiError(400, `工作流 id 不合法：${nextPipelineId}`, "INVALID_PARAM");
+      }
+      let nextPipeline: ReturnType<typeof loadEffectivePipeline>;
+      try {
+        nextPipeline = loadEffectivePipeline(deps.registryDir, nextPipelineId, tenantDir);
+      } catch {
+        throw apiError(404, `找不到工作流：${nextPipelineId}`, "PIPELINE_NOT_FOUND");
+      }
+      deps.runManager.assertCampaignIdle(tenant, brandId, campId);
+      const hasProgress = Object.values(state.stages).some(
+        (stage) => stage.attempts > 0 || stage.status !== "pending" || stage.output_paths.length > 0,
+      );
+      if (hasProgress) {
+        throw apiError(
+          409,
+          "此專案已開始執行，不能直接切換工作流；請複製或匯入成新專案後再切換。",
+          "WORKFLOW_LOCKED",
+        );
+      }
+      state.pipeline_id = nextPipeline.id;
+      state.mode = nextPipeline.mode === "lite" ? "lite" : "pro";
+      state.stages = freshStagesForPipeline(nextPipeline);
+    }
+    if (body.name !== undefined) {
+      const name = pickString(body.name);
+      if (!name) throw apiError(400, "專案名稱不可為空", "INVALID_BODY");
+      state.name = name;
+    }
+    if (body.note !== undefined) {
+      const note = typeof body.note === "string" ? body.note.trim() : "";
+      if (note) state.note = note;
+      else delete state.note;
+    }
+    if (body.url !== undefined) {
+      const url = typeof body.url === "string" ? body.url.trim() : "";
+      if (url) state.url = url;
+      else delete state.url;
+    }
+    if (body.product_id !== undefined) {
+      if (body.product_id === null || body.product_id === "") {
+        delete state.product_id;
+        delete state.selected_product_id;
+      } else {
+        const productId = pickString(body.product_id);
+        if (!productId) throw apiError(400, "product_id 不合法", "INVALID_BODY");
+        const productIds = loadBrandProductIds(deps, tenant, brandId);
+        if (productIds.length > 0 && !productIds.includes(productId)) {
+          throw apiError(422, `找不到產品：${productId}`, "INVALID_PRODUCT");
+        }
+        state.product_id = productId;
+        state.selected_product_id = productId;
+      }
+    }
+    const config = projectConfigOf(state);
+    config.workflow_id = state.pipeline_id;
+    config.workflow_mode = state.mode;
+    if (state.url) config.url = state.url;
+    else delete config.url;
+    if (state.product_id) config.product_id = state.product_id;
+    else delete config.product_id;
+    if (state.note) config.note = state.note;
+    else delete config.note;
+    if (body.reset_overrides === true) delete config.overrides;
+    for (const key of ["stage_models", "checker_stage_models"] as const) {
+      if (body[key] === undefined) continue;
+      if (!isPlainObject(body[key])) throw apiError(400, `${key} 必須是物件`, "INVALID_BODY");
+      const overrides = config.overrides ?? {};
+      const map: Record<string, ModelBinding> = { ...(overrides[key] ?? {}) };
+      for (const [stageId, raw] of Object.entries(body[key] as Record<string, unknown>)) {
+        if (raw === null || raw === "") {
+          delete map[stageId];
+          continue;
+        }
+        const binding = normalizeModelBinding(raw);
+        if (!binding) throw apiError(400, `關卡 ${stageId} 的模型綁定不合法`, "INVALID_MODEL_BINDING");
+        map[stageId] = binding;
+      }
+      if (Object.keys(map).length > 0) overrides[key] = map;
+      else delete overrides[key];
+      if (Object.keys(overrides).length > 0) config.overrides = overrides;
+      else delete config.overrides;
+    }
+    const now = new Date().toISOString();
+    config.updated_at = now;
+    state.project_config = config;
+    state.updated_at = now;
+    writeState(deps, tenant, brandId, campId, state);
+    const response: CampaignConfigUpdateResponse = {
+      ok: true,
+      campaign_id: state.campaign_id,
+      project_config: config,
+      ...(state.name ? { name: state.name } : {}),
+      ...(state.note ? { note: state.note } : {}),
+      url: state.url ?? null,
+      product_id: state.product_id ?? null,
+      mode: state.mode,
+      pipeline_id: state.pipeline_id,
+    };
+    return c.json(response);
+  });
+
+  app.get("/api/campaigns/:tenant/:brand/:campId/config/export", (c) => {
+    const tenant = requireParam(c, "tenant", "tenant");
+    const brandId = requireParam(c, "brand", "brandId");
+    const campId = requireParam(c, "campId", "campId");
+    const state = readState(deps, tenant, brandId, campId);
+    const bundle = buildConfigBundle(deps, tenant, brandId, state);
+    const base = (state.name || state.campaign_id).replace(/[\\/:*?"<>|\s]+/g, "-");
+    const response: CampaignConfigExportResponse = {
+      ok: true,
+      file_name: `${base}-config.json`,
+      bundle,
+    };
+    return c.json(response);
+  });
+
+  app.post("/api/campaigns/import-config", async (c) => {
+    const body = await readJsonBody(c);
+    const tenantId = pickString(body.tenantId, body.tenant_id, body.tenant);
+    const brandId = pickString(body.brandId, body.brand_id, body.brand);
+    if (!tenantId || !brandId) throw apiError(400, "缺少 tenantId 或 brandId", "INVALID_BODY");
+    const tenant = assertSafeSlug(tenantId, "tenantId");
+    const brand = assertSafeSlug(brandId, "brandId");
+    if (!fs.existsSync(path.join(deps.workspace.tenantDir(tenant), "tenant.yaml"))) {
+      throw apiError(404, `找不到租戶：${tenant}`, "NOT_FOUND");
+    }
+    if (!fs.existsSync(path.join(deps.workspace.brandDir(tenant, brand), "brand.yaml"))) {
+      throw apiError(404, `找不到行銷目標：${tenant}/${brand}`, "NOT_FOUND");
+    }
+    const bundle = parseConfigBundle(deps, body.bundle ?? body.config_bundle ?? body.config);
+    const tenantDir = deps.workspace.tenantDir(tenant);
+    let pipeline: ReturnType<typeof loadEffectivePipeline>;
+    try {
+      pipeline = loadEffectivePipeline(deps.registryDir, bundle.workflow.id, tenantDir);
+    } catch {
+      throw apiError(404, `找不到工作流：${bundle.workflow.id}`, "PIPELINE_NOT_FOUND");
+    }
+    const name =
+      pickString(body.name, body.projectName, body.project_name) ??
+      (bundle.source.name ? `${bundle.source.name}（分享）` : `分享專案-${Date.now().toString(36)}`);
+    const note = pickString(body.note) ?? bundle.project.note;
+    const destProductIds = loadBrandProductIds(deps, tenant, brand);
+    const requestedProduct = pickString(body.productId, body.product_id);
+    let productId = requestedProduct;
+    if (productId && destProductIds.length > 0 && !destProductIds.includes(productId)) {
+      throw apiError(422, `找不到產品：${productId}`, "INVALID_PRODUCT");
+    }
+    if (!productId && bundle.project.product_id && destProductIds.includes(bundle.project.product_id)) {
+      productId = bundle.project.product_id;
+    }
+    const campaignId = `camp-${Date.now().toString(36)}`;
+    const brandConfig = deps.workspace.loadBrand(tenant, brand);
+    const created = await deps.engine.createCampaign({
+      tenantId: tenant,
+      brandId: brand,
+      mode: pipeline.mode === "lite" ? "lite" : "pro",
+      pipelineId: pipeline.id,
+      url: bundle.project.url ?? brandConfig.base_url,
+      ...(productId ? { productId } : {}),
+      campaignId,
+      name,
+      ...(note ? { note } : {}),
+      projectOverrides: bundleToOverrides(bundle),
+      importedFrom: {
+        ...bundle.source,
+        exported_at: bundle.exported_at,
+        imported_at: new Date().toISOString(),
+      },
+    });
+    const run = await deps.runManager.startRun({
+      tenantId: tenant,
+      brandId: brand,
+      campaignId: created.state.campaign_id,
+      action: "launch",
+      fn: createRunFn(deps, tenant, brand, created.state.campaign_id, "launch"),
+    });
+    return c.json(
+      {
+        ok: true,
+        campaign_id: created.state.campaign_id,
+        run_id: run.run_id,
+        name: created.state.name,
+        ...(created.state.note ? { note: created.state.note } : {}),
+        source: bundle.source,
       },
       202,
     );

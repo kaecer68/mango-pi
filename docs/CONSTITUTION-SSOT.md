@@ -222,15 +222,16 @@ MANGO-PI 的右側 AI 欄不同於一般無邊界對話框：
 
 ### 10.2 頂部列（Top Bar）
 - 品牌區：Logo 圖示後顯示文字 `MANGO-PI`；左側收合按鈕使用「側欄」圖示（panel/sidebar），不使用三橫線漢堡圖示。
-- 主要導覽：Home、Team、Target、Verify、Assets；**工作流（Workflow）不放在 Top Bar**，改放在中間欄頂部的工作流選單。
+- **主要導覽（Home、Team、Target、Verify、Assets）不放在最上方 Top Bar**；它們與工作流選單一起放在中間欄自己的頂部 Top Bar（`.center-topbar`）。
 - 右上工作區切換器只顯示：
   1. **行銷目標**（必須先建立才可選擇）
   2. **專案名稱**（依目前行銷目標列出；可建立多個）
   3. **＋ 新建**
 - `tenant` 不出現在 Top Bar；若工作空間尚未有 tenant，第一次建立行銷目標時自動建立預設工作空間。
 
-### 10.3 工作流選單
-- 工作流選單固定於中間欄（center column）頂部，與頁面內容同區，不放在全域 Top Bar。
+### 10.3 中間欄 Top Bar 與工作流選單
+- 中間欄（center column）有自己的頂部 Top Bar：第一列是 Home／Team／Target／Verify／Assets 導覽，第二列是工作流選單。
+- 最上方 Top Bar 只保留品牌（Logo + MANGO-PI、側欄收合）、右上工作區選擇（行銷目標／專案／＋新建）與系統工具（設定、AI 工作區）；不放頁面導覽。
 - 選單顯示目前工作流名稱、關卡數與「查看流程」入口；切換工作流時更新目前工作流並進入 Workflow 頁。
 
 ### 10.4 新建嚮導（New Flow）
@@ -240,13 +241,18 @@ MANGO-PI 的右側 AI 欄不同於一般無邊界對話框：
 - 建立成功後自動選取新專案；不需要使用者手動切回 Top Bar 找專案。
 - 沒有 tenant 的全新工作空間也必須能由這個流程建立第一個行銷目標。
 
-### 10.5 專案配置快照（`campaign_state.project_config`）
-建立專案時，後端把當下可重用的管理配置寫入專案的 `project_config`，讓專案本身成為可複製的智慧資產：
-- `workflow_id`／`workflow_mode`：此專案選定的工作流（`pipeline_id`）與模式。
-- `url`／`product_id`：此專案的行銷目標入口與主打產品。
-- `role_bindings`：此專案各角色（makers 與 checkers）使用的明確模型綁定快照。
-- `role_skills`、`stage_skills`、`stage_checker_skills`：角色與各關卡掛載技能快照。
-- `harness`：Pi 底座（preset、capabilities、params）快照。
-執行時角色模型、關卡技能與 Pi 底座以專案快照優先；沒有快照的舊專案維持原本的租戶／品牌解析路徑。`POST /api/campaigns/:tenant/:brand/:campId/clone` 會複製 `project_config` 與輸入快照，重置關卡狀態，並以新專案名稱／備註／產品建立新專案（保留 `source_campaign_id` 血緣）。
-`POST /api/campaigns/launch` 與 `/api/launch/preview` 可帶 `pipelineId`（或 `pipeline_id`）選擇工作流；未指定時維持 `pro → full-launch`、`lite → quick-campaign`。若指定工作流，其 `mode` 會成為專案模式。
-目前可複製的是同一工作空間內（或可見測試資料）的專案配置；跨工作空間的配置匯出／匯入與每個關卡的獨立覆寫 UI 仍屬後續擴充。
+### 10.5 專案配置與「Team／平台為準」原則（2026-12-25 修正）
+- **Team 與平台設定是活的權威來源**：角色 `model_binding`、角色技能與 Pi 底座（Team／Setup／行銷目標覆寫）修改後，**既有專案會直接套用新設定**。專案不凍結建立當下的角色模型或底座快照；舊的測試／開發專案只保留成果與資產（文案、圖片、artifact、assets 血緣），配置對齊目前正確流程。
+- `campaign_state.project_config`（v2）保存專案自己的設定：
+  - `workflow_id`／`workflow_mode`、`url`、`product_id`、`note`
+  - 只有「匯入分享配置」或「每關卡模型覆寫」等明確操作才會寫入 `overrides`
+- 執行解析順序：
+  1. 專案 `overrides`（若有：角色綁定／技能、關卡技能、關卡模型、Pi 底座）
+  2. 否則使用 Team 角色綁定、registry/tenant 關卡技能、tenant/brand 有效 Pi 底座
+- **每關卡模型覆寫**：`overrides.stage_models`（maker）與 `overrides.checker_stage_models`（checker）；未設定時跟隨 Team 角色設定。專案配置畫面可選模型，送 `PUT /api/campaigns/:tenant/:brand/:campId/config` 的 `stage_models`／`checker_stage_models`；`null` 清除覆寫。
+- **工作流定義不凍結**：專案保存 `pipeline_id`，實際關卡讀目前 registry/tenant override；`resumeCampaign`／`getCampaignStatus` 會為新工作流補齊缺少的關卡 state，保留既有 artifacts 與 assets。已開始執行的專案不可直接切換工作流（409 `WORKFLOW_LOCKED`），可複製或匯入成新專案。
+- **匯出／匯入分享配置**：
+  - `GET /api/campaigns/:tenant/:brand/:campId/config/export` 產出 `mango-pi-project-config` v1 JSON：workflow、project（url/product/note）、目前有效的 harness、roles（模型+技能）、stage skills、stage model overrides。
+  - `POST /api/campaigns/import-config` 可跨 tenant／工作空間（同或不同工作空間只要有目標 tenant/brand）用分享 JSON 建立新專案；匯入內容寫入專案的 `overrides` 並記錄 `imported_from`。
+  - 專案配置可按「重設為 Team／平台目前設定」清除 `overrides`。
+- 既有 v1 `project_config` 的頂層角色／底座欄位不再作為執行依據（自動忽略），以目前 Team／平台設定與 v2 `overrides` 為準。

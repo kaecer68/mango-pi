@@ -396,12 +396,18 @@ async function main(): Promise<void> {
     // Home
     await page.goto(`${handle.url}/`, { waitUntil: "networkidle" });
     await page.waitForSelector(".topbar");
-    for (const label of ["Home", "Team", "Target", "Verify", "Assets"]) {
-      const count = await page.locator(".topnav").getByText(label, { exact: true }).count();
-      if (count < 1) throw new Error(`TopBar 缺少 ${label}`);
+    if ((await page.locator(".topbar .topnav").count()) !== 0) {
+      throw new Error("核心頁面導覽不應留在最上方 TopBar");
     }
-    if ((await page.locator(".topnav").getByText("Workflow", { exact: true }).count()) !== 0) {
-      throw new Error("Workflow 不應出現在 TopBar 主要導覽");
+    if ((await page.locator(".center-topbar .topnav").count()) !== 1) {
+      throw new Error("中間欄頂部缺少核心頁面 Top Bar");
+    }
+    for (const label of ["Home", "Team", "Target", "Verify", "Assets"]) {
+      const count = await page.locator(".center-topbar .topnav").getByText(label, { exact: true }).count();
+      if (count < 1) throw new Error(`中間欄 Top Bar 缺少 ${label}`);
+    }
+    if ((await page.locator(".center-topbar .topnav").getByText("Workflow", { exact: true }).count()) !== 0) {
+      throw new Error("Workflow 不應出現在核心頁面導覽");
     }
     if ((await page.locator(".center-workflow-bar #topWorkflowSel").count()) !== 1) {
       throw new Error("中間欄頂部缺少工作流選單");

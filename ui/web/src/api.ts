@@ -27,6 +27,11 @@ import type {
   BrandRedlinesUpdateResponse,
   CampaignCloneRequest,
   CampaignCloneResponse,
+  CampaignConfigExportResponse,
+  CampaignConfigImportRequest,
+  CampaignConfigResponse,
+  CampaignConfigUpdateRequest,
+  CampaignConfigUpdateResponse,
   FunnelAttributionReport,
   FunnelDiagnoseRequest,
   FunnelDiagnoseResponse,
@@ -759,6 +764,47 @@ export const api = {
   ): Promise<CampaignCloneResponse> {
     return request<CampaignCloneResponse>(
       `/api/campaigns/${seg(tenant)}/${seg(brand)}/${seg(campId)}/clone`,
+      { method: "POST", body: JSON.stringify(payload) },
+    );
+  },
+
+  async getCampaignConfig(
+    tenant: string,
+    brand: string,
+    campId: string,
+  ): Promise<CampaignConfigResponse> {
+    return request<CampaignConfigResponse>(
+      `/api/campaigns/${seg(tenant)}/${seg(brand)}/${seg(campId)}/config`,
+    );
+  },
+
+  async updateCampaignConfig(
+    tenant: string,
+    brand: string,
+    campId: string,
+    payload: CampaignConfigUpdateRequest,
+  ): Promise<CampaignConfigUpdateResponse> {
+    return request<CampaignConfigUpdateResponse>(
+      `/api/campaigns/${seg(tenant)}/${seg(brand)}/${seg(campId)}/config`,
+      { method: "PUT", body: JSON.stringify(payload) },
+    );
+  },
+
+  async exportCampaignConfig(
+    tenant: string,
+    brand: string,
+    campId: string,
+  ): Promise<CampaignConfigExportResponse> {
+    return request<CampaignConfigExportResponse>(
+      `/api/campaigns/${seg(tenant)}/${seg(brand)}/${seg(campId)}/config/export`,
+    );
+  },
+
+  async importCampaignConfig(
+    payload: CampaignConfigImportRequest,
+  ): Promise<LaunchResponse & { source?: Record<string, unknown> }> {
+    return request<LaunchResponse & { source?: Record<string, unknown> }>(
+      "/api/campaigns/import-config",
       { method: "POST", body: JSON.stringify(payload) },
     );
   },

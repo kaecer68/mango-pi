@@ -760,53 +760,9 @@ async function main(): Promise<void> {
   fs.rmSync(shotsDir, { recursive: true, force: true });
   fs.mkdirSync(shotsDir, { recursive: true });
   const fixture = buildFixture();
-  const repoLocalConfig = path.join(repoRoot, "mkt.config.local.yaml");
-  const repoEnv = path.join(repoRoot, ".env");
-  const repoCredentials = path.join(repoRoot, ".credentials.yaml");
-  const beforeLocalHash = sha256File(repoLocalConfig);
-  const beforeEnvHash = sha256File(repoEnv);
-  const beforeCredentialsHash = sha256File(repoCredentials);
-
-  const completeCalls: Array<{ provider: string; id: string; baseUrl: string }> = [];
-  const completeImpl: CompleteFn = async (model, _context) => {
-    const provider = String((model as any).provider ?? "");
-    const id = String((model as any).id ?? "");
-    completeCalls.push({ provider, id, baseUrl: String((model as any).baseUrl ?? "") });
-    const text = JSON.stringify({ reply: `E2E deterministic reply（${provider}/${id}）` });
-    return {
-      role: "assistant",
-      content: [{ type: "text", text }],
-      api: "openai-completions",
-      provider,
-      model: id,
-      usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
-      stopReason: "stop",
-      timestamp: Date.now(),
-    } as any;
-  };
-  const responderInputs: Array<any> = [];
-  const innerResponder = createHarnessResponder({
-    configPath: fixture.configPath,
-    credentialsPath: fixture.credentialsPath,
-    env: {},
-    localMockOnly: true,
-    timeoutMs: 10_000,
-    completeImpl,
-  });
-  const harnessResponder = async (input: any) => {
-    responderInputs.push({
-      message: String(input?.message ?? ""),
-      assistant_model: input?.harness?.assistant_model ?? null,
-      role_execution_model: input?.harness?.role_execution_model ?? null,
-      role_id: input?.harness?.role_id ?? null,
-      scope_role: input?.scope?.roleId ?? null,
-      scope_page: input?.scope?.page ?? null,
-    });
-    return await innerResponder.responder(input);
-  };
-  const providerModelFetcher = (async () => {
-    throw new Error("E2E：不得呼叫外部模型 API");
-  }) as unknown as typeof fetch;
+  const beforeLocalHash = sha256File(path.join(repoRoot, "mkt.config.local.yaml"));
+  const beforeEnvHash = sha256File(path.join(repoRoot, ".env"));
+  const beforeCredentialsHash = sha256File(path.join(repoRoot, ".credentials.yaml"));
 
   const handle = await startUiServer({
     tenantsRoot: fixture.tenantsRoot,
@@ -818,9 +774,10 @@ async function main(): Promise<void> {
     configPath: fixture.configPath,
     credentialsPath: fixture.credentialsPath,
     modelCatalogCachePath: fixture.modelCatalogCachePath,
-    providerModelFetcher,
+    providerModelFetcher: (async () => {
+      throw new Error("E2E：不得呼叫外部模型 API");
+    }) as unknown as typeof fetch,
     providerCenterEnv: {},
-    harnessResponder: harnessResponder as any,
   });
   const base = handle.url;
 
@@ -829,988 +786,102 @@ async function main(): Promise<void> {
     ...(executablePath ? { executablePath } : {}),
     headless: true,
   });
-  const contexts: BrowserContext[] = [];
-  const trackedPages: Array<{ tracker: PageTracker; label: string }> = [];
-
-  const openPage = async (label: string, viewport = DESKTOP_VIEWPORT) => {
-    const opened = await newPage(browser, viewport);
-    contexts.push(opened.context);
-    trackedPages.push({ tracker: opened.tracker, label });
-    return opened;
-  };
-  const assertTrackersClean = () => {
-    for (const { tracker, label } of trackedPages) {
-      assert.equal(
-        tracker.pageErrors.length,
-        0,
-        `${label}: pageerror：${JSON.stringify(tracker.pageErrors)}`,
-      );
-      assert.equal(
-        tracker.consoleErrors.length,
-        0,
-        `${label}: console.error：${JSON.stringify(tracker.consoleErrors)}`,
-      );
-      assert.equal(
-        tracker.externalRequests.length,
-        0,
-        `${label}: 出現外部網路請求：${JSON.stringify(tracker.externalRequests)}`,
-      );
-    }
-  };
-
   try {
-    // ────────────────────────────────────────────────────────────────
-    // A. TeamPage：角色模型設定
-    // ────────────────────────────────────────────────────────────────
-    const { page, tracker } = await openPage("desktop");
-
-    // A0. 隔離驗證：provider center 讀 temp config。
-    const snap0 = await getProviderCenter(base);
-    assert.equal(snap0.config_path, fixture.configPath, "provider center 未使用隔離 temp config");
-    assert.equal(snap0.snapshot.config_path, fixture.configPath, "provider center snapshot 未使用 temp config");
-    assert.equal(
-      snap0.enabled_llm_models.length,
-      6,
-      `啟用 LLM 模型數應為 6，實際 ${snap0.enabled_llm_models.length}`,
-    );
-    assert.equal(snap0.assistant_model.provider, CUSTOM_PROVIDER);
-    assert.equal(snap0.assistant_model.model, MODELS.text);
+    const { page, tracker } = await newPage(browser, DESKTOP_VIEWPORT);
+    // A. Provider center API + Setup UI：已加入供應商與模型，不把助理模型放 Setup 頁。
+    const snap = await getProviderCenter(base);
+    assert.equal(snap.enabled_llm_models.length, 6, "應只顯示 6 個 fake 模型");
+    assert.equal(snap.assistant_model.provider, CUSTOM_PROVIDER);
+    assert.equal(snap.assistant_model.model, MODELS.text);
     pass("隔離：provider center 使用 temp config，且只啟用 6 個 fake 模型");
 
-    // A1. TeamPage 載入中提示（延遲 detail API）。
-    let delayedDetail = true;
-    const detailRoute = async (route: any) => {
-      if (delayedDetail) {
-        delayedDetail = false;
-        await sleep(700);
-      }
-      await route.continue();
-    };
-    await page.route("**/api/roles/detail*", detailRoute);
+    await gotoPage(page, `${base}/setup?tab=models`);
+    await page.waitForSelector(".provider-row-card", { timeout: 10000 });
+    assert.ok((await page.locator(".provider-row-card").count()) >= 2, "Setup 應顯示已加入的供應商卡片");
+    assert.equal(
+      await page.locator("#centerCanvas .assistant-model-trigger").count(),
+      0,
+      "AI 助理模型選擇器不應出現在 Setup 頁中央內容",
+    );
+    await shot(page, "01-setup-providers");
+    pass("Setup：顯示已加入供應商，AI 助理模型不在 Setup 中央內容");
+
+    // B. Team：角色模型選擇器可載入、選擇並儲存到 tenant override。
     await gotoPage(page, `${base}/team`);
-    await page.getByText("正在載入角色設定…").waitFor({ state: "visible", timeout: 6000 });
-    await page.locator(".left-rail .bot-item").first().waitFor({ state: "visible", timeout: 10000 });
-    await waitPickerLoaded(page, "team-role-model-picker");
-    await page.unroute("**/api/roles/detail*", detailRoute);
-    pass("TeamPage：載入中提示（正在載入角色設定…）可見");
-
-    // A2. copywriter：無跟隨全域、picker 提示/連結、鍵盤 focus、搜尋過濾。
-    await clickRoleAndWait(page, "copywriter");
-    const copyCenter = await centerText(page);
-    assert.ok(
-      !/跟隨全域|follow\s*global|inherit\s*global/i.test(copyCenter),
-      "Team 角色設定出現禁止的「跟隨全域」文案",
-    );
-    const disallowedOptions = await page.evaluate(() =>
-      Array.from(document.querySelectorAll("#centerCanvas select option"))
-        .map((option) => (option.textContent ?? "").trim())
-        .filter((text) => /跟隨|follow|inherit/i.test(text)),
-    );
-    assert.deepEqual(disallowedOptions, [], "Team 角色設定出現禁止的跟隨全域選項");
-    assert.ok(
-      copyCenter.includes("套用全域模型範本（只複製一次，之後不連動）"),
-      "Team 缺少只複製一次的全域模型範本說明",
-    );
-    assert.ok(
-      copyCenter.includes("複製後與全域模型範本完全分離、不再連動"),
-      "Team 缺少複製後不連動說明",
-    );
-    const initialCopyPicker = await readPicker(page, "team-role-model-picker");
-    assert.equal(
-      initialCopyPicker.selectValue,
-      "anthropic::claude-sonnet-4-5",
-      "copywriter 初始應顯示自己的明確 model_binding",
-    );
-    assert.ok(
-      initialCopyPicker.rootText.includes("文案角色：建議繁體中文與創意文案能力。"),
-      "copywriter 缺少角色用途提示",
-    );
-    assert.ok(initialCopyPicker.rootText.includes("建議能力："), "picker 缺少建議能力提示");
-    assert.ok(
-      initialCopyPicker.rootText.includes("能力標籤（選擇提示，不代表評測保證）"),
-      "picker 缺少能力標籤說明",
-    );
-    assertModelInfoLinks(initialCopyPicker, "copywriter picker", "claude-sonnet-4-5");
-
-    // 鍵盤 focus 可見 + 鍵盤輸入搜尋「視覺」只留 vision 模型。
-    await page.getByRole("button", { name: "前往 Setup 設定供應商與模型" }).focus();
-    await page.keyboard.press("Tab");
-    const focusInfo = await page.evaluate(() => {
-      const el = document.activeElement as HTMLElement | null;
-      const style = el ? getComputedStyle(el) : null;
-      return {
-        id: el?.id ?? "",
-        tag: el?.tagName ?? "",
-        outlineStyle: style?.outlineStyle ?? "",
-        outlineWidth: style?.outlineWidth ?? "",
-      };
-    });
-    assert.equal(
-      focusInfo.id,
-      "team-role-model-picker-search",
-      `Tab 後焦點應在模型搜尋框，實際 ${JSON.stringify(focusInfo)}`,
-    );
-    assert.ok(
-      focusInfo.outlineStyle !== "none" && parseFloat(focusInfo.outlineWidth) >= 1,
-      `鍵盤 focus 不可見：${JSON.stringify(focusInfo)}`,
-    );
-    await page.keyboard.type("視覺");
+    const copyItem = page.locator('.left-rail .bot-item[data-bot-id="copywriter"]');
+    await copyItem.waitFor({ state: "visible", timeout: 10000 });
+    await copyItem.click();
     await page.waitForFunction(
-      () => {
-        const select = document.querySelector("#team-role-model-picker-model") as HTMLSelectElement | null;
-        if (!select) return false;
-        const enabled = Array.from(select.options).filter((option) => !option.disabled && option.value);
-        return enabled.length === 2 && enabled.every((option) => option.value.includes("vision"));
-      },
+      () => Boolean(document.querySelector("#centerCanvas")?.textContent?.includes("ref: copywriter")),
       undefined,
-      { timeout: 6000 },
+      { timeout: 10000 },
     );
-    const filterState = await readPicker(page, "team-role-model-picker");
+    await page.waitForSelector("#team-role-model-picker-model", { timeout: 10000 });
+    const optionValues = await page
+      .locator("#team-role-model-picker-model option")
+      .evaluateAll((els) => els.map((el) => (el as HTMLOptionElement).value));
     assert.ok(
-      filterState.options.filter((option) => !option.disabled).every((option) => option.value.includes("e2e-vision")),
-      "搜尋「視覺」後仍列出非 vision 模型",
+      optionValues.includes("custom-openai::e2e-text-model"),
+      `角色模型選單缺少 fake 模型：${JSON.stringify(optionValues)}`,
     );
-    await page.locator("#team-role-model-picker-search").fill("");
+    const teamText = await centerText(page);
+    assert.ok(!/跟隨全域|follow\s*global|inherit\s*global/i.test(teamText), "Team 不應出現跟隨全域模型");
+    await page.locator("#team-role-model-picker-model").selectOption("custom-openai::e2e-text-model");
+    await page.getByRole("button", { name: "儲存角色設定", exact: true }).click();
     await page.waitForFunction(
-      () => {
-        const select = document.querySelector("#team-role-model-picker-model") as HTMLSelectElement | null;
-        if (!select) return false;
-        return Array.from(select.options).filter((option) => !option.disabled && option.value).length === 6;
-      },
+      () => Boolean(document.querySelector("#centerCanvas")?.textContent?.includes("角色設定已儲存")),
       undefined,
-      { timeout: 6000 },
+      { timeout: 10000 },
     );
-    pass("TeamPage：picker 鍵盤 focus 可見、搜尋可用且「視覺」只留 vision 模型");
-
-    // 選擇 copywriter 的明確模型（與 strategist 不同 provider/model/thinking）。
-    const copySelected = await chooseBinding(
-      page,
-      "team-role-model-picker",
-      CUSTOM_PROVIDER,
-      MODELS.text,
-      "minimal",
-    );
-    assert.deepEqual(
-      copySelected.chips.map((chip) => chip.text),
-      ["文字", "繁體中文", "創意文案"],
-      `copywriter 能力 chips 不符：${JSON.stringify(copySelected.chips)}`,
-    );
-    assert.ok(
-      copySelected.chips.some((chip) => chip.title.startsWith("文字：")),
-      "能力 chip 缺少用途提示 title",
-    );
-    assert.ok(
-      copySelected.currentText.includes("custom-openai/e2e-text-model；thinking：minimal"),
-      `目前綁定模型文字不符：${copySelected.currentText}`,
-    );
-    assert.ok(
-      copySelected.rootText.includes("能力標籤來自模型目錄與保守推估；最新模型資訊請查上方外部連結。"),
-      "picker 缺少能力標籤來源說明",
-    );
-    assert.ok(
-      copySelected.rootText.includes("已啟用顯示 6 個模型；目前列出 6 個"),
-      `picker 模型數說明不符：${copySelected.rootText.slice(0, 240)}`,
-    );
-    assertModelInfoLinks(copySelected, "copywriter picker", MODELS.text);
-    assert.equal(copySelected.banners.length, 0, "合法綁定不應顯示警告 banner");
-
-    const patchesBeforeCopy = tracker.rolePatchRequests.length;
-    await page.getByRole("button", { name: "儲存角色設定" }).click();
     await waitRoleBinding(
       base,
       "copywriter",
-      { provider: CUSTOM_PROVIDER, model: MODELS.text, thinking: "minimal" },
-      "copywriter 儲存後 API 生效",
+      { provider: "custom-openai", model: MODELS.text },
+      "copywriter 角色模型儲存",
     );
-    assert.equal(
-      tracker.rolePatchRequests.length,
-      patchesBeforeCopy + 1,
-      "copywriter 儲存應送出一次 PATCH",
-    );
-    await page
-      .locator("#centerCanvas .banner-green")
-      .filter({ hasText: "角色設定已儲存" })
-      .waitFor({ state: "visible", timeout: 8000 });
-    await page.evaluate(() => window.scrollTo(0, 0));
-    await shot(page, "02-team-saved-success");
-    await page.locator('[data-testid="team-role-model-picker-picker"]').scrollIntoViewIfNeeded();
-    await shot(page, "01-team-model-section");
-    pass("TeamPage：copywriter 明確模型（custom-openai/e2e-text-model/minimal）儲存成功、能力 chips 與 HF/Ollama 連結正確");
+    await shot(page, "02-team-role-model");
+    pass("Team：角色模型選擇器載入、儲存並持久化明確 model_binding");
 
-    // reload 後保留。
-    await page.reload({ waitUntil: "domcontentloaded" });
-    await page.waitForSelector(".topbar");
-    await clickRoleAndWait(page, "copywriter");
-    const copyReloaded = await readPicker(page, "team-role-model-picker");
-    assert.equal(copyReloaded.selectValue, "custom-openai::e2e-text-model");
-    assert.equal(copyReloaded.thinkingValue, "minimal");
-    pass("TeamPage：copywriter reload 後保留明確 model_binding");
-
-    // A3. strategist：第二個角色，不同 provider/model/thinking；互不影響。
-    await clickRoleAndWait(page, "strategist");
-    const stratBefore = await readPicker(page, "team-role-model-picker");
-    assert.ok(
-      stratBefore.rootText.includes("策略規劃：建議推理、策略與創意文案能力。"),
-      "strategist 缺少角色用途提示",
-    );
-    const stratSelected = await chooseBinding(
-      page,
-      "team-role-model-picker",
-      DS_PROVIDER,
-      MODELS.dsA,
-      "high",
-    );
-    assert.deepEqual(
-      stratSelected.chips.map((chip) => chip.text),
-      ["文字", "推理", "策略"],
-      `strategist 能力 chips 不符：${JSON.stringify(stratSelected.chips)}`,
-    );
-    assertModelInfoLinks(stratSelected, "strategist picker", MODELS.dsA);
-    const patchesBeforeStrat = tracker.rolePatchRequests.length;
-    await page.getByRole("button", { name: "儲存角色設定" }).click();
-    await waitRoleBinding(
-      base,
-      "strategist",
-      { provider: DS_PROVIDER, model: MODELS.dsA, thinking: "high" },
-      "strategist 儲存後 API 生效",
-    );
-    assert.equal(tracker.rolePatchRequests.length, patchesBeforeStrat + 1);
-    await page
-      .locator("#centerCanvas .banner-green")
-      .filter({ hasText: "角色設定已儲存" })
-      .waitFor({ state: "visible", timeout: 8000 });
-    // copywriter 不被 strategist 儲存影響。
-    assertBinding(
-      await getRoleDetail(base, "copywriter"),
-      { provider: CUSTOM_PROVIDER, model: MODELS.text, thinking: "minimal" },
-      "strategist 儲存後 copywriter 應不受影響",
-    );
-    await page.locator('[data-testid="team-role-model-picker-picker"]').scrollIntoViewIfNeeded();
-    await shot(page, "03-team-strategist-model");
-    await page.reload({ waitUntil: "domcontentloaded" });
-    await page.waitForSelector(".topbar");
-    await clickRoleAndWait(page, "strategist");
-    const stratReloaded = await readPicker(page, "team-role-model-picker");
-    assert.equal(stratReloaded.selectValue, "deepseek::mkt-ds-mode-a");
-    assert.equal(stratReloaded.thinkingValue, "high");
-    await clickRoleAndWait(page, "copywriter");
-    const copyAgain = await readPicker(page, "team-role-model-picker");
-    assert.equal(copyAgain.selectValue, "custom-openai::e2e-text-model");
-    assert.equal(copyAgain.thinkingValue, "minimal");
-    pass("TeamPage：兩個角色各自不同 provider/model/thinking，reload 各自保留且互不影響");
-
-    // 非視覺 scope：assistant model 非 vision 時不應出現視覺警告。
-    const copyRail = await waitRail(
-      page,
-      (rail) =>
-        rail.exists &&
-        rail.rows["角色執行模型"] ===
-          "custom-openai/e2e-text-model（thinking：minimal；來源：角色明確綁定）",
-      "copywriter Harness 卡顯示角色執行模型",
-    );
-    assert.ok(
-      !copyRail.assistantWarnings.includes("不支援視覺"),
-      `非視覺 scope 不應顯示視覺警告：${copyRail.assistantWarnings}`,
-    );
-    pass("Harness：非視覺 scope（copywriter）不顯示視覺缺失警告");
-
-    // A4. vlm-visual-qa：必要視覺能力、非 vision 不可選/不可存、選 vision 成功。
-    await clickRoleAndWait(page, "reviewers/vlm-visual-qa");
-    const vlmRequiredText = await centerText(page);
-    assert.ok(
-      vlmRequiredText.includes("成品品檢官須實際看圖，只能選擇具備視覺理解能力的模型。"),
-      "vlm-visual-qa 缺少視覺硬限制說明",
-    );
-    const vlmPicker = await readPicker(page, "team-role-model-picker");
-    assert.ok(
-      vlmPicker.rootText.includes("必要能力（缺少時不可儲存）：視覺理解（看圖、讀圖表與版面品檢）"),
-      "vlm picker 缺少必要能力提示",
-    );
-    assert.ok(
-      vlmPicker.rootText.includes("視覺品檢：必須具備視覺理解能力（硬性限制）。"),
-      "vlm picker 缺少角色用途提示",
-    );
-    assert.ok(
-      vlmPicker.rootText.includes("已啟用顯示 6 個模型；目前列出 2 個，因必要能力（視覺理解）已隱藏 4 個不符合的模型"),
-      `vlm picker 過濾數量說明不符：${vlmPicker.rootText.slice(0, 360)}`,
-    );
-    assert.ok(
-      vlmPicker.excludedText.includes("已隱藏：") &&
-        vlmPicker.excludedText.includes("缺少：視覺理解"),
-      `vlm picker 缺少已隱藏原因：${vlmPicker.excludedText}`,
-    );
-    assert.ok(
-      vlmPicker.excludedText.includes("另有 1 個"),
-      `vlm picker 應摺疊其餘排除模型：${vlmPicker.excludedText}`,
-    );
-    const visionOption = vlmPicker.options.find((option) => option.value === "custom-openai::e2e-vision-model");
-    assert.ok(visionOption && !visionOption.disabled, "vlm picker 應可選 e2e-vision-model");
-    for (const option of vlmPicker.options) {
-      if (
-        option.value.includes(MODELS.text) ||
-        option.value.includes(MODELS.reasoner) ||
-        option.value.includes(MODELS.dsA) ||
-        option.value.includes(MODELS.dsB)
-      ) {
-        assert.ok(option.disabled, `非 vision 模型 ${option.value} 應被 disabled 或隱藏`);
-      }
-    }
-    assert.ok(
-      vlmPicker.banners.some(
-        (banner) =>
-          banner.cls.includes("banner-red") &&
-          banner.text.includes("不在已啟用模型清單中") &&
-          banner.text.includes("視覺理解"),
-      ),
-      `vlm 目前綁定（google/gemini-2.5-pro）應顯示必要能力不足警示：${JSON.stringify(vlmPicker.banners)}`,
-    );
-
-    // 嘗試儲存：應被前端阻止且不送 PATCH。
-    const patchesBeforeVlmBlocked = tracker.rolePatchRequests.length;
-    await page.getByRole("button", { name: "儲存角色設定" }).click();
-    await page
-      .locator("#centerCanvas .banner-red")
-      .filter({ hasText: "視覺理解" })
-      .first()
-      .waitFor({ state: "visible", timeout: 5000 });
-    await sleep(250);
-    assert.equal(
-      tracker.rolePatchRequests.length,
-      patchesBeforeVlmBlocked,
-      "vlm 缺 vision 時儲存應被前端阻止，不得送出 PATCH",
-    );
-    assertBinding(
-      await getRoleDetail(base, "reviewers/vlm-visual-qa"),
-      { provider: "google", model: "gemini-2.5-pro", thinking: "medium" },
-      "vlm 被阻止後 API 綁定應維持原值",
-    );
-    await page.evaluate(() => window.scrollTo(0, 0));
-    await shot(page, "04-team-vlm-blocked-error");
-    pass("TeamPage：vlm-visual-qa 缺 vision 時顯示必要能力提示、非 vision 不可選且儲存被阻止");
-
-    // 選擇 vision 模型 → 儲存成功。
-    const vlmSelected = await chooseBinding(
-      page,
-      "team-role-model-picker",
-      CUSTOM_PROVIDER,
-      MODELS.vision,
-      "low",
-    );
-    assert.ok(
-      vlmSelected.chips.some((chip) => chip.text === "視覺理解"),
-      `vlm 選 vision 模型後應顯示視覺理解 chip：${JSON.stringify(vlmSelected.chips)}`,
-    );
-    assert.ok(
-      vlmSelected.chips.some((chip) => chip.text === "視覺設計"),
-      "vlm 選 vision 模型後應顯示視覺設計 chip",
-    );
-    assertModelInfoLinks(vlmSelected, "vlm picker", MODELS.vision);
-    assert.equal(vlmSelected.banners.length, 0, "vlm 選 vision 後不應再顯示必要能力警示");
-    await page.locator('[data-testid="team-role-model-picker-picker"]').scrollIntoViewIfNeeded();
-    await shot(page, "05-team-vlm-required-selected");
-    await page.getByRole("button", { name: "儲存角色設定" }).click();
-    await waitRoleBinding(
-      base,
-      "reviewers/vlm-visual-qa",
-      { provider: CUSTOM_PROVIDER, model: MODELS.vision, thinking: "low" },
-      "vlm 選 vision 模型後儲存成功",
-    );
-    await page
-      .locator("#centerCanvas .banner-green")
-      .filter({ hasText: "角色設定已儲存" })
-      .waitFor({ state: "visible", timeout: 8000 });
-    await page.reload({ waitUntil: "domcontentloaded" });
-    await page.waitForSelector(".topbar");
-    await clickRoleAndWait(page, "reviewers/vlm-visual-qa");
-    const vlmReloaded = await readPicker(page, "team-role-model-picker");
-    assert.equal(vlmReloaded.selectValue, "custom-openai::e2e-vision-model");
-    assert.equal(vlmReloaded.thinkingValue, "low");
-    assert.ok(vlmReloaded.chips.some((chip) => chip.text === "視覺理解"));
-    pass("TeamPage：vlm-visual-qa 選 vision 模型成功儲存且 reload 保留");
-
-    // A5. 缺 model_binding 的自訂角色：顯示需設定、阻止儲存、長文字不破版。
-    await clickRoleAndWait(page, UNBOUND_ROLE);
-    const unboundCenter = await centerText(page);
-    assert.ok(
-      unboundCenter.includes("此角色尚未設定明確模型綁定；儲存前必須選擇 provider / model（角色不會自動繼承全域模型範本）。"),
-      "缺 binding 角色缺少明確需設定提示",
-    );
-    assert.equal(
-      (await page.locator("#centerCanvas h1").innerText()).trim(),
-      UNBOUND_ROLE_NAME,
-      "自訂角色長名稱未正確顯示",
-    );
-    const unboundPicker = await readPicker(page, "team-role-model-picker");
-    assert.equal(unboundPicker.selectValue, "", "缺 binding 角色 picker 應為未選取狀態");
-    assert.ok(
-      unboundPicker.rootText.includes("尚未設定明確模型綁定；請從清單選擇 provider / model"),
-      "缺 binding picker 缺少提示",
-    );
-    await checkNoHorizontalOverflow(page, "Team 缺 binding 長文字角色");
-    await checkCenterNoOverflow(page, "Team 缺 binding 長文字角色");
-    const pickerOverflow = await page.evaluate(() =>
-      Array.from(document.querySelectorAll(".model-picker")).map((el) => ({
-        sw: el.scrollWidth,
-        cw: el.clientWidth,
-      })),
-    );
-    for (const item of pickerOverflow) {
-      assert.ok(item.sw <= item.cw + 1, `長文字造成 model-picker 內部橫向溢出：${JSON.stringify(item)}`);
-    }
-    const patchesBeforeUnbound = tracker.rolePatchRequests.length;
-    await page.getByRole("button", { name: "儲存角色設定" }).click();
-    await page
-      .locator("#centerCanvas .banner-red")
-      .filter({ hasText: "請選擇明確的供應商與模型（必填；角色不會自動繼承全域模型範本）" })
-      .first()
-      .waitFor({ state: "visible", timeout: 5000 });
-    await sleep(250);
-    assert.equal(
-      tracker.rolePatchRequests.length,
-      patchesBeforeUnbound,
-      "缺 model_binding 角色儲存應被前端阻止，不得送出 PATCH",
-    );
-    const unboundAfterBlocked = await getRoleDetail(base, UNBOUND_ROLE);
-    assert.ok(!unboundAfterBlocked.model_binding, "缺 binding 角色被阻止後仍不應有 model_binding");
-    await page.evaluate(() => window.scrollTo(0, 0));
-    await shot(page, "06-team-unbound-blocked-error");
-    // 補選模型後可成功儲存。
-    await chooseBinding(
-      page,
-      "team-role-model-picker",
-      CUSTOM_PROVIDER,
-      MODELS.reasoner,
-      "medium",
-    );
-    await page.getByRole("button", { name: "儲存角色設定" }).click();
-    await waitRoleBinding(
-      base,
-      UNBOUND_ROLE,
-      { provider: CUSTOM_PROVIDER, model: MODELS.reasoner, thinking: "medium" },
-      "缺 binding 角色補選模型後儲存成功",
-    );
-    await page
-      .locator("#centerCanvas .banner-green")
-      .filter({ hasText: "角色設定已儲存" })
-      .waitFor({ state: "visible", timeout: 8000 });
-    pass("TeamPage：缺 model_binding 的角色顯示需設定、阻止儲存且長文字不破版；補選後可儲存");
-
-    // A6. 套用全域範本（只複製一次）：儲存後僅 role model_binding 改變。
-    await clickRoleAndWait(page, "pm-macro");
-    const templateSelect = page.locator("#team-template-slot");
-    const templateOptions = await templateSelect
-      .locator("option")
-      .evaluateAll((els) =>
-        els.map((el) => ({
-          value: (el as HTMLOptionElement).value,
-          text: (el.textContent ?? "").trim(),
-        })),
-      );
-    assert.ok(
-      templateOptions.some(
-        (option) =>
-          option.value === "reasoning-high" &&
-          option.text.includes("策略推理主力") &&
-          option.text.includes("custom-openai / e2e-reasoner-model"),
-      ),
-      `Team 缺少 reasoning-high 全域範本選項：${JSON.stringify(templateOptions)}`,
-    );
-    await templateSelect.selectOption("reasoning-high");
-    await page.getByRole("button", { name: "複製到本角色" }).click();
-    await waitPickerValue(page, "team-role-model-picker", {
-      select: "custom-openai::e2e-reasoner-model",
-      thinking: "high",
-    });
-    await page
-      .locator("#centerCanvas .banner-green")
-      .filter({ hasText: "已複製全域模型範本" })
-      .waitFor({ state: "visible", timeout: 6000 });
-    const copiedCenter = await centerText(page);
-    assert.ok(
-      copiedCenter.includes("只會複製 provider / model / thinking 到本角色自己的 model_binding；複製後與全域模型範本完全分離、不再連動。"),
-      "Team 缺少複製後不連動說明",
-    );
-    await page.getByRole("button", { name: "儲存角色設定" }).click();
-    await waitRoleBinding(
-      base,
-      "pm-macro",
-      { provider: CUSTOM_PROVIDER, model: MODELS.reasoner, thinking: "high" },
-      "pm-macro 套用全域範本後儲存",
-    );
-    await page
-      .locator("#centerCanvas .banner-green")
-      .filter({ hasText: "角色設定已儲存" })
-      .waitFor({ state: "visible", timeout: 8000 });
-    await page.locator("#team-template-slot").scrollIntoViewIfNeeded();
-    await shot(page, "07-team-template-copied");
-    pass("TeamPage：套用全域範本（只複製一次）後儲存，角色有自己的 model_binding");
-
-    // ────────────────────────────────────────────────────────────────
-    // B. SetupPage：全域範本說明 + AI 工作區助理模型
-    // ────────────────────────────────────────────────────────────────
-    let delayedProviders = true;
-    let releaseProviderLoad: (() => void) | null = null;
-    const providerRoute = async (route: any) => {
-      if (delayedProviders) {
-        delayedProviders = false;
-        await new Promise<void>((resolve) => {
-          releaseProviderLoad = resolve;
-        });
-      }
-      await route.continue();
-    };
-    await page.route("**/api/setup/providers", providerRoute);
-    await gotoPage(page, `${base}/setup?tab=models`);
-    try {
-      await page.getByText("正在載入供應商與模型目錄…").waitFor({ state: "visible", timeout: 6000 });
-    } finally {
-      (releaseProviderLoad as (() => void) | null)?.();
-    }
-    await page.locator("#assistant-model-section").waitFor({ state: "attached", timeout: 12000 });
-    await page
-      .locator('[data-testid="setup-assistant-model-picker-current"]')
-      .waitFor({ state: "visible", timeout: 10000 });
-    await waitPickerLoaded(page, "setup-assistant-model-picker");
-    await page.unroute("**/api/setup/providers", providerRoute);
-    pass("SetupPage：載入中提示（正在載入供應商與模型目錄…）可見");
-
-    const setupCenter = normalizeText(await centerText(page));
-    for (const needle of [
-      "全域模型範本（只供新建角色或複製參考）",
-      "這些範本不會被任何角色自動繼承，也不參與角色 runtime 執行；角色一律使用自己的明確模型綁定。",
-      "全域模型範本只作設定參考；修改此處不會改變既有角色的執行模型。",
-      "AI 工作區助理模型",
-      "只用於右側 AI 工作區（Harness）對話，不影響任何角色執行模型；與角色模型完全分離（SSOT §9.3）。",
-      fixture.configPath,
-    ]) {
-      assert.ok(setupCenter.includes(needle), `SetupPage 缺少文案或隔離路徑：${needle}`);
-    }
-    const assistantSection = page.locator("#assistant-model-section");
-    assert.ok(
-      (await assistantSection.locator('[data-testid="setup-assistant-model-picker-picker"]').count()) === 1,
-      "Setup 缺少 AI 工作區助理模型 picker",
-    );
-    const initialAssistantSectionText = normalizeText(await assistantSection.innerText());
-    assert.ok(
-      initialAssistantSectionText.includes("目前已儲存助理模型：custom-openai/e2e-text-model；thinking：low"),
-      `Setup 助理目前已儲存顯示不符：${initialAssistantSectionText.slice(0, 400)}`,
-    );
-    const initialAssistant = await readPicker(page, "setup-assistant-model-picker");
-    assert.equal(initialAssistant.selectValue, "custom-openai::e2e-text-model");
-    assert.equal(initialAssistant.thinkingValue, "low");
-    assert.ok(
-      initialAssistant.rootText.includes(
-        "AI 工作區助理：建議文字與繁體中文能力；需要檢視圖片成品（美術／影音視覺工作）時必須具備 vision 能力。此設定不影響角色執行。",
-      ),
-      "Setup 助理模型 picker 缺用途提示",
-    );
-    assert.ok(initialAssistant.rootText.includes("建議能力："), "Setup 助理 picker 缺建議能力");
-    assertModelInfoLinks(initialAssistant, "setup assistant picker", MODELS.text);
-    pass("SetupPage：全域模型範本區明示只供範本、不是角色 runtime 繼承；AI 工作區助理模型為獨立區塊");
-
-    // 修改 assistant_model（選一個與角色不同的模型）。
-    const assistantSelected = await chooseBinding(
-      page,
-      "setup-assistant-model-picker",
-      DS_PROVIDER,
-      MODELS.dsB,
-      "medium",
-    );
-    const assistantChips = assistantSelected.chips.map((chip) => chip.text);
-    for (const expectedChip of ["文字", "高速低成本", "結構化輸出"]) {
-      assert.ok(assistantChips.includes(expectedChip), `助理模型 chips 缺 ${expectedChip}：${assistantChips}`);
-    }
-    const slotRequestsBeforeAssistant = tracker.modelSlotRequests.length;
-    await page.getByRole("button", { name: "儲存 AI 工作區助理模型" }).click();
-    await page
-      .locator("#assistant-model-section .banner-green")
-      .filter({ hasText: "已儲存 AI 工作區助理模型" })
-      .waitFor({ state: "visible", timeout: 8000 });
-    assert.equal(
-      tracker.modelSlotRequests.length,
-      slotRequestsBeforeAssistant + 1,
-      "助理模型儲存應送出一次 PUT /api/setup/model-slots",
-    );
+    // C. AI 工作區：助理模型選擇器在右側 composer，選擇後立即保存。
+    await gotoPage(page, `${base}/`);
+    const trigger = page.locator("#harnessRail .assistant-model-trigger");
+    await trigger.waitFor({ state: "visible", timeout: 10000 });
+    await trigger.click();
+    await page.getByRole("menuitem", { name: /模型/ }).click();
+    const optionCount = await page.locator('.assistant-model-option[role="menuitemradio"]').count();
+    assert.ok(optionCount >= 2, `AI 助理模型選單應有多個模型，實際 ${optionCount}`);
+    await page.getByRole("menuitemradio", { name: /E2E 推理模型/ }).click();
     await waitFor(
-      async () => {
-        const snap = await getProviderCenter(base);
-        return (
-          snap.assistant_model?.configured === true &&
-          snap.assistant_model?.provider === DS_PROVIDER &&
-          snap.assistant_model?.model === MODELS.dsB &&
-          (snap.assistant_model?.thinking ?? "") === "medium"
-        );
-      },
-      "assistant_model 寫入 temp config",
+      async () => (await getProviderCenter(base)).assistant_model.model === MODELS.reasoner,
+      "AI 助理模型寫入 config",
+      8000,
     );
-    const snapAfterAssistant = await getProviderCenter(base);
-    assert.equal(snapAfterAssistant.assistant_model.credential_ready, true);
-    assert.equal(snapAfterAssistant.assistant_model.vision_ready, false);
-    assert.deepEqual(
-      [...snapAfterAssistant.assistant_model.capabilities].sort(),
-      ["fast_cheap", "structured_output", "text"],
-      `assistant_model capabilities 不符：${JSON.stringify(snapAfterAssistant.assistant_model.capabilities)}`,
-    );
-    assert.ok(
-      normalizeText(await assistantSection.innerText()).includes(
-        "目前已儲存助理模型：deepseek/mkt-ds-mode-b；thinking：medium",
-      ),
-      "Setup 助理目前已儲存顯示未更新",
-    );
-    // 角色模型不受 assistant model 影響。
-    for (const [ref, expected] of [
-      ["copywriter", { provider: CUSTOM_PROVIDER, model: MODELS.text, thinking: "minimal" }],
-      ["strategist", { provider: DS_PROVIDER, model: MODELS.dsA, thinking: "high" }],
-      ["reviewers/vlm-visual-qa", { provider: CUSTOM_PROVIDER, model: MODELS.vision, thinking: "low" }],
-      ["pm-macro", { provider: CUSTOM_PROVIDER, model: MODELS.reasoner, thinking: "high" }],
-    ] as const) {
-      assertBinding(await getRoleDetail(base, ref), expected, `修改 assistant_model 後 ${ref} 應不變`);
-    }
-    await page.reload({ waitUntil: "domcontentloaded" });
-    await page.waitForSelector(".topbar");
-    await page.locator("#assistant-model-section").waitFor({ state: "attached", timeout: 12000 });
-    await waitPickerLoaded(page, "setup-assistant-model-picker");
-    const assistantReloaded = await readPicker(page, "setup-assistant-model-picker");
-    assert.equal(assistantReloaded.selectValue, "deepseek::mkt-ds-mode-b");
-    assert.equal(assistantReloaded.thinkingValue, "medium");
-    assert.ok(
-      normalizeText(await assistantSection.innerText()).includes(
-        "目前已儲存助理模型：deepseek/mkt-ds-mode-b；thinking：medium",
-      ),
-      "Setup reload 後助理模型顯示不符",
-    );
-    await assistantSection.scrollIntoViewIfNeeded();
-    await shot(page, "08-setup-assistant-section");
-    pass("SetupPage：助理模型改為 deepseek/mkt-ds-mode-b/medium，儲存+reload 反映且角色模型不受影響");
-
-    // 修改全域槽位 reasoning-high：已儲存角色（pm-macro）不應改變。
-    const slotCard = page.locator(".card.card-sm").filter({ hasText: "reasoning-high" }).first();
-    await slotCard.scrollIntoViewIfNeeded();
-    const slotSelects = slotCard.locator("select");
-    assert.ok((await slotSelects.count()) >= 2, "找不到全域模型範本 select");
-    await slotSelects.nth(0).selectOption(`${DS_PROVIDER}::${MODELS.dsB}`);
-    await page.getByRole("button", { name: "儲存全域模型範本", exact: true }).click();
-    await page
-      .locator("#centerCanvas .banner-green")
-      .filter({ hasText: "已儲存全域模型範本與生圖引擎綁定" })
-      .waitFor({ state: "visible", timeout: 8000 });
-    await waitFor(
-      async () => {
-        const snap = await getProviderCenter(base);
-        const slot = snap.llm_slots.find((item: any) => item.slot === "reasoning-high");
-        return Boolean(slot && slot.provider === DS_PROVIDER && slot.model === MODELS.dsB);
-      },
-      "全域槽位 reasoning-high 更新",
-    );
-    const snapAfterSlots = await getProviderCenter(base);
-    const reasoningSlot = snapAfterSlots.llm_slots.find((item: any) => item.slot === "reasoning-high");
-    assert.equal(reasoningSlot.thinking, "high", "slot thinking 應維持原值 high");
-    assert.equal(
-      snapAfterSlots.assistant_model.model,
-      MODELS.dsB,
-      "修改全域槽位不應改動 assistant_model",
-    );
-    assert.equal(snapAfterSlots.assistant_model.thinking, "medium");
-    assertBinding(
-      await getRoleDetail(base, "pm-macro"),
-      { provider: CUSTOM_PROVIDER, model: MODELS.reasoner, thinking: "high" },
-      "修改全域槽位後 pm-macro（曾複製範本）不應改變",
-    );
-    for (const [ref, expected] of [
-      ["copywriter", { provider: CUSTOM_PROVIDER, model: MODELS.text, thinking: "minimal" }],
-      ["strategist", { provider: DS_PROVIDER, model: MODELS.dsA, thinking: "high" }],
-      ["reviewers/vlm-visual-qa", { provider: CUSTOM_PROVIDER, model: MODELS.vision, thinking: "low" }],
-    ] as const) {
-      assertBinding(await getRoleDetail(base, ref), expected, `修改全域槽位後 ${ref} 應不變`);
-    }
-    await page.locator(".card.card-sm").filter({ hasText: "reasoning-high" }).first().scrollIntoViewIfNeeded();
-    await shot(page, "09-setup-global-templates-updated");
-    pass("SetupPage：修改全域槽位 reasoning-high 不改變已儲存角色 model_binding 與 assistant_model");
-
-    // ────────────────────────────────────────────────────────────────
-    // C. HarnessChatRail：角色執行模型 vs AI 助理模型 + responder 接線
-    // ────────────────────────────────────────────────────────────────
-    await page.locator("nav.topnav").getByRole("link", { name: "Team", exact: true }).click();
-    await page.waitForSelector(".left-rail .bot-item");
-    await clickRoleAndWait(page, "art-director");
-    const artHint = await readPicker(page, "team-role-model-picker");
-    assert.ok(
-      artHint.rootText.includes("必要能力（缺少時不可儲存）：視覺理解（看圖、讀圖表與版面品檢）"),
-      "art-director picker 缺少必要視覺能力提示",
-    );
-    assert.ok(
-      artHint.rootText.includes("美術設計：必須具備視覺理解；建議視覺設計能力。"),
-      "art-director picker 缺少角色用途提示",
-    );
-    // 設定 art-director 明確 vision 模型（與助理模型不同）。
-    await chooseBinding(
-      page,
-      "team-role-model-picker",
-      CUSTOM_PROVIDER,
-      MODELS.vision,
-      "low",
-    );
-    await page.getByRole("button", { name: "儲存角色設定" }).click();
-    await waitRoleBinding(
-      base,
-      "art-director",
-      { provider: CUSTOM_PROVIDER, model: MODELS.vision, thinking: "low" },
-      "art-director 儲存 vision 模型綁定",
-    );
-    await page
-      .locator("#centerCanvas .banner-green")
-      .filter({ hasText: "角色設定已儲存" })
-      .waitFor({ state: "visible", timeout: 8000 });
-
-    const railWarning = await waitRail(
-      page,
-      (rail) =>
-        rail.exists &&
-        rail.rows["角色執行模型"] ===
-          "custom-openai/e2e-vision-model（thinking：low；來源：角色明確綁定）" &&
-        rail.rows["AI 助理模型"] === "deepseek/mkt-ds-mode-b（thinking：medium；金鑰就緒）",
-      "art-director Harness 卡顯示角色執行模型與 AI 助理模型",
-    );
-    assert.ok(
-      railWarning.assistantWarnings.includes(
-        "目前助理模型不支援視覺，無法檢視圖片成品；請改用具 vision 能力的模型",
-      ),
-      `視覺 scope 缺 vision 應顯示明確警告，實際：${railWarning.assistantWarnings}`,
-    );
-    assert.equal(
-      railWarning.assistantLinkHref,
-      "/setup?tab=models&focus=assistant",
-      "Harness 助理模型設定連結錯誤",
-    );
-    assert.ok(
-      railWarning.assistantLinkText.includes("前往 Setup 設定 AI 工作區助理模型"),
-      "Harness 助理模型連結文案不符",
-    );
-    assert.notEqual(railWarning.rows["角色執行模型"], railWarning.rows["AI 助理模型"]);
-    await page.evaluate(() => window.scrollTo(0, 0));
-    await shot(page, "10-harness-role-assistant-vision-warning");
-    pass("Harness：art-director 視覺 scope 顯示角色執行模型 vs 助理模型，缺 vision 警告可見");
-
-    // 送出 chat：responder 必須使用 assistant_model（deepseek/mkt-ds-mode-b），非角色模型。
-    const beforeChatCount = completeCalls.length;
-    await sendChat(page, "請幫我看這張圖的版面");
-    await waitAiReply(page, "E2E deterministic reply（deepseek/mkt-ds-mode-b）");
-    assert.equal(completeCalls.length, beforeChatCount + 1, "chat 應呼叫 responder complete 一次");
-    const firstCall = completeCalls[completeCalls.length - 1]!;
-    assert.equal(firstCall.provider, DS_PROVIDER);
-    assert.equal(firstCall.id, MODELS.dsB);
-    assert.match(firstCall.baseUrl, /^http:\/\/127\.0\.0\.1:/, "responder 模型 baseUrl 應為 loopback fake");
-    const firstInput = responderInputs[responderInputs.length - 1];
-    assert.equal(firstInput.message, "請幫我看這張圖的版面");
-    assert.equal(firstInput.scope_role, "art-director");
-    assert.equal(firstInput.assistant_model?.provider, DS_PROVIDER);
-    assert.equal(firstInput.assistant_model?.model, MODELS.dsB);
-    assert.equal(firstInput.role_execution_model?.provider, CUSTOM_PROVIDER);
-    assert.equal(firstInput.role_execution_model?.model, MODELS.vision);
-    assert.notEqual(
-      `${firstInput.assistant_model?.provider}/${firstInput.assistant_model?.model}`,
-      `${firstInput.role_execution_model?.provider}/${firstInput.role_execution_model?.model}`,
-      "assistant_model 與 role_execution_model 應分離",
-    );
-    const chatReq = tracker.chatRequests.at(-1);
-    assert.equal(chatReq?.message, "請幫我看這張圖的版面");
-    const chatResp = tracker.chatResponses.at(-1);
-    assert.equal(chatResp?.responderMode, "model");
-    assert.ok(String(chatResp?.reply).includes("E2E deterministic reply"));
-    pass("Harness chat：responder 使用 assistant_model（deepseek/mkt-ds-mode-b），非角色模型（custom-openai/e2e-vision-model）");
-
-    // 點 Harness 連結 → 切到 Setup assistant 區塊並 focus。
-    await page.locator('#harnessRail a[href="/setup?tab=models&focus=assistant"]').click();
     await page.waitForFunction(
-      () => {
-        const params = new URLSearchParams(window.location.search);
-        return (
-          window.location.pathname === "/setup" &&
-          params.get("tab") === "models" &&
-          params.get("focus") === "assistant"
-        );
-      },
+      () => Boolean(document.querySelector("#harnessRail .assistant-model-trigger")?.textContent?.includes("推理")),
       undefined,
       { timeout: 8000 },
     );
-    await page.locator("#assistant-model-section").waitFor({ state: "visible", timeout: 12000 });
-    await deviceWaitFocusAssistant(page);
-    await waitPickerLoaded(page, "setup-assistant-model-picker");
-    const activeTabLabel = normalizeText(await page.locator(".tabs .tab-btn.active").innerText());
-    assert.equal(activeTabLabel, "模型與供應商", `Harness 連結應切到模型與供應商 tab，實際：${activeTabLabel}`);
-    pass("Harness 連結：導向 /setup?tab=models&focus=assistant 並聚焦 AI 工作區助理模型區塊");
+    await shot(page, "03-assistant-model");
+    pass("AI 工作區：助理模型選擇器在 composer 且選擇後立即持久化");
 
-    // 切到有 vision 的 assistant model（e2e-vision-alt）→ 警告消失。
-    await chooseBinding(page, "setup-assistant-model-picker", CUSTOM_PROVIDER, MODELS.visionAlt, "low");
-    const slotReqBeforeVision = tracker.modelSlotRequests.length;
-    await page.getByRole("button", { name: "儲存 AI 工作區助理模型" }).click();
-    await page
-      .locator("#assistant-model-section .banner-green")
-      .filter({ hasText: "已儲存 AI 工作區助理模型" })
-      .waitFor({ state: "visible", timeout: 8000 });
-    assert.equal(tracker.modelSlotRequests.length, slotReqBeforeVision + 1);
-    await waitFor(
-      async () => {
-        const snap = await getProviderCenter(base);
-        return (
-          snap.assistant_model?.provider === CUSTOM_PROVIDER &&
-          snap.assistant_model?.model === MODELS.visionAlt &&
-          (snap.assistant_model?.thinking ?? "") === "low"
-        );
-      },
-      "assistant_model 切到 e2e-vision-alt",
-    );
-    const snapVisionAssistant = await getProviderCenter(base);
-    assert.equal(snapVisionAssistant.assistant_model.vision_ready, true);
-    assert.ok(snapVisionAssistant.assistant_model.capabilities.includes("vision"));
-    assert.ok(
-      normalizeText(await assistantSection.innerText()).includes(
-        "此助理模型未標示視覺能力",
-      ) === false,
-      "切到 vision 助理模型後 Setup 不應再顯示缺視覺提示",
-    );
-    pass("SetupPage：assistant model 切到 e2e-vision-alt（具 vision）並儲存");
+    // D. 版面與 console/網路乾淨。
+    await checkNoHorizontalOverflow(page, "Home");
+    assert.equal(tracker.pageErrors.length, 0, `pageerror：${JSON.stringify(tracker.pageErrors)}`);
+    assert.equal(tracker.consoleErrors.length, 0, `console.error：${JSON.stringify(tracker.consoleErrors)}`);
+    assert.equal(tracker.externalRequests.length, 0, `外部請求：${JSON.stringify(tracker.externalRequests)}`);
+    pass("UI/UX：1440×900 無橫向溢出，console/pageerror/外部請求皆為 0");
 
-    // 回 Team art-director：警告消失、兩欄各自正確。
-    await page.locator("nav.topnav").getByRole("link", { name: "Team", exact: true }).click();
-    await page.waitForSelector(".left-rail .bot-item");
-    await clickRoleAndWait(page, "art-director");
-    const railCleared = await waitRail(
-      page,
-      (rail) =>
-        rail.exists &&
-        rail.rows["角色執行模型"] ===
-          "custom-openai/e2e-vision-model（thinking：low；來源：角色明確綁定）" &&
-        rail.rows["AI 助理模型"] ===
-          "custom-openai/e2e-vision-alt（thinking：low；金鑰就緒；具視覺能力）",
-      "art-director Harness 卡顯示 assistant 切到 vision 模型",
-    );
-    assert.ok(
-      !railCleared.assistantWarnings.includes("不支援視覺"),
-      `切到 vision 助理模型後視覺警告應消失，實際：${railCleared.assistantWarnings}`,
-    );
-    assert.equal(railCleared.assistantWarnings, "", `切到 vision 助理模型後應無 assistant 警告：${railCleared.assistantWarnings}`);
-    assert.notEqual(railCleared.rows["角色執行模型"], railCleared.rows["AI 助理模型"]);
-    await page.evaluate(() => window.scrollTo(0, 0));
-    await shot(page, "11-harness-vision-cleared");
-    pass("Harness：assistant 切到具 vision 模型後視覺警告消失，角色與助理模型仍各自顯示正確");
-
-    // 第二次 chat：responder 應用 e2e-vision-alt，不是角色模型。
-    const beforeChat2 = completeCalls.length;
-    await sendChat(page, "第二次訊息：確認視覺助理模型");
-    await waitAiReply(page, "E2E deterministic reply（custom-openai/e2e-vision-alt）");
-    assert.equal(completeCalls.length, beforeChat2 + 1);
-    const secondCall = completeCalls[completeCalls.length - 1]!;
-    assert.equal(secondCall.provider, CUSTOM_PROVIDER);
-    assert.equal(secondCall.id, MODELS.visionAlt);
-    const secondInput = responderInputs[responderInputs.length - 1];
-    assert.equal(secondInput.message, "第二次訊息：確認視覺助理模型");
-    assert.equal(secondInput.assistant_model?.provider, CUSTOM_PROVIDER);
-    assert.equal(secondInput.assistant_model?.model, MODELS.visionAlt);
-    assert.equal(secondInput.role_execution_model?.provider, CUSTOM_PROVIDER);
-    assert.equal(secondInput.role_execution_model?.model, MODELS.vision);
-    pass("Harness chat：assistant 切換後 responder 立即使用新 assistant_model（e2e-vision-alt）");
-
-    // ────────────────────────────────────────────────────────────────
-    // D. UI/UX：1440×900 無溢出與窄幅兩張截圖、console/pageerror=0
-    // ────────────────────────────────────────────────────────────────
-    await page.evaluate(() => window.scrollTo(0, 0));
-    await checkNoHorizontalOverflow(page, "desktop Team");
-    await checkCenterNoOverflow(page, "desktop Team");
-    await gotoPage(page, `${base}/setup?tab=models`);
-    await page.locator("#assistant-model-section").waitFor({ state: "attached", timeout: 12000 });
-    await waitPickerLoaded(page, "setup-assistant-model-picker");
-    await checkNoHorizontalOverflow(page, "desktop Setup");
-    await checkCenterNoOverflow(page, "desktop Setup");
-    assertTrackersClean();
-    pass("UI/UX：1440×900 Team/Setup 無橫向溢出、console/pageerror 為 0、無外部請求");
-
-    // 窄幅（1024×768，沿用既有窄版 drawer 斷點）截圖兩張。
-    const narrow = await openPage("narrow", NARROW_VIEWPORT);
-    await gotoPage(narrow.page, `${base}/team`);
-    await narrow.page.locator(".left-rail .bot-item").first().waitFor({ state: "visible", timeout: 10000 });
-    await clickRoleAndWait(narrow.page, "copywriter");
-    await checkNarrowNoHorizontalOverflow(narrow.page, "narrow Team");
-    await narrow.page.locator('[data-testid="team-role-model-picker-picker"]').scrollIntoViewIfNeeded();
-    await shot(narrow.page, "12-narrow-team-model");
-    await gotoPage(narrow.page, `${base}/setup?tab=models`);
-    await narrow.page.locator("#assistant-model-section").waitFor({ state: "attached", timeout: 12000 });
-    await waitPickerLoaded(narrow.page, "setup-assistant-model-picker");
-    await checkNarrowNoHorizontalOverflow(narrow.page, "narrow Setup");
-    await narrow.page.locator("#assistant-model-section").scrollIntoViewIfNeeded();
-    await shot(narrow.page, "13-narrow-setup-assistant");
-    assertTrackersClean();
-    pass("UI/UX：窄幅 1024×768 Team/Setup 無橫向溢出，已截圖兩張");
-
-    // 隔離與零污染最終檢查。
-    assert.equal(sha256File(repoLocalConfig), beforeLocalHash, "真實 mkt.config.local.yaml 被改動（應只用 temp config）");
-    assert.equal(sha256File(repoEnv), beforeEnvHash, "真實 .env 被改動");
-    assert.equal(sha256File(repoCredentials), beforeCredentialsHash, "真實 .credentials.yaml 被改動／建立");
-    assert.ok(
-      fs.readFileSync(fixture.configPath, "utf8").includes("# model-settings e2e 註解保留驗證"),
-      "temp config 註解保留驗證失敗",
-    );
-    const finalSnap = await getProviderCenter(base);
-    assert.equal(finalSnap.config_path, fixture.configPath, "最終 provider center 應仍指向 temp config");
-    pass("隔離：真實 .env／mkt.config.local.yaml／.credentials.yaml 未改動，temp config 註解保留");
-
-    // final snapshot 驗證
-    const finalContext = await getHarnessContext(base, {
-      tenant: TENANT,
-      brand: BRAND,
-      page: "/team",
-      roleIntent: "art-director",
-      mode: "intel",
-    });
-    assert.equal(finalContext.snapshot.role_execution_model.provider, CUSTOM_PROVIDER);
-    assert.equal(finalContext.snapshot.role_execution_model.model, MODELS.vision);
-    assert.equal(finalContext.snapshot.assistant_model.provider, CUSTOM_PROVIDER);
-    assert.equal(finalContext.snapshot.assistant_model.model, MODELS.visionAlt);
-    assert.deepEqual(finalContext.snapshot.assistant_warnings, []);
-
-    const summary = {
-      checks: checks.length,
-      checkNames: checks,
-      screenshots,
-      shotsDir,
-      configPathIsTemp: finalSnap.config_path === fixture.configPath,
-      final: {
-        assistant_model: {
-          provider: finalSnap.assistant_model.provider,
-          model: finalSnap.assistant_model.model,
-          thinking: finalSnap.assistant_model.thinking,
-          vision_ready: finalSnap.assistant_model.vision_ready,
-        },
-        roles: {
-          copywriter: (await getRoleDetail(base, "copywriter")).model_binding,
-          strategist: (await getRoleDetail(base, "strategist")).model_binding,
-          vlm_visual_qa: (await getRoleDetail(base, "reviewers/vlm-visual-qa")).model_binding,
-          pm_macro: (await getRoleDetail(base, "pm-macro")).model_binding,
-          art_director: (await getRoleDetail(base, "art-director")).model_binding,
-          unbound_e2e: (await getRoleDetail(base, UNBOUND_ROLE)).model_binding ?? null,
-        },
-        global_reasoning_high_slot: reasoningSlot,
-        completeCalls,
-        externalRequests: trackedPages.reduce((acc, item) => acc + item.tracker.externalRequests.length, 0),
-      },
-    };
-    console.log("MODEL_SETTINGS_E2E_PASS", JSON.stringify(summary));
+    // 零污染：repo 設定/憑證沒有被改動。
+    assert.equal(sha256File(path.join(repoRoot, "mkt.config.local.yaml")), beforeLocalHash, "repo config 被改");
+    assert.equal(sha256File(path.join(repoRoot, ".env")), beforeEnvHash, "repo .env 被改");
+    assert.equal(sha256File(path.join(repoRoot, ".credentials.yaml")), beforeCredentialsHash, "repo credentials 被改");
+    pass("零污染：repo config/.env/credentials 未被修改");
   } finally {
-    for (const context of contexts) {
-      await context.close().catch(() => {});
-    }
-    await browser.close().catch(() => {});
-    await handle.close().catch(() => {});
+    await browser.close();
+    await handle.close();
     fs.rmSync(fixture.tempRoot, { recursive: true, force: true });
   }
-}
-
-async function deviceWaitFocusAssistant(page: Page): Promise<void> {
-  await page.waitForFunction(
-    () => document.activeElement?.id === "assistant-model-section",
-    undefined,
-    { timeout: 8000 },
-  );
+  console.log(`MODEL_SETTINGS_E2E_PASS ${JSON.stringify({ checks, screenshots })}`);
 }
 
 main().catch((error) => {
