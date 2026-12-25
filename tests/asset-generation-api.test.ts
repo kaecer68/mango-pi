@@ -265,4 +265,68 @@ describe("Stage 4B：Assets plan preview → confirm → durable job → draft v
     expect((await json(res)).code).toBe("ACTION_NOT_ALLOWED");
     expect(f.adapter.calls).toBe(0);
   });
+
+  it("regenerate 未提供 prompt/尺寸時沿用來源 version 保存的 generator spec", async () => {
+    const f = setup();
+    const db = CatalogDb.open(f.tenantDir);
+    try {
+      const current = db.getCurrentAssetVersion(f.asset.id)!;
+      db.createAssetVersion({
+        assetId: f.asset.id,
+        parentVersionId: current.version_id,
+        sha256: current.sha256,
+        filePath: current.file_path,
+        mediaType: "image/png",
+        width: 320,
+        height: 180,
+        operation: "regenerate_asset",
+        generatorSpec: {
+          adapter: "original",
+          prompt: "SAVED GENERATOR PROMPT 16:9",
+          width: 320,
+          height: 180,
+          aspectRatio: "16:9",
+        },
+        status: "draft",
+        commercialCleared: false,
+      });
+    } finally {
+      db.close();
+    }
+    const base = scopeBase(f.asset.id);
+    const planRes = await f.app.request("/api/harness/v2/assets/plan", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ...base,
+        action: "regenerate",
+        costCapUsd: 0.05,
+      }),
+    });
+    expect(planRes.status).toBe(200);
+    const planned = await json(planRes);
+    expect(planned.plan.prompt).toBe("SAVED GENERATOR PROMPT 16:9");
+    expect(planned.plan.width).toBe(320);
+    expect(planned.plan.height).toBe(180);
+    expect(planned.plan.aspectRatio).toBe("16:9");
+    expect(f.adapter.calls).toBe(0);
+
+    const executed = await f.app.request("/api/harness/v2/assets/execute", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ...base,
+        action: "regenerate",
+        costCapUsd: 0.05,
+        planId: planned.planId,
+        confirmed: true,
+        versionId: planned.plan.sourceVersionId,
+        expectedSha256: planned.plan.sourceSha256,
+      }),
+    });
+    expect(executed.status).toBe(200);
+    const done = await json(executed);
+    expect(done.outcome).toBe("committed");
+    expect(done.versions[0].version_number).toBe(3);
+  });
 });

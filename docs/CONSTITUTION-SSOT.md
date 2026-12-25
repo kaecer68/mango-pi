@@ -401,3 +401,8 @@ MANGO-PI 的右側 AI 欄不同於一般無邊界對話框：
 - 指令：`MANGO_ASSET_SMOKE=1 npx tsx scripts/asset-provider-smoke.ts --confirm-paid-call --config <config.json> [--credentials <credentials.json>]`。
 - 人工 Before/After UAT 清單（需人眼確認）：選 asset → 看目前版本 → 下 instruction revise → 預覽計畫/成本 → 確認生成 → 查看 Before/After 比較、版本血緣與 draft 狀態 → 測試 regenerate、variant 16:9 → 檢查繁體中文文字／手機易讀／紅線告警 → 驗證版本回溯與成本用量；全程不得覆寫原圖。
 - 目前尚未執行：需要實際 provider 憑證與明確付費同意，本次未呼叫任何真實 provider。
+
+### 11.16 regenerate 沿用來源 generator spec（2026-12-25）
+- `action=regenerate` 未提供 prompt 時，server 讀 current version 的 `generator_spec.prompt`；寬/高/比例未提供時也從 generator_spec fallback。若來源沒有 saved prompt且呼叫端也沒提供，回 400，不猜測、不改用 revise。
+- operation 仍是 `regenerate_asset`（render operation `text_to_image`），不會偷換成 `image_edit`；UI regenerate 提示欄改為選填，標示留空沿用來源 spec。
+- 測試：`tests/asset-generation-api.test.ts` 覆蓋無 prompt/尺寸時沿用 saved spec 並 commit 新 draft version。

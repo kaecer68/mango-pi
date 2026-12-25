@@ -1954,6 +1954,30 @@ function assetActionInput(
   };
 }
 
+function withSavedRegenerateSpec(
+  body: Record<string, unknown>,
+  ctx: { operation: string; currentVersion: { generator_spec?: Record<string, unknown> } | null },
+): Record<string, unknown> {
+  if (ctx.operation !== "regenerate_asset" || !ctx.currentVersion) return body;
+  const spec = ctx.currentVersion.generator_spec ?? {};
+  const next: Record<string, unknown> = { ...body };
+  if (!pickString(next.prompt, next.instructions)) {
+    const savedPrompt = pickString(spec.prompt);
+    if (savedPrompt) next.prompt = savedPrompt;
+  }
+  if (next.width === undefined || next.width === null || next.width === "") {
+    if (typeof spec.width === "number") next.width = spec.width;
+  }
+  if (next.height === undefined || next.height === null || next.height === "") {
+    if (typeof spec.height === "number") next.height = spec.height;
+  }
+  if (!pickString(next.aspectRatio, next.aspect_ratio)) {
+    const savedAspect = pickString(spec.aspectRatio, spec.aspect_ratio);
+    if (savedAspect) next.aspectRatio = savedAspect;
+  }
+  return next;
+}
+
 function readAssetGenerationParams(body: Record<string, unknown>): {
   prompt: string;
   width: number;
@@ -1966,7 +1990,13 @@ function readAssetGenerationParams(body: Record<string, unknown>): {
   currency: string;
 } {
   const prompt = pickString(body.prompt, body.instructions);
-  if (!prompt) throw apiError(400, "prompt／instructions 必填", "INVALID_BODY");
+  if (!prompt) {
+    throw apiError(
+      400,
+      "prompt／instructions 必填；regenerate 若未提供，來源版本必須有 generator_spec.prompt",
+      "INVALID_BODY",
+    );
+  }
   if (prompt.length > 4000) throw apiError(400, "prompt 超過 4000 字元", "INVALID_BODY");
   const width = Number(body.width);
   const height = Number(body.height);
@@ -2213,7 +2243,8 @@ export function registerHarnessV2Routes(app: Hono, deps: ApiDeps): void {
     const body = await readJsonBody(c);
     try {
       const ctx = assetActionInput(deps, body);
-      const params = readAssetGenerationParams(body);
+      const actionBody = withSavedRegenerateSpec(body, ctx);
+      const params = readAssetGenerationParams(actionBody);
       const adapter = resolveAssetActionAdapter(deps);
       const tenantDir = path.join(deps.tenantsRoot, ctx.scope.tenant);
       const db = CatalogDb.open(tenantDir);
@@ -2267,7 +2298,8 @@ export function registerHarnessV2Routes(app: Hono, deps: ApiDeps): void {
     }
     try {
       const ctx = assetActionInput(deps, body);
-      const params = readAssetGenerationParams(body);
+      const actionBody = withSavedRegenerateSpec(body, ctx);
+      const params = readAssetGenerationParams(actionBody);
       const adapter = resolveAssetActionAdapter(deps);
       const tenantDir = path.join(deps.tenantsRoot, ctx.scope.tenant);
       const planId =

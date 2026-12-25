@@ -266,7 +266,13 @@ export function AssetGenerationPanel(props: {
         </label>
       </div>
       <label className="field">
-        <span>{action === "revise" ? "修改指示（必填）" : "生成提示（必填）"}</span>
+        <span>
+          {action === "revise"
+            ? "修改指示（必填）"
+            : action === "regenerate"
+              ? "生成提示（選填；留空沿用來源版本 generator spec）"
+              : "生成提示（必填）"}
+        </span>
         <textarea
           aria-label="影像生成提示詞"
           rows={2}
@@ -275,7 +281,9 @@ export function AssetGenerationPanel(props: {
           placeholder={
             action === "revise"
               ? "例如：保留原圖構圖與品牌色，只把標題改得更清楚、提高手機可讀性"
-              : "描述想生成的畫面、主體、氛圍與不可出現的元素"
+              : action === "regenerate"
+                ? "留空會沿用來源版本保存的 generator spec prompt；也可輸入新的提示"
+                : "描述想生成的畫面、主體、氛圍與不可出現的元素"
           }
         />
       </label>
