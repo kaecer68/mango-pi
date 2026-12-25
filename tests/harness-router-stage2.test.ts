@@ -261,6 +261,7 @@ describe("Stage 2：v2 API route 整合與 legacy guard", () => {
     expect(Array.isArray(ctx.available_profiles)).toBe(true);
     expect(ctx.available_profiles.some((p: any) => p.id === "config-assistant")).toBe(true);
     expect(ctx.snapshot.allowed_proposal_kinds).toEqual([]);
+    expect(ctx.scope.allowedProposalKinds).toEqual([]);
 
     const ctx2Res = await app.request(
       "/api/harness/v2/context?tenant=demo-tenant&brand=nordic-roast&page=%2Fteam&roleIntent=copywriter&mode=collab",
@@ -306,6 +307,59 @@ describe("Stage 2：v2 API route 整合與 legacy guard", () => {
     expect(applyRes.status).toBe(409);
     const applyBody = await json(applyRes);
     expect(applyBody.code).toBe("ROUTE_STALE");
+  });
+
+  it("Assets scope 讀 current immutable version 並把 version/sha 納入 route fingerprint", async () => {
+    const temp = makeTempTenantsCopy();
+    cleanups.push(temp.cleanup);
+    const tenantDir = path.join(temp.tenantsRoot, "demo-tenant");
+    fs.mkdirSync(path.join(tenantDir, "assets"), { recursive: true });
+    fs.writeFileSync(path.join(tenantDir, "assets", "cur.png"), Buffer.from("v1"));
+    const db = CatalogDb.open(tenantDir);
+    const asset = db.insertAsset({
+      sha256: "1".repeat(64),
+      tenant_id: "demo-tenant",
+      brand_id: "nordic-roast",
+      campaign_id: "camp-route",
+      brief_id: null,
+      file_path: "assets/cur.png",
+      media_type: "image/png",
+      asset_type: "poster",
+      aspect_ratio: "1:1",
+      width: 256,
+      height: 256,
+      generator_adapter: "test",
+      render_strategy: "solid_brand",
+      status: "approved",
+      license_type: "owned",
+      commercial_cleared: false,
+      vlm_tags_json: "[]",
+      lineage_json: "{}",
+      created_at: "2026-12-25T00:00:00.000Z",
+    });
+    const v1 = db.getCurrentAssetVersion(asset.id)!;
+    const v2 = db.createAssetVersion({
+      assetId: asset.id,
+      parentVersionId: v1.version_id,
+      sha256: "2".repeat(64),
+      filePath: "assets/cur.png",
+      mediaType: "image/png",
+      operation: "regenerate",
+      status: "draft",
+    });
+    db.close();
+    const app = createUiApp({ tenantsRoot: temp.tenantsRoot, registryDir, serveSpa: false });
+    const res = await app.request(
+      `/api/harness/v2/context?tenant=demo-tenant&page=%2Fassets&roleIntent=art-director&mode=collab&assetId=${asset.id}`,
+    );
+    expect(res.status).toBe(200);
+    const ctx = await json(res);
+    expect(ctx.scope.sourceScope.versionId).toBe(v2.version_id);
+    expect(ctx.scope.sourceScope.versionNumber).toBe(2);
+    expect(ctx.scope.sourceScope.sha256).toBe("2".repeat(64));
+    expect(ctx.resolved_route.source_scope.sha256).toBe("2".repeat(64));
+    expect(ctx.snapshot.allowed_tools).toEqual(ctx.scope.allowedTools);
+    expect(ctx.snapshot.allowed_proposal_kinds).toEqual(ctx.scope.allowedProposalKinds);
   });
 
   it("legacy v1 apply 拒絕 client 自造未經 chat 發出 kind 的 proposal", async () => {

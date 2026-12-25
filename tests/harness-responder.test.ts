@@ -431,3 +431,86 @@ describe("harness responder：assistant_model 契約（SSOT §9.3）", () => {
     fs.rmSync(tempRoot, { recursive: true, force: true });
   });
 });
+
+
+describe("Stage 2/4A 驗收修正：安全段不截斷與真正 tool loop", () => {
+  it("hard_boundaries 超過舊上限也不被截斷；超預算 fail closed", () => {
+    const boundaries = Array.from({ length: 13 }, (_, i) => `邊界${i + 1}:` + "長".repeat(260));
+    const { systemPrompt } = buildHarnessChatPrompt({
+      scope: scopeStub(),
+      harness: { ...harnessStub(), hard_boundaries: boundaries },
+      message: "hello",
+      history: [],
+    });
+    for (const text of boundaries) {
+      expect(systemPrompt).toContain(text);
+    }
+    expect(systemPrompt).not.toContain("邊界13:" + "長".repeat(260) + "…");
+  });
+
+  it("provider tool call → server tool executor → toolResult → 最終 JSON", async () => {
+    const seenContexts: any[] = [];
+    const complete: CompleteFn = async (_model, context) => {
+      seenContexts.push(context);
+      if (seenContexts.length === 1) {
+        return {
+          role: "assistant",
+          content: [{ type: "toolCall", id: "call-1", name: "inspect_asset", arguments: { asset_id: "7" } }],
+          api: "openai-completions",
+          provider: "mock",
+          model: "mock",
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          stopReason: "toolUse",
+          timestamp: Date.now(),
+        } as any;
+      }
+      return runFake('{"reply":"已檢查 asset 7"}') as any;
+    };
+    let executed: any = null;
+    const route = {
+      route_id: "route:visual-asset-workspace:test",
+      profile_id: "visual-asset-workspace",
+      profile_revision: 1,
+      profile_name: "視覺資產工作區",
+      source: "auto",
+      scope_key: "scope",
+      layers: ["scope", "profile", "context"],
+      advisory_only: false,
+      modules: ["asset-context"],
+      skills: [],
+      tools: ["inspect_asset"],
+      proposal_kinds: [],
+      prompt_modules: ["base-assistant", "scope-boundary"],
+      constraints: {
+        max_prompt_tokens: 12000,
+        require_confirmation_for_mutation: true,
+        no_destructive_overwrite: true,
+      },
+      explain: [],
+      warnings: [],
+      denied: [],
+      fingerprint: "f".repeat(64),
+    } as any;
+    const handle = responderWithStubs({
+      env: { OPENAI_API_KEY: "sk-fake" },
+      completeImpl: complete,
+      maxCalls: 5,
+    });
+    const result = await handle.responder(
+      inputStub({
+        harness_route: route,
+        tool_executor: async (call: any) => {
+          executed = call;
+          return { asset_id: "7", sha256: "abc" };
+        },
+      }),
+    );
+    expect(executed).toEqual({ name: "inspect_asset", arguments: { asset_id: "7" } });
+    expect(seenContexts[0].tools?.[0]?.name).toBe("inspect_asset");
+    const toolResult = seenContexts[1].messages.find((m: any) => m.role === "toolResult");
+    expect(toolResult?.toolCallId).toBe("call-1");
+    expect(toolResult?.content?.[0]?.text).toContain("abc");
+    expect(result.reply).toBe("已檢查 asset 7");
+    expect(handle.stats.calls).toBe(1); // 一個 responder 呼叫內含 tool round-trip
+  });
+});

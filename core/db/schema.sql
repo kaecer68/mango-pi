@@ -105,6 +105,7 @@ CREATE TABLE IF NOT EXISTS asset_versions (
   qa_report_json TEXT,
   proposal_id TEXT,
   task_id TEXT,
+  variant_index INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'draft',
   commercial_cleared INTEGER NOT NULL DEFAULT 0,
   license_type TEXT NOT NULL DEFAULT 'owned',
@@ -129,6 +130,11 @@ CREATE TABLE IF NOT EXISTS asset_jobs (
   status TEXT NOT NULL,
   idempotency_key TEXT NOT NULL UNIQUE,
   proposal_id TEXT,
+  profile_id TEXT,
+  profile_revision INTEGER,
+  route_fingerprint TEXT,
+  source_scope_json TEXT,
+  write_target_json TEXT,
   adapter_name TEXT,
   adapter_operations_json TEXT,
   adapter_supports_abort_signal INTEGER NOT NULL DEFAULT 0,
@@ -144,10 +150,12 @@ CREATE TABLE IF NOT EXISTS asset_jobs (
   currency TEXT NOT NULL DEFAULT 'USD',
   estimated_cost_usd REAL,
   actual_cost_usd REAL NOT NULL DEFAULT 0,
+  actual_cost_unknown INTEGER NOT NULL DEFAULT 0,
   media_units INTEGER NOT NULL DEFAULT 0,
   staging_dir TEXT,
   staging_files_json TEXT,
   committed_version_ids_json TEXT,
+  staging_manifest_json TEXT,
   qa_report_json TEXT,
   error_code TEXT,
   error_message TEXT,
@@ -170,3 +178,16 @@ CREATE TABLE IF NOT EXISTS asset_job_events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_asset_job_events_job ON asset_job_events(job_id, id);
+
+
+CREATE TABLE IF NOT EXISTS asset_job_usage (
+  job_id TEXT NOT NULL,
+  variant_index INTEGER NOT NULL,
+  provider TEXT NOT NULL,
+  model TEXT NOT NULL,
+  media_units INTEGER NOT NULL DEFAULT 0,
+  estimated_usd REAL,
+  cost_known INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (job_id, variant_index)
+);

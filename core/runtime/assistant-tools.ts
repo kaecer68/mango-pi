@@ -9,6 +9,7 @@ import path from "node:path";
 import { CatalogDb, type AssetRecord } from "../db/catalog-db";
 import { HARNESS_TOOL_IDS, type HarnessToolId } from "../../shared/harness-scope";
 import type { AssistantResolvedRoute } from "./assistant-harness-router";
+import { Type } from "@sinclair/typebox";
 
 export class AssistantToolError extends Error {
   readonly code: string;
@@ -34,7 +35,10 @@ export interface AssistantToolExecutionResult {
   result: Record<string, unknown>;
 }
 
-function summarizeAsset(asset: AssetRecord): Record<string, unknown> {
+function summarizeAsset(
+  asset: AssetRecord,
+  version?: ReturnType<CatalogDb["getCurrentAssetVersion"]>,
+): Record<string, unknown> {
   return {
     asset_id: String(asset.id),
     tenant_id: asset.tenant_id,
@@ -50,7 +54,15 @@ function summarizeAsset(asset: AssetRecord): Record<string, unknown> {
     status: asset.status,
     commercial_cleared: Boolean(asset.commercial_cleared),
     vlm_tags: asset.vlm_tags,
-    sha256: asset.sha256,
+    sha256: version?.sha256 ?? asset.sha256,
+    ...(version
+      ? {
+          version_id: version.version_id,
+          version_number: version.version_number,
+          version_status: version.status,
+          parent_version_id: version.parent_version_id,
+        }
+      : {}),
     lineage_keys: Object.keys(asset.lineage ?? {}),
     created_at: asset.created_at,
   };
@@ -97,9 +109,16 @@ export async function executeAssistantTool(
     );
   }
   const args = input.args ?? {};
+  const assertArgs = (allowed: string[]) => {
+    const unknown = Object.keys(args).filter((key) => !allowed.includes(key));
+    if (unknown.length > 0) {
+      throw new AssistantToolError("INVALID_TOOL_ARGS", `未知 tool 參數：${unknown.join(", ")}`);
+    }
+  };
   const tenantId = route.source_scope?.tenantId ?? "";
   if (tool === "inspect_asset") {
-    const assetId = requireAssetId(args.asset_id ?? args.assetId);
+    assertArgs(["asset_id", "assetId"]);
+    const assetId = requireAssetId(args.asset_id ?? args.assetId ?? route.source_scope?.assetId);
     if (route.source_scope?.assetId && route.source_scope.assetId !== assetId) {
       throw new AssistantToolError(
         "ASSET_NOT_IN_SCOPE",
@@ -110,12 +129,13 @@ export async function executeAssistantTool(
     const db = openTenantCatalog(tenantsRoot, tenantId);
     try {
       const asset = loadVisibleAsset(db, tenantId, assetId);
-      return { ok: true, tool, result: summarizeAsset(asset) };
+      return { ok: true, tool, result: summarizeAsset(asset, db.getCurrentAssetVersion(asset.id) ?? undefined) };
     } finally {
       db.close();
     }
   }
   if (tool === "compare_asset") {
+    assertArgs(["asset_ids", "assetIds"]);
     const rawIds = Array.isArray(args.asset_ids)
       ? args.asset_ids
       : Array.isArray(args.assetIds)
@@ -127,7 +147,10 @@ export async function executeAssistantTool(
     }
     const db = openTenantCatalog(tenantsRoot, tenantId);
     try {
-      const summaries = assetIds.map((id) => summarizeAsset(loadVisibleAsset(db, tenantId, id)));
+      const summaries = assetIds.map((id) => {
+        const asset = loadVisibleAsset(db, tenantId, id);
+        return summarizeAsset(asset, db.getCurrentAssetVersion(asset.id) ?? undefined);
+      });
       return {
         ok: true,
         tool,
@@ -141,6 +164,7 @@ export async function executeAssistantTool(
     }
   }
   if (tool === "analyze_visual") {
+    assertArgs(["asset_id", "assetId", "question"]);
     throw new AssistantToolError(
       "ASSISTANT_TOOL_NOT_IMPLEMENTED",
       "analyze_visual 的 image attachment / vision 流程在 Stage 4 實作；目前不得假裝看圖或生成結果。",
@@ -148,4 +172,39 @@ export async function executeAssistantTool(
     );
   }
   throw new AssistantToolError("ASSISTANT_TOOL_NOT_IMPLEMENTED", `tool ${tool} 尚未實作`, 501);
+}
+
+
+/** 只把 route.tools 變成 provider tool definitions；真正執行仍由 executeAssistantTool 重新檢查 route。 */
+export function assistantProviderTools(toolIds: HarnessToolId[]) {
+  const defs = [];
+  if (toolIds.includes("inspect_asset")) {
+    defs.push({
+      name: "inspect_asset",
+      description: "讀取目前 tenant 內指定資產的 metadata 與 current version；不得指定檔案路徑或 URL。",
+      parameters: Type.Object({
+        asset_id: Type.Optional(Type.String({ description: "Asset id；省略時使用目前 scope 的 asset" })),
+      }),
+    });
+  }
+  if (toolIds.includes("compare_asset")) {
+    defs.push({
+      name: "compare_asset",
+      description: "比較 1–5 個目前 tenant 可見資產的 metadata／版本資訊。",
+      parameters: Type.Object({
+        asset_ids: Type.Array(Type.String(), { minItems: 1, maxItems: 5 }),
+      }),
+    });
+  }
+  if (toolIds.includes("analyze_visual")) {
+    defs.push({
+      name: "analyze_visual",
+      description: "視覺分析目前資產；Stage 4A 尚未接上 image attachment 前會明確回報未實作。",
+      parameters: Type.Object({
+        asset_id: Type.Optional(Type.String()),
+        question: Type.Optional(Type.String()),
+      }),
+    });
+  }
+  return defs;
 }

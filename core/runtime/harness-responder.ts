@@ -9,7 +9,7 @@
  * - 錯誤一律 sanitize（不記 prompt/key/Authorization）。
  */
 import { complete as piComplete } from "@mariozechner/pi-ai";
-import type { AssistantMessage, Context, Model } from "@mariozechner/pi-ai";
+import type { AssistantMessage, Context, Message, Model } from "@mariozechner/pi-ai";
 import type { ModelBinding } from "../../shared/types";
 import { loadMktConfig, type MktConfig } from "./agent-factory";
 import {
@@ -22,6 +22,7 @@ import {
   compileAssistantPromptModules,
   type AssistantResolvedRoute,
 } from "./assistant-harness-router";
+import { assistantProviderTools } from "./assistant-tools";
 
 export type CompleteFn = (
   model: Model<any>,
@@ -52,6 +53,8 @@ export interface HarnessResponderFactoryConfig {
   readAssistantBindingImpl?: (config: MktConfig) => ModelBinding;
   /** 注入 model resolver（測試用）；預設 resolveModelBinding（明確 binding 直接解析）。 */
   resolveModelImpl?: (binding: ModelBinding) => Model<any>;
+  /** provider tool loop 最大回合數，預設 3。 */
+  maxToolRounds?: number;
 }
 
 export interface HarnessResponderHistoryItem {
@@ -100,6 +103,8 @@ export interface HarnessResponderV2Input {
     model?: string | null;
     thinking?: string;
   } | null;
+  /** 真正的 server-side tool executor（只在 route.tools 白名單內呼叫）。 */
+  tool_executor?: (call: { name: string; arguments: Record<string, unknown> }) => Promise<unknown>;
   /** 目前供應商設定已啟用的模型；模型更新提案只能從中選擇。 */
   available_models?: Array<{
     provider: string;
@@ -155,6 +160,17 @@ function asStringArray(value: unknown, maxItems: number, maxChars: number): stri
   return out;
 }
 
+function asConfinedStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.replace(/\s+/g, " ").trim();
+    if (trimmed) out.push(trimmed);
+  }
+  return out;
+}
+
 function sanitizeHistory(value: unknown): HarnessResponderHistoryItem[] {
   if (!Array.isArray(value)) return [];
   const out: HarnessResponderHistoryItem[] = [];
@@ -190,11 +206,8 @@ export function buildHarnessChatPrompt(input: {
     PROMPT_LIMITS.lockedTruths,
     PROMPT_LIMITS.lockedTruthChars,
   );
-  const hardBoundaries = asStringArray(
-    input.harness.hard_boundaries,
-    PROMPT_LIMITS.hardBoundaries,
-    PROMPT_LIMITS.hardBoundaryChars,
-  );
+  // 安全邊界不截斷、不截則；超長只能靠移除 optional/history 或 fail closed。
+  const hardBoundaries = asConfinedStringArray(input.harness.hard_boundaries);
   const activeSkills = route
     ? asStringArray(route.skills, PROMPT_LIMITS.activeSkills, 120)
     : asStringArray(input.harness.active_skills, PROMPT_LIMITS.activeSkills, 120);
@@ -437,29 +450,98 @@ export function createHarnessResponder(
       message: input.message,
       history,
     });
-    const context: Context = {
-      systemPrompt,
-      messages: [{ role: "user", content: userContent, timestamp: Date.now() }],
-    };
     const timeoutSignal = AbortSignal.timeout(timeoutMs);
     const signal = linkAbortSignals(input.signal, timeoutSignal);
-    const assistant = await doComplete(model, context, {
-      signal,
-      apiKey: credential.apiKey,
-      maxTokens: model.maxTokens,
-    });
-    if (assistant.errorMessage) {
-      throw new Error(sanitizeErrorMessage(assistant.errorMessage));
-    }
-    const text = extractText(assistant);
-    const parsed = parseResponderEnvelope(text);
-    if (!parsed) {
-      return {
-        reply: "模型回應不是合法 JSON，已改以離線規則處理；請重試或改以明確指令描述需求。",
-        error: "MODEL_INVALID_JSON",
+    const routeTools = input.harness_route?.tools ?? [];
+    const tools =
+      routeTools.length > 0 && input.tool_executor
+        ? assistantProviderTools(routeTools)
+        : [];
+    const messages: Message[] = [{ role: "user", content: userContent, timestamp: Date.now() }];
+    const maxToolRounds = Math.max(0, config.maxToolRounds ?? 3);
+    for (let round = 0; round <= maxToolRounds; round += 1) {
+      const context: Context = {
+        systemPrompt,
+        messages: [...messages],
+        ...(tools.length > 0 ? { tools } : {}),
       };
+      const assistant = await doComplete(model, context, {
+        signal,
+        apiKey: credential.apiKey,
+        maxTokens: model.maxTokens,
+      });
+      if (assistant.errorMessage) {
+        throw new Error(sanitizeErrorMessage(assistant.errorMessage));
+      }
+      const toolCalls = Array.isArray(assistant.content)
+        ? assistant.content.filter(
+            (block): block is Extract<(typeof assistant.content)[number], { type: "toolCall" }> =>
+              block && block.type === "toolCall",
+          )
+        : [];
+      if (toolCalls.length === 0) {
+        const text = extractText(assistant);
+        const parsed = parseResponderEnvelope(text);
+        if (!parsed) {
+          return {
+            reply: "模型回應不是合法 JSON，已改以離線規則處理；請重試或改以明確指令描述需求。",
+            error: "MODEL_INVALID_JSON",
+          };
+        }
+        return parsed;
+      }
+      if (!input.tool_executor || tools.length === 0) {
+        break;
+      }
+      messages.push(assistant);
+      for (const call of toolCalls) {
+        if (!routeTools.includes(call.name as (typeof routeTools)[number])) {
+          messages.push({
+            role: "toolResult",
+            toolCallId: call.id,
+            toolName: call.name,
+            content: [{ type: "text", text: JSON.stringify({ error: "TOOL_NOT_ALLOWED" }) }],
+            isError: true,
+            timestamp: Date.now(),
+          });
+          continue;
+        }
+        try {
+          const result = await input.tool_executor({
+            name: call.name,
+            arguments: (call.arguments ?? {}) as Record<string, unknown>,
+          });
+          messages.push({
+            role: "toolResult",
+            toolCallId: call.id,
+            toolName: call.name,
+            content: [{ type: "text", text: JSON.stringify(result ?? null) }],
+            isError: false,
+            timestamp: Date.now(),
+          });
+        } catch (error) {
+          messages.push({
+            role: "toolResult",
+            toolCallId: call.id,
+            toolName: call.name,
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  error: error instanceof Error ? sanitizeErrorMessage(error.message) : "TOOL_ERROR",
+                }),
+              },
+            ],
+            isError: true,
+            timestamp: Date.now(),
+          });
+        }
+      }
     }
-    return parsed;
+    return {
+      reply: "工具呼叫回合超過上限，已停止；請縮小問題範圍後重試。",
+      error: "TOOL_LOOP_LIMIT",
+    };
   };
 
   return { responder, stats };

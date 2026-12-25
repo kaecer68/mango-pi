@@ -58,9 +58,9 @@ function legacyProposalKey(
   campId: string | null,
   proposal: unknown,
 ): string {
-  // legacy v1 相容守門：只接受同一 scope 曾由 /api/harness/chat 發出過的 proposal kind。
-  const kind = isPlainObject(proposal) ? pickString(proposal.kind) ?? "" : "";
-  return `${tenant}|${brand}|${campId ?? "-"}|kind:${kind}`;
+  // 必須是 server 曾核發的同一份 canonical proposal（含 payload／role／target），不可只比 kind。
+  const canonical = stableLegacyValue(proposal);
+  return `${tenant}|${brand}|${campId ?? "-"}|${JSON.stringify(canonical)}`;
 }
 
 function rememberLegacyProposal(
@@ -514,7 +514,8 @@ function guardProposal(
     };
   }
   if (/改寫|文案|改文案/.test(trimmed)) {
-    const colonIndex = Math.max(trimmed.indexOf("："), trimmed.indexOf(":"));
+    const colonIndexes = [trimmed.indexOf("："), trimmed.indexOf(":")].filter((idx) => idx >= 0);
+    const colonIndex = colonIndexes.length > 0 ? Math.min(...colonIndexes) : -1;
     const content =
       colonIndex >= 0 && trimmed.slice(colonIndex + 1).trim()
         ? trimmed.slice(colonIndex + 1).trim()

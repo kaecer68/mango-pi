@@ -45,6 +45,7 @@ import { normalizeModelBinding } from "../../shared/model-binding";
 import { loadEffectivePipeline, loadEffectiveRoleProfile } from "../../core/engine/override-resolver";
 import { CatalogDb } from "../../core/db/catalog-db";
 import { resolveImageAdapter } from "../../adapters/image/resolver";
+import { executeAssistantTool } from "../../core/runtime/assistant-tools";
 import {
   AssistantHarnessRouterError,
   availableAssistantProfiles,
@@ -226,13 +227,15 @@ function gatherScopeFacts(deps: ApiDeps, input: HarnessScopeInput): GatheredFact
       try {
         db = CatalogDb.open(tenantDir);
         const asset = db.getAssetById(numericId);
+        const currentVersion = asset ? db.getCurrentAssetVersion(asset.id) : null;
         facts.asset = asset
           ? {
               id: String(asset.id),
               tenant: asset.tenant_id,
               brand: asset.brand_id ?? null,
               campaignId: asset.campaign_id ?? null,
-              sha256: asset.sha256,
+              sha256: currentVersion?.sha256 ?? asset.sha256,
+              ...(currentVersion ? { versionId: currentVersion.version_id, versionNumber: currentVersion.version_number } : {}),
               visible: asset.tenant_id === input.tenant,
             }
           : null;
@@ -293,15 +296,97 @@ function configDefaultModelAlias(deps: ApiDeps): string | null {
   }
 }
 
-let cachedHarnessRegistry: { registryDir: string; registry: AssistantHarnessRegistry } | null = null;
+let cachedHarnessRegistry: {
+  registryDir: string;
+  signature: string;
+  registry: AssistantHarnessRegistry;
+} | null = null;
+
+function harnessRegistrySignature(registryDir: string): string {
+  const root = path.join(registryDir, "harness-router");
+  const entries: string[] = [];
+  const walk = (dir: string) => {
+    if (!fs.existsSync(dir)) return;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const abs = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(abs);
+      } else if (entry.isFile()) {
+        const stat = fs.statSync(abs);
+        entries.push(`${path.relative(root, abs)}:${stat.mtimeMs}:${stat.size}`);
+      }
+    }
+  };
+  walk(root);
+  return entries.join("|");
+}
 
 function assistantRegistryFor(deps: ApiDeps): AssistantHarnessRegistry {
-  if (cachedHarnessRegistry?.registryDir === deps.registryDir) {
+  const signature = harnessRegistrySignature(deps.registryDir);
+  if (
+    cachedHarnessRegistry?.registryDir === deps.registryDir &&
+    cachedHarnessRegistry.signature === signature
+  ) {
     return cachedHarnessRegistry.registry;
   }
   const registry = loadAssistantHarnessRegistry(deps.registryDir);
-  cachedHarnessRegistry = { registryDir: deps.registryDir, registry };
+  cachedHarnessRegistry = { registryDir: deps.registryDir, signature, registry };
   return registry;
+}
+
+function stableValue(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map((item) => stableValue(item)).join(",")}]`;
+  if (value && typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    return `{${Object.keys(obj)
+      .sort()
+      .filter((key) => obj[key] !== undefined)
+      .map((key) => `${JSON.stringify(key)}:${stableValue(obj[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value ?? null);
+}
+
+function digestBrandFacts(
+  registryDir: string,
+  tenantDir: string,
+  brandId: string | null | undefined,
+): { digest: string; gates: { image_generation: boolean; vlm_visual_qa: boolean; step_budget_guard: boolean } | null } {
+  const fail = {
+    image_generation: false,
+    vlm_visual_qa: false,
+    step_budget_guard: false,
+  };
+  if (!brandId) return { digest: "missing-brand", gates: null };
+  const brandDir = path.join(tenantDir, "brands", brandId);
+  if (!fs.existsSync(path.join(brandDir, "brand.yaml"))) {
+    return { digest: `missing:${brandId}`, gates: fail };
+  }
+  try {
+    const files: Record<string, string | null> = {};
+    for (const name of [
+      "brand.yaml",
+      "gate-rules.yaml",
+      "strategy_weights.json",
+      "design-tokens.json",
+      "product-marketing.md",
+    ]) {
+      const file = path.join(brandDir, name);
+      files[name] = fs.existsSync(file) ? sha256Text(fs.readFileSync(file, "utf8")) : null;
+    }
+    const effective = resolveEffectiveHarness(registryDir, tenantDir, brandDir);
+    const gates = {
+      image_generation: effective.capabilities.image_generation !== false,
+      vlm_visual_qa: effective.capabilities.vlm_visual_qa !== false,
+      step_budget_guard: effective.capabilities.step_budget_guard !== false,
+    };
+    return {
+      digest: sha256Text(stableValue({ brandId, files, effective })),
+      gates,
+    };
+  } catch {
+    return { digest: `error:${brandId}`, gates: fail };
+  }
 }
 
 function buildAssistantRouterContext(
@@ -310,39 +395,43 @@ function buildAssistantRouterContext(
   facts: GatheredFacts,
 ): AssistantRouterContext {
   const assistantView = assistantModelViewFor(deps);
-  const brandDir =
-    scope.brand && facts.tenantDir
-      ? path.join(facts.tenantDir, "brands", scope.brand)
-      : null;
+  const tenantDir = facts.tenantDir;
+  let piBaseGates = { image_generation: false, vlm_visual_qa: false, step_budget_guard: false };
   let brandRulesDigest: string | null = null;
-  if (brandDir) {
-    try {
-      const brandFile = path.join(brandDir, "brand.yaml");
-      if (fs.existsSync(brandFile)) {
-        brandRulesDigest = sha256Text(fs.readFileSync(brandFile, "utf8"));
-      }
-    } catch {
-      brandRulesDigest = null;
-    }
-  }
-  let piBaseGates = { image_generation: true, vlm_visual_qa: true, step_budget_guard: true };
-  if (brandDir) {
-    try {
-      const effective = resolveEffectiveHarness(deps.registryDir, facts.tenantDir!, brandDir);
+  if (tenantDir) {
+    const source = digestBrandFacts(deps.registryDir, tenantDir, scope.brand);
+    const targetBrand = scope.writeTarget?.brandId ?? null;
+    const target = targetBrand
+      ? digestBrandFacts(deps.registryDir, tenantDir, targetBrand)
+      : null;
+    // target-side gate 必須套用；source 與 target 取嚴（AND），任何缺失／解析失敗都 fail closed。
+    const allBrandGates = [source, target].filter(
+      (item): item is NonNullable<typeof item> => item !== null,
+    );
+    if (source.gates && allBrandGates.every((item) => item.gates)) {
       piBaseGates = {
-        image_generation: effective.capabilities.image_generation !== false,
-        vlm_visual_qa: effective.capabilities.vlm_visual_qa !== false,
-        step_budget_guard: effective.capabilities.step_budget_guard !== false,
+        image_generation: allBrandGates.every((item) => item.gates!.image_generation),
+        vlm_visual_qa: allBrandGates.every((item) => item.gates!.vlm_visual_qa),
+        step_budget_guard: allBrandGates.every((item) => item.gates!.step_budget_guard),
       };
-    } catch {
-      // 無效底座設定由既有 snapshot 警告處理。
+    } else {
+      piBaseGates = { image_generation: false, vlm_visual_qa: false, step_budget_guard: false };
     }
+    brandRulesDigest = sha256Text(
+      stableValue({
+        source: source.digest,
+        target: target?.digest ?? null,
+      }),
+    );
   }
+
   let adapterId: string | null = null;
   let adapterOperationList: string[] = [];
+  let adapterModel: string | null = null;
   try {
     const config = loadMktConfig(deps.configPath);
     adapterId = pickString((config as unknown as Record<string, unknown>).image_adapter) ?? null;
+    adapterModel = pickString((config as unknown as Record<string, unknown>).image_model) ?? null;
     if (adapterId) {
       const adapter = resolveImageAdapter({ config, env: {} });
       adapterOperationList = Array.isArray(adapter.capabilities.operations)
@@ -352,6 +441,7 @@ function buildAssistantRouterContext(
   } catch {
     adapterId = null;
     adapterOperationList = [];
+    adapterModel = null;
   }
   return {
     assistant_vision: assistantView.configured && assistantView.vision_ready === true,
@@ -359,10 +449,16 @@ function buildAssistantRouterContext(
     pi_base_gates: piBaseGates,
     brand_rules_digest: brandRulesDigest,
     assistant_model_digest: assistantView.configured
-      ? `${assistantView.provider}/${assistantView.model}/${assistantView.thinking ?? "off"}`
+      ? `${assistantView.provider}/${assistantView.model}/${assistantView.thinking ?? "off"}/${assistantView.vision_ready === true ? "vision" : "text"}`
       : null,
     adapter_id: adapterId,
-    extra_facts_digest: null,
+    extra_facts_digest: sha256Text(
+      stableValue({
+        adapterId,
+        adapterModel,
+        adapterOperations: adapterOperationList,
+      }),
+    ),
   };
 }
 
@@ -1748,10 +1844,11 @@ export function registerHarnessV2Routes(app: Hono, deps: ApiDeps): void {
     }
     const { scope, facts } = resolved;
     const route = resolveRouteForRequest(deps, scope, facts, readRequestedProfileId(query));
-    const snapshot = buildV2Snapshot(deps, scope, facts, route);
+    const routedScope = routeScopeView(scope, route);
+    const snapshot = buildV2Snapshot(deps, routedScope, facts, route);
     const response: HarnessV2ContextResponse = {
       ok: true,
-      scope: scope as unknown as HarnessScopeV2,
+      scope: routedScope as unknown as HarnessScopeV2,
       snapshot,
       resolved_route: route as unknown as import("../../shared/types").AssistantRouteView,
       available_profiles: profileSummaries(deps, scope),
@@ -1824,6 +1921,15 @@ export function registerHarnessV2Routes(app: Hono, deps: ApiDeps): void {
           current_role_model: snapshot.role_execution_model ?? null,
           available_models: availableModels,
           history: body.history,
+          tool_executor: async (call: { name: string; arguments: Record<string, unknown> }) => {
+            const result = await executeAssistantTool({
+              route,
+              tool: call.name,
+              args: call.arguments,
+              tenantsRoot: deps.tenantsRoot,
+            });
+            return result.result;
+          },
         });
         const record = isPlainObject(responded) ? responded : {};
         const parsedReply = pickString(record.reply, record.message, record.text);
@@ -1873,7 +1979,7 @@ export function registerHarnessV2Routes(app: Hono, deps: ApiDeps): void {
 
     const response: HarnessV2ChatResponse = {
       ok: true,
-      scope: scope as unknown as HarnessScopeV2,
+      scope: routedScope as unknown as HarnessScopeV2,
       resolved_route: route as unknown as import("../../shared/types").AssistantRouteView,
       contextKey,
       responderMode,

@@ -460,7 +460,7 @@ export function HarnessChatRail() {
   const responderMode = contextReady?.responderMode ?? null;
   const resolvedRoute = contextReady?.resolved_route ?? null;
   const routeBucketTag = resolvedRoute
-    ? `${resolvedRoute.profile_id}:${resolvedRoute.profile_revision}:${resolvedRoute.source}`
+    ? `${resolvedRoute.profile_id}:${resolvedRoute.profile_revision}:${resolvedRoute.source}:${resolvedRoute.fingerprint}`
     : null;
   const bucketKey = scope ? scopeBucketKey(scope.scopeKey, mode, routeBucketTag) : null;
   const messages = bucketKey ? chats[bucketKey] ?? [] : [];

@@ -427,7 +427,8 @@ describe("Phase 2 Governance / Harness / Setup API", () => {
     });
     expect(blockedCopy.status).toBe(422);
     expect(fs.readFileSync(draftPath, "utf8")).toBe(draftBefore);
-    const safeCopy = await app.request("/api/harness/apply", {
+    // legacy v1 不接受 client 自造 payload，即使 kind 相同也不行。
+    const forgedCopy = await app.request("/api/harness/apply", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -441,6 +442,32 @@ describe("Phase 2 Governance / Harness / Setup API", () => {
         },
       }),
     });
+    expect(forgedCopy.status).toBe(409);
+    expect((await json(forgedCopy)).code).toBe("LEGACY_PROPOSAL_NOT_ISSUED");
+
+    const chatSafeCopy = await app.request("/api/harness/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        tenant: "demo-tenant",
+        brand: "nordic-roast",
+        campId: "camp-harness",
+        mode: "collab",
+        message: "改寫文案：新的安全文案 https://nordic-roast.example/box",
+      }),
+    });
+    const safeBody = await json(chatSafeCopy);
+    expect(safeBody.proposal.kind).toBe("update_s4_copy");
+    const safeCopy = await app.request("/api/harness/apply", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        tenant: "demo-tenant",
+        brand: "nordic-roast",
+        campId: "camp-harness",
+        proposal: safeBody.proposal,
+      }),
+    });
     expect(safeCopy.status).toBe(200);
     expect(fs.readFileSync(draftPath, "utf8")).toBe("新的安全文案 https://nordic-roast.example/box");
 
@@ -450,13 +477,16 @@ describe("Phase 2 Governance / Harness / Setup API", () => {
       body: JSON.stringify({
         tenant: "demo-tenant",
         brand: "nordic-roast",
+        roleId: "copywriter",
         mode: "collab",
         message: "請建立技能處理退件",
       }),
     });
     const skillBody = await json(chatSkill);
     expect(skillBody.proposal.kind).toBe("install_skill");
-    const skillApply = await app.request("/api/harness/apply", {
+
+    // 同 kind 竄改 slug／role／內容必須被拒。
+    const tamperedSkill = await app.request("/api/harness/apply", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -470,6 +500,18 @@ describe("Phase 2 Governance / Harness / Setup API", () => {
         },
       }),
     });
+    expect(tamperedSkill.status).toBe(409);
+    expect((await json(tamperedSkill)).code).toBe("LEGACY_PROPOSAL_NOT_ISSUED");
+
+    const skillApply = await app.request("/api/harness/apply", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        tenant: "demo-tenant",
+        brand: "nordic-roast",
+        proposal: skillBody.proposal,
+      }),
+    });
     expect(skillApply.status).toBe(200);
     expect(
       fs.existsSync(
@@ -478,7 +520,7 @@ describe("Phase 2 Governance / Harness / Setup API", () => {
           "demo-tenant",
           "overrides",
           "skills",
-          "objection-handling",
+          "scoped-ai-skill",
           "SKILL.md",
         ),
       ),
@@ -495,7 +537,7 @@ describe("Phase 2 Governance / Harness / Setup API", () => {
         ),
         "utf8",
       ),
-    ).toContain("objection-handling");
+    ).toContain("scoped-ai-skill");
 
     // harnessResponder 注入
     let responderCalled = false;

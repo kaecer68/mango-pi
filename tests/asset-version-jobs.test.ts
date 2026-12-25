@@ -64,6 +64,10 @@ class TestAdapter implements RenderAdapter {
   estimateCostUsd: number;
   bytes: Buffer;
   failOnExecute = false;
+  failOnCall: number | null = null;
+  resultCostUsd: number | null = null;
+  resultMediaUnits = 1;
+  outputOutsideStaging = false;
   constructor(options: {
     name?: string;
     operations?: RenderCapabilities["operations"];
@@ -89,18 +93,28 @@ class TestAdapter implements RenderAdapter {
   }
   async execute(req: RenderRequest): Promise<RenderResult> {
     this.calls += 1;
+    if (this.failOnCall !== null && this.calls === this.failOnCall) throw new Error("adapter boom");
     if (this.failOnExecute) throw new Error("adapter boom");
-    fs.mkdirSync(req.outputDir, { recursive: true });
-    const out = path.join(req.outputDir, req.outputFileName);
+    const outDir = this.outputOutsideStaging ? path.dirname(req.outputDir) : req.outputDir;
+    fs.mkdirSync(outDir, { recursive: true });
+    const out = path.join(outDir, req.outputFileName);
     fs.writeFileSync(out, this.bytes);
     return {
       adapter: this.name,
-      mediaUnits: 1,
-      estimatedCostUsd: this.estimateCostUsd,
+      mediaUnits: this.resultMediaUnits,
+      estimatedCostUsd: this.resultCostUsd ?? this.estimateCostUsd,
       outputFiles: [{ path: out, width: req.width, height: req.height, mimeType: "image/png" }],
     };
   }
 }
+
+const ROUTE = {
+  profileId: "visual-asset-workspace",
+  profileRevision: 1,
+  routeFingerprint: "f".repeat(64),
+  sourceScope: { scopeKey: "scope-test", tenantId: "demo-tenant" },
+  writeTarget: { tenantId: "demo-tenant", brandId: "nordic-roast", campaignId: "camp-test" },
+};
 
 const passQa = () => ({ verdict: "pass" as const, summary: "ok" });
 
@@ -179,6 +193,7 @@ describe("Stage 4A：RenderAdapter capability / durable job", () => {
         assetId: f.asset.id,
         operation: "revise",
         idempotencyKey: "idem-revise",
+        routeBinding: ROUTE,
         adapter,
         prompt: "修圖",
         width: 512,
@@ -198,6 +213,7 @@ describe("Stage 4A：RenderAdapter capability / durable job", () => {
       assetId: f.asset.id,
       operation: "regenerate",
       idempotencyKey: "idem-1",
+      routeBinding: ROUTE,
       proposalId: "prop-1",
       adapter,
       prompt: "重新生成",
@@ -213,6 +229,8 @@ describe("Stage 4A：RenderAdapter capability / durable job", () => {
       db: f.db,
       tenantDir: f.tenantDir,
       jobId: job.id,
+      routeBinding: ROUTE,
+      refreshRouteBinding: () => ROUTE,
       adapter,
       confirmed: false,
     });
@@ -224,6 +242,8 @@ describe("Stage 4A：RenderAdapter capability / durable job", () => {
       db: f.db,
       tenantDir: f.tenantDir,
       jobId: job.id,
+      routeBinding: ROUTE,
+      refreshRouteBinding: () => ROUTE,
       adapter,
       confirmed: true,
     });
@@ -235,6 +255,8 @@ describe("Stage 4A：RenderAdapter capability / durable job", () => {
       db: f.db,
       tenantDir: f.tenantDir,
       jobId: job.id,
+      routeBinding: ROUTE,
+      refreshRouteBinding: () => ROUTE,
       adapter,
       confirmed: true,
       reconfirmedCostLimitUsd: 0.05,
@@ -263,6 +285,8 @@ describe("Stage 4A：RenderAdapter capability / durable job", () => {
       assetId: f.asset.id,
       operation: "regenerate",
       idempotencyKey: "idem-1",
+      proposalId: "prop-1",
+      routeBinding: ROUTE,
       adapter,
       prompt: "重新生成",
       width: 512,
@@ -283,6 +307,7 @@ describe("Stage 4A：RenderAdapter capability / durable job", () => {
         assetId: f.asset.id,
         operation: "regenerate",
         idempotencyKey: "idem-cost-unknown",
+        routeBinding: ROUTE,
         adapter,
         prompt: "x",
         width: 512,
@@ -304,6 +329,7 @@ describe("Stage 4A：QA / blob dedupe / crash retry / cancel", () => {
       assetId: f.asset.id,
       operation: "regenerate",
       idempotencyKey: "qa-block",
+      routeBinding: ROUTE,
       adapter,
       prompt: "b",
       width: 256,
@@ -313,6 +339,8 @@ describe("Stage 4A：QA / blob dedupe / crash retry / cancel", () => {
       db: f.db,
       tenantDir: f.tenantDir,
       jobId: blockJob.id,
+      routeBinding: ROUTE,
+      refreshRouteBinding: () => ROUTE,
       adapter,
       confirmed: true,
       qa: () => ({ verdict: "block", summary: "紅線" }),
@@ -327,6 +355,7 @@ describe("Stage 4A：QA / blob dedupe / crash retry / cancel", () => {
       assetId: f.asset.id,
       operation: "regenerate",
       idempotencyKey: "qa-error",
+      routeBinding: ROUTE,
       adapter,
       prompt: "e",
       width: 256,
@@ -336,6 +365,8 @@ describe("Stage 4A：QA / blob dedupe / crash retry / cancel", () => {
       db: f.db,
       tenantDir: f.tenantDir,
       jobId: errorJob.id,
+      routeBinding: ROUTE,
+      refreshRouteBinding: () => ROUTE,
       adapter,
       confirmed: true,
       qa: () => ({ verdict: "error", summary: "checker 異常" }),
@@ -349,6 +380,7 @@ describe("Stage 4A：QA / blob dedupe / crash retry / cancel", () => {
       assetId: f.asset.id,
       operation: "regenerate",
       idempotencyKey: "qa-warn",
+      routeBinding: ROUTE,
       adapter,
       prompt: "w",
       width: 256,
@@ -360,6 +392,7 @@ describe("Stage 4A：QA / blob dedupe / crash retry / cancel", () => {
       assetId: f.asset.id,
       operation: "regenerate",
       idempotencyKey: "qa-pass-dedupe",
+      routeBinding: ROUTE,
       adapter,
       prompt: "p",
       width: 256,
@@ -369,6 +402,8 @@ describe("Stage 4A：QA / blob dedupe / crash retry / cancel", () => {
       db: f.db,
       tenantDir: f.tenantDir,
       jobId: warnJob.id,
+      routeBinding: ROUTE,
+      refreshRouteBinding: () => ROUTE,
       adapter,
       confirmed: true,
       qa: () => ({ verdict: "warn", summary: "可接受但提醒" }),
@@ -380,6 +415,8 @@ describe("Stage 4A：QA / blob dedupe / crash retry / cancel", () => {
       db: f.db,
       tenantDir: f.tenantDir,
       jobId: sameJob.id,
+      routeBinding: ROUTE,
+      refreshRouteBinding: () => ROUTE,
       adapter,
       confirmed: true,
       qa: passQa,
@@ -403,6 +440,7 @@ describe("Stage 4A：QA / blob dedupe / crash retry / cancel", () => {
       assetId: f.asset.id,
       operation: "regenerate",
       idempotencyKey: "crash-1",
+      routeBinding: ROUTE,
       adapter,
       prompt: "crash",
       width: 256,
@@ -418,6 +456,8 @@ describe("Stage 4A：QA / blob dedupe / crash retry / cancel", () => {
       db: f.db,
       tenantDir: f.tenantDir,
       jobId: job.id,
+      routeBinding: ROUTE,
+      refreshRouteBinding: () => ROUTE,
       adapter,
       confirmed: true,
       qa: passQa,
@@ -438,6 +478,7 @@ describe("Stage 4A：QA / blob dedupe / crash retry / cancel", () => {
       assetId: f.asset.id,
       operation: "regenerate",
       idempotencyKey: "crash-2",
+      routeBinding: ROUTE,
       adapter,
       prompt: "ok",
       width: 256,
@@ -447,6 +488,8 @@ describe("Stage 4A：QA / blob dedupe / crash retry / cancel", () => {
       db: f.db,
       tenantDir: f.tenantDir,
       jobId: job2.id,
+      routeBinding: ROUTE,
+      refreshRouteBinding: () => ROUTE,
       adapter,
       confirmed: true,
       qa: passQa,
@@ -457,6 +500,8 @@ describe("Stage 4A：QA / blob dedupe / crash retry / cancel", () => {
       db: f.db,
       tenantDir: f.tenantDir,
       jobId: job2.id,
+      routeBinding: ROUTE,
+      refreshRouteBinding: () => ROUTE,
       adapter,
       confirmed: true,
       qa: passQa,
@@ -472,6 +517,7 @@ describe("Stage 4A：QA / blob dedupe / crash retry / cancel", () => {
       assetId: f.asset.id,
       operation: "regenerate",
       idempotencyKey: "cancel-1",
+      routeBinding: ROUTE,
       adapter,
       prompt: "cancel",
       width: 256,
@@ -483,11 +529,420 @@ describe("Stage 4A：QA / blob dedupe / crash retry / cancel", () => {
       db: f.db,
       tenantDir: f.tenantDir,
       jobId: cancelJob.id,
+      routeBinding: ROUTE,
+      refreshRouteBinding: () => ROUTE,
       adapter,
       confirmed: true,
       qa: passQa,
     });
     expect(afterCancel.outcome).toBe("cancelled");
     expect(adapter.calls).toBe(1);
+  });
+});
+
+
+describe("Stage 4A：驗收修正（route binding / 原子 commit / 部分失敗 / fail-closed）", () => {
+  it("empty operations 與未知 operation 都 fail closed；route binding 變更 ROUTE_STALE；同一 idempotency key 不同 prompt 拒絕", async () => {
+    const f = makeFixture();
+    const emptyOps = new TestAdapter({ operations: [] });
+    expect(() =>
+      createAssetGenerationJob({
+        db: f.db,
+        tenantDir: f.tenantDir,
+        assetId: f.asset.id,
+        operation: "regenerate",
+        idempotencyKey: "empty-ops",
+        routeBinding: ROUTE,
+        adapter: emptyOps,
+        prompt: "x",
+        width: 256,
+        height: 256,
+      }),
+    ).toThrow(/不支援/);
+    expect(emptyOps.calls).toBe(0);
+
+    const adapter = new TestAdapter();
+    expect(() =>
+      createAssetGenerationJob({
+        db: f.db,
+        tenantDir: f.tenantDir,
+        assetId: f.asset.id,
+        operation: "definitely-unknown-op",
+        idempotencyKey: "unknown-op",
+        routeBinding: ROUTE,
+        adapter,
+        prompt: "x",
+        width: 256,
+        height: 256,
+      }),
+    ).toThrow(/未知的生成操作/);
+
+    const job = createAssetGenerationJob({
+      db: f.db,
+      tenantDir: f.tenantDir,
+      assetId: f.asset.id,
+      operation: "regenerate",
+      idempotencyKey: "route-bind",
+      routeBinding: ROUTE,
+      adapter,
+      prompt: "route",
+      width: 256,
+      height: 256,
+    }).job;
+    expect(() =>
+      createAssetGenerationJob({
+        db: f.db,
+        tenantDir: f.tenantDir,
+        assetId: f.asset.id,
+        operation: "regenerate",
+        idempotencyKey: "route-bind",
+        routeBinding: ROUTE,
+        adapter,
+        prompt: "different prompt",
+        width: 256,
+        height: 256,
+      }),
+    ).toThrow(/idempotency key/);
+
+    await expect(
+      runAssetGenerationJob({
+        db: f.db,
+        tenantDir: f.tenantDir,
+        jobId: job.id,
+        routeBinding: { ...ROUTE, routeFingerprint: "e".repeat(64) },
+        refreshRouteBinding: () => ({ ...ROUTE, routeFingerprint: "e".repeat(64) }),
+        adapter,
+        confirmed: true,
+        qa: passQa,
+      }),
+    ).rejects.toMatchObject({ code: "ROUTE_STALE" });
+    expect(adapter.calls).toBe(0);
+  });
+
+  it("QA 中取消不得 commit；cancelled job 不能 commit；crash 前已落 version 重試不重複建 version", async () => {
+    const f = makeFixture();
+    const adapter = new TestAdapter();
+    const cancelledJob = createAssetGenerationJob({
+      db: f.db,
+      tenantDir: f.tenantDir,
+      assetId: f.asset.id,
+      operation: "regenerate",
+      idempotencyKey: "qa-cancel",
+      routeBinding: ROUTE,
+      adapter,
+      prompt: "cq",
+      width: 256,
+      height: 256,
+    }).job;
+    const cancelledRun = await runAssetGenerationJob({
+      db: f.db,
+      tenantDir: f.tenantDir,
+      jobId: cancelledJob.id,
+      routeBinding: ROUTE,
+      refreshRouteBinding: () => ROUTE,
+      adapter,
+      confirmed: true,
+      qa: () => {
+        cancelAssetJob(f.db, cancelledJob.id);
+        return { verdict: "pass", summary: "late" };
+      },
+    });
+    expect(cancelledRun.outcome).toBe("cancelled");
+    expect(cancelledRun.job.status).toBe("cancelled");
+    expect(f.db.listAssetVersions(f.asset.id)).toHaveLength(1);
+
+    // cancelled job 直接呼叫 atomic commit 也必須回 null。
+    const qaJob = createAssetGenerationJob({
+      db: f.db,
+      tenantDir: f.tenantDir,
+      assetId: f.asset.id,
+      operation: "regenerate",
+      idempotencyKey: "qa-commit-idem",
+      routeBinding: ROUTE,
+      adapter,
+      prompt: "ci",
+      width: 256,
+      height: 256,
+    }).job;
+    f.db.transitionAssetJob(qaJob.id, ["planned"], "qa", {});
+    const existing = f.db.createAssetVersion({
+      assetId: f.asset.id,
+      parentVersionId: f.db.listAssetVersions(f.asset.id)[0]!.version_id,
+      sha256: sha(adapter.bytes),
+      filePath: "assets/original.png",
+      mediaType: "image/png",
+      operation: "regenerate",
+      taskId: qaJob.id,
+      variantIndex: 0,
+      status: "draft",
+    });
+    const committed = f.db.commitAssetJobWithVersions(
+      qaJob.id,
+      { verdict: "pass" },
+      [
+        {
+          sha256: sha(adapter.bytes),
+          filePath: "assets/original.png",
+          mediaType: "image/png",
+          operation: "regenerate",
+          variantIndex: 0,
+        },
+      ],
+      f.asset.id,
+    );
+    expect(committed?.job.status).toBe("committed");
+    expect(committed?.versions).toHaveLength(1);
+    expect(committed?.versions[0]!.version_id).toBe(existing.version_id);
+    expect(f.db.listAssetVersions(f.asset.id)).toHaveLength(2); // 原版 + 重用既有 version，不重複
+
+    const cancelBeforeCommit = createAssetGenerationJob({
+      db: f.db,
+      tenantDir: f.tenantDir,
+      assetId: f.asset.id,
+      operation: "regenerate",
+      idempotencyKey: "qa-cancelled-commit",
+      routeBinding: ROUTE,
+      adapter,
+      prompt: "cc",
+      width: 256,
+      height: 256,
+    }).job;
+    f.db.transitionAssetJob(cancelBeforeCommit.id, ["planned"], "qa", {});
+    cancelAssetJob(f.db, cancelBeforeCommit.id);
+    const rejectedCommit = f.db.commitAssetJobWithVersions(
+      cancelBeforeCommit.id,
+      { verdict: "pass" },
+      [
+        {
+          sha256: sha(adapter.bytes),
+          filePath: "assets/original.png",
+          mediaType: "image/png",
+          operation: "regenerate",
+          variantIndex: 0,
+        },
+      ],
+      f.asset.id,
+    );
+    expect(rejectedCommit).toBeNull();
+    expect(f.db.listAssetVersions(f.asset.id)).toHaveLength(2);
+  });
+
+  it("多 variant 部分失敗仍保存已完成付費 call 的 staging 與 usage；未知 actual cost 標記 unknown 不假裝 0", async () => {
+    const f = makeFixture();
+    const partialAdapter = new TestAdapter();
+    partialAdapter.failOnCall = 2;
+    const partialJob = createAssetGenerationJob({
+      db: f.db,
+      tenantDir: f.tenantDir,
+      assetId: f.asset.id,
+      operation: "regenerate",
+      idempotencyKey: "partial-fail",
+      routeBinding: ROUTE,
+      adapter: partialAdapter,
+      prompt: "partial",
+      width: 256,
+      height: 256,
+      variantCount: 2,
+      maxGenerations: 2,
+    }).job;
+    const partial = await runAssetGenerationJob({
+      db: f.db,
+      tenantDir: f.tenantDir,
+      jobId: partialJob.id,
+      routeBinding: ROUTE,
+      refreshRouteBinding: () => ROUTE,
+      adapter: partialAdapter,
+      confirmed: true,
+      qa: passQa,
+    });
+    expect(partial.outcome).toBe("failed");
+    expect(partialAdapter.calls).toBe(2);
+    const saved = f.db.getAssetJob(partialJob.id)!;
+    expect(saved.staging_files).toHaveLength(1);
+    expect(saved.usage_recorded).toBe(true);
+    expect(saved.actual_cost_unknown).toBe(true); // ADAPTER_ERROR 可能已扣費
+    const usage = f.db.summarizeUsage().entries.filter((e) => e.task_id === partialJob.id);
+    expect(usage).toHaveLength(1);
+    expect(usage[0]!.estimated_usd).toBeCloseTo(0.02);
+    expect(f.db.listAssetVersions(f.asset.id)).toHaveLength(1);
+
+    const unknownAdapter = new TestAdapter();
+    unknownAdapter.resultCostUsd = Number.NaN;
+    const unknownJob = createAssetGenerationJob({
+      db: f.db,
+      tenantDir: f.tenantDir,
+      assetId: f.asset.id,
+      operation: "regenerate",
+      idempotencyKey: "unknown-result-cost",
+      routeBinding: ROUTE,
+      adapter: unknownAdapter,
+      prompt: "unknown",
+      width: 256,
+      height: 256,
+    }).job;
+    const unknownRun = await runAssetGenerationJob({
+      db: f.db,
+      tenantDir: f.tenantDir,
+      jobId: unknownJob.id,
+      routeBinding: ROUTE,
+      refreshRouteBinding: () => ROUTE,
+      adapter: unknownAdapter,
+      confirmed: true,
+      qa: passQa,
+    });
+    expect(unknownRun.outcome).toBe("committed");
+    expect(unknownRun.job.actual_cost_unknown).toBe(true);
+    expect(unknownRun.job.actual_cost_usd).toBe(0);
+  });
+});
+
+
+describe("Stage 4A：第二輪驗收修正（migration / step route 重驗 / 付費後例外 / write target）", () => {
+  it("由 c73aae0 舊 schema 建立的 DB 可升級（variant_index 缺失時不會先建 index 失敗）", () => {
+    const temp = makeTempTenantsCopy();
+    cleanups.push(temp.cleanup);
+    const tenantDir = path.join(temp.tenantsRoot, "demo-tenant");
+    const dbPath = path.join(tenantDir, "assets", "catalog.db");
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    const currentSchema = fs.readFileSync(path.join(process.cwd(), "core", "db", "schema.sql"), "utf8");
+    const oldSchema = currentSchema
+      .replace("  variant_index INTEGER NOT NULL DEFAULT 0,\n", "")
+      .replace("CREATE UNIQUE INDEX IF NOT EXISTS idx_asset_versions_task_variant ON asset_versions(task_id, variant_index) WHERE task_id IS NOT NULL;", "");
+    const raw = new DatabaseSync(dbPath);
+    raw.exec(oldSchema);
+    raw.close();
+    const reopened = CatalogDb.open(tenantDir);
+    cleanups.push(() => reopened.close());
+    expect(reopened.queryAssets()).toEqual([]);
+  });
+
+  it("每個 paid step 都重驗 current route；adapter 後 route 改變回 ROUTE_STALE 且不再付費/commit", async () => {
+    const f = makeFixture();
+    let current = { ...ROUTE };
+    const adapter = new TestAdapter();
+    const originalExecute = adapter.execute.bind(adapter);
+    adapter.execute = async (req) => {
+      const result = await originalExecute(req);
+      current = { ...current, routeFingerprint: "b".repeat(64) };
+      return result;
+    };
+    const job = createAssetGenerationJob({
+      db: f.db,
+      tenantDir: f.tenantDir,
+      assetId: f.asset.id,
+      operation: "regenerate",
+      idempotencyKey: "step-revalidate",
+      routeBinding: ROUTE,
+      adapter,
+      prompt: "step",
+      width: 256,
+      height: 256,
+      variantCount: 2,
+      maxGenerations: 2,
+    }).job;
+    const result = await runAssetGenerationJob({
+      db: f.db,
+      tenantDir: f.tenantDir,
+      jobId: job.id,
+      routeBinding: ROUTE,
+      refreshRouteBinding: () => current,
+      adapter,
+      confirmed: true,
+      qa: passQa,
+    });
+    expect(result.outcome).toBe("failed");
+    expect(result.job.error_code).toBe("ROUTE_STALE");
+    expect(adapter.calls).toBe(1); // 第二次付費呼叫前已擋下
+    expect(f.db.listAssetVersions(f.asset.id)).toHaveLength(1);
+  });
+
+  it("adapter resolve 後輸出驗證失敗仍保存 paid usage/cost；未知成本在 public usage DTO 為 null+flag", async () => {
+    const f = makeFixture();
+    const badOutput = new TestAdapter();
+    badOutput.outputOutsideStaging = true;
+    const badJob = createAssetGenerationJob({
+      db: f.db,
+      tenantDir: f.tenantDir,
+      assetId: f.asset.id,
+      operation: "regenerate",
+      idempotencyKey: "bad-output",
+      routeBinding: ROUTE,
+      adapter: badOutput,
+      prompt: "bad",
+      width: 256,
+      height: 256,
+    }).job;
+    const bad = await runAssetGenerationJob({
+      db: f.db,
+      tenantDir: f.tenantDir,
+      jobId: badJob.id,
+      routeBinding: ROUTE,
+      refreshRouteBinding: () => ROUTE,
+      adapter: badOutput,
+      confirmed: true,
+      qa: passQa,
+    });
+    expect(bad.outcome).toBe("failed");
+    expect(bad.job.error_code).toBe("INVALID_STAGING_PATH");
+    expect(bad.job.usage_recorded).toBe(true);
+    expect(bad.job.actual_cost_usd).toBeCloseTo(0.02);
+    expect(bad.job.actual_cost_unknown).toBe(false);
+    const badUsage = f.db.summarizeUsage().entries.filter((e) => e.task_id === badJob.id);
+    expect(badUsage).toHaveLength(1);
+    expect(badUsage[0]!.estimated_usd).toBeCloseTo(0.02);
+    expect(badUsage[0]!.cost_unknown).toBe(false);
+
+    const unknownAdapter = new TestAdapter();
+    unknownAdapter.resultCostUsd = Number.NaN;
+    const unknownJob = createAssetGenerationJob({
+      db: f.db,
+      tenantDir: f.tenantDir,
+      assetId: f.asset.id,
+      operation: "regenerate",
+      idempotencyKey: "unknown-usage-dto",
+      routeBinding: ROUTE,
+      adapter: unknownAdapter,
+      prompt: "unknown",
+      width: 256,
+      height: 256,
+    }).job;
+    await runAssetGenerationJob({
+      db: f.db,
+      tenantDir: f.tenantDir,
+      jobId: unknownJob.id,
+      routeBinding: ROUTE,
+      refreshRouteBinding: () => ROUTE,
+      adapter: unknownAdapter,
+      confirmed: true,
+      qa: passQa,
+    });
+    const summary = f.db.summarizeUsage();
+    const unknownUsage = summary.entries.find((e) => e.task_id === unknownJob.id)!;
+    expect(unknownUsage.estimated_usd).toBeNull();
+    expect(unknownUsage.cost_unknown).toBe(true);
+    expect(summary.cost_unknown_entries).toBeGreaterThanOrEqual(1);
+  });
+
+  it("跨 write target 尚未支援時建立 job 直接拒絕，不呼叫 adapter", () => {
+    const f = makeFixture();
+    const adapter = new TestAdapter();
+    expect(() =>
+      createAssetGenerationJob({
+        db: f.db,
+        tenantDir: f.tenantDir,
+        assetId: f.asset.id,
+        operation: "regenerate",
+        idempotencyKey: "cross-target",
+        routeBinding: {
+          ...ROUTE,
+          writeTarget: { tenantId: "demo-tenant", brandId: "other-brand", campaignId: "camp-test" },
+        },
+        adapter,
+        prompt: "x",
+        width: 256,
+        height: 256,
+      }),
+    ).toThrow(/CROSS_TARGET_UNSUPPORTED|跨 tenant/);
+    expect(adapter.calls).toBe(0);
   });
 });
