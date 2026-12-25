@@ -79,3 +79,94 @@ CREATE TABLE IF NOT EXISTS performance_metrics (
   ctr REAL DEFAULT 0,
   recorded_at TEXT NOT NULL
 );
+
+
+-- Stage 4A：logical asset 的 immutable version / blob / durable job
+CREATE TABLE IF NOT EXISTS asset_blobs (
+  sha256 TEXT PRIMARY KEY,
+  file_path TEXT NOT NULL,
+  media_type TEXT NOT NULL,
+  bytes INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS asset_versions (
+  version_id TEXT PRIMARY KEY,
+  asset_id INTEGER NOT NULL,
+  version_number INTEGER NOT NULL,
+  parent_version_id TEXT,
+  sha256 TEXT NOT NULL,
+  file_path TEXT NOT NULL,
+  media_type TEXT NOT NULL,
+  width INTEGER,
+  height INTEGER,
+  operation TEXT NOT NULL DEFAULT 'legacy_import',
+  generator_spec_json TEXT,
+  qa_report_json TEXT,
+  proposal_id TEXT,
+  task_id TEXT,
+  status TEXT NOT NULL DEFAULT 'draft',
+  commercial_cleared INTEGER NOT NULL DEFAULT 0,
+  license_type TEXT NOT NULL DEFAULT 'owned',
+  metadata_json TEXT,
+  is_current INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  UNIQUE(asset_id, version_number)
+);
+
+CREATE INDEX IF NOT EXISTS idx_asset_versions_asset ON asset_versions(asset_id, version_number);
+CREATE INDEX IF NOT EXISTS idx_asset_versions_parent ON asset_versions(parent_version_id);
+
+CREATE TABLE IF NOT EXISTS asset_jobs (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  brand_id TEXT NOT NULL,
+  campaign_id TEXT,
+  asset_id INTEGER NOT NULL,
+  source_version_id TEXT,
+  source_sha256 TEXT,
+  operation TEXT NOT NULL,
+  status TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL UNIQUE,
+  proposal_id TEXT,
+  adapter_name TEXT,
+  adapter_operations_json TEXT,
+  adapter_supports_abort_signal INTEGER NOT NULL DEFAULT 0,
+  adapter_supports_idempotency INTEGER NOT NULL DEFAULT 0,
+  prompt TEXT NOT NULL,
+  width INTEGER,
+  height INTEGER,
+  aspect_ratio TEXT,
+  variant_count INTEGER NOT NULL DEFAULT 1,
+  max_generations INTEGER NOT NULL DEFAULT 1,
+  max_qa_checks INTEGER NOT NULL DEFAULT 1,
+  cost_limit_usd REAL,
+  currency TEXT NOT NULL DEFAULT 'USD',
+  estimated_cost_usd REAL,
+  actual_cost_usd REAL NOT NULL DEFAULT 0,
+  media_units INTEGER NOT NULL DEFAULT 0,
+  staging_dir TEXT,
+  staging_files_json TEXT,
+  committed_version_ids_json TEXT,
+  qa_report_json TEXT,
+  error_code TEXT,
+  error_message TEXT,
+  usage_recorded INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  started_at TEXT,
+  finished_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_asset_jobs_asset ON asset_jobs(asset_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_asset_jobs_status ON asset_jobs(status);
+
+CREATE TABLE IF NOT EXISTS asset_job_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_id TEXT NOT NULL,
+  at TEXT NOT NULL,
+  status TEXT NOT NULL,
+  detail_json TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_asset_job_events_job ON asset_job_events(job_id, id);

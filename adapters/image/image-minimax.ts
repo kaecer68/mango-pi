@@ -123,6 +123,7 @@ function readMmxConfigApiKey(configPath: string): string | undefined {
 export class MiniMaxImageAdapter implements RenderAdapter {
   readonly name = "image-minimax";
   readonly capabilities: RenderCapabilities = {
+    operations: ["text_to_image"],
     mediaTypes: ["image/png", "image/jpeg", "image/webp"],
     strategies: ["direct_image", "hybrid_bg_plus_layout", "ai_native_poster"],
     assetTypes: [

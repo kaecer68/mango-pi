@@ -54,6 +54,7 @@ function isRetryableStatus(status: number): boolean {
 export class NanoBananaImageAdapter implements RenderAdapter {
   readonly name = "image-nanobanana";
   readonly capabilities: RenderCapabilities = {
+    operations: ["text_to_image"],
     mediaTypes: ["image/png", "image/jpeg", "image/webp"],
     strategies: ["direct_image", "hybrid_bg_plus_layout", "ai_native_poster"],
     assetTypes: ["poster", "social_graphic", "blog_illustration", "product_mockup"],

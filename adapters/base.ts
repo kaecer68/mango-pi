@@ -1,8 +1,19 @@
+export type RenderOperation =
+  | "text_to_image"
+  | "image_edit"
+  | "reference_image"
+  | "mask"
+  | "variant";
+
 export interface RenderCapabilities {
   mediaTypes: string[];
   strategies: string[];
   assetTypes?: string[];
   zeroExternalDeps?: boolean;
+  /** 宣稱支援的生成操作；舊 adapter 未宣告時視為只有 text_to_image。 */
+  operations?: RenderOperation[];
+  supportsAbortSignal?: boolean;
+  supportsIdempotency?: boolean;
 }
 
 export interface RenderRequest {
@@ -16,6 +27,12 @@ export interface RenderRequest {
   renderStrategy?: string;
   colorPalette?: string[];
   metadata?: Record<string, unknown>;
+  operation?: RenderOperation;
+  sourceImagePath?: string;
+  maskPath?: string;
+  referenceImagePaths?: string[];
+  signal?: AbortSignal;
+  idempotencyKey?: string;
 }
 
 export interface RenderOutputFile {

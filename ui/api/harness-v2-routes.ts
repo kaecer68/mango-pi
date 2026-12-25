@@ -44,6 +44,7 @@ import { buildProviderCenterSnapshot, updateModelSlots } from "../../core/runtim
 import { normalizeModelBinding } from "../../shared/model-binding";
 import { loadEffectivePipeline, loadEffectiveRoleProfile } from "../../core/engine/override-resolver";
 import { CatalogDb } from "../../core/db/catalog-db";
+import { resolveImageAdapter } from "../../adapters/image/resolver";
 import {
   AssistantHarnessRouterError,
   availableAssistantProfiles,
@@ -338,16 +339,23 @@ function buildAssistantRouterContext(
     }
   }
   let adapterId: string | null = null;
+  let adapterOperationList: string[] = [];
   try {
     const config = loadMktConfig(deps.configPath);
     adapterId = pickString((config as unknown as Record<string, unknown>).image_adapter) ?? null;
+    if (adapterId) {
+      const adapter = resolveImageAdapter({ config, env: {} });
+      adapterOperationList = Array.isArray(adapter.capabilities.operations)
+        ? [...adapter.capabilities.operations]
+        : ["text_to_image"];
+    }
   } catch {
     adapterId = null;
+    adapterOperationList = [];
   }
   return {
     assistant_vision: assistantView.configured && assistantView.vision_ready === true,
-    // Stage 2：RenderAdapter 尚未有統一 capabilities declaration；先不假裝支援生成。
-    adapter_operations: [],
+    adapter_operations: adapterOperationList,
     pi_base_gates: piBaseGates,
     brand_rules_digest: brandRulesDigest,
     assistant_model_digest: assistantView.configured

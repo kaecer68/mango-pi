@@ -354,3 +354,14 @@ MANGO-PI 的右側 AI 欄不同於一般無邊界對話框：
 - Assets 頁納入 Harness scope：左側角色會帶入 `roleIntent`，資產卡可「指定給 AI 助理」帶入 `assetId`；切換 asset 會重新解析 route，route fingerprint 隨 asset/source scope 改變。
 - 第一版五個 profiles 保持 registry-driven：`general-advisory`、`content-collab`、`config-assistant`、`visual-asset-workspace`、`visual-qa`；不提供管理員建立／編輯 profile UI。Assets 無 vision 能力時由 Layer 2 移除 `analyze_visual` 並在 route bar 顯示 warning；adapter 操作未落地前不假裝 mutation 能力。
 - 測試：`scripts/harness-e2e.ts` 擴充 Playwright 驗收（Home/Team/Verify/Assets；route chip 與 server context 一致、pin／切頁／換 asset 後隔離、Assets 角色＋asset 流程、無 vision warning）；全量 51 files / 412 tests 通過。
+
+
+### 11.11 Stage 4A 實作對應：Asset Version / Durable Job / RenderAdapter 基礎（2026-12-25）
+- 版本模型：`asset_versions` 以 `version_id` 保存 immutable version（server 單調版本號、parent、sha256、file_path、operation、generator/QA spec、proposal/task id、draft 狀態）；`assets` row 仍為 logical asset identity。舊 DB 重開時自動 backfill 既有 assets 成 version 1，`insertAsset` 亦會建立 version 1。新版本預設 `draft`、`commercial_cleared=false`，不繼承原版核准；原版 row 與檔案永不覆寫。
+- Blob dedupe：`asset_blobs` 以 sha256 保存內容位址路徑；相同 bytes 可共用 blob，但每次 commit 仍建立自己的 version row 與 parent/lineage。
+- Metadata 白名單：`CatalogDb.updateAssetMetadata` 只接受 `human_notes`／`vlm_tags(_json)`；任何 `status`／`license_type`／`commercial_cleared`／`file_path`／`sha256`／`lineage_json` 變更一律 `AssetMetadataError`。
+- RenderAdapter 契約：`RenderCapabilities.operations`、`supportsAbortSignal`、`supportsIdempotency`；`RenderRequest` 支援 operation、source image、mask、reference images、signal、idempotencyKey。舊 adapter 未宣告 operations 時視為只有 `text_to_image`；不支援 `image_edit` 時 `revise` 直接拒絕，不偷換成 text-to-image。
+- Durable job：`asset_jobs`／`asset_job_events` 保存 idempotency key unique、狀態流 `planned → staged → generating → generated → qa → committed/quarantined/failed/cancelled`、預估／實際成本、成本上限、staging、committed version、QA report、`usage_recorded`。付費呼叫前先落盤 job；`createAssetGenerationJob` 先驗 capability／source version hash／成本估算，未知成本拒絕；`runAssetGenerationJob` 未確認不呼叫 adapter、超上限回 `reconfirmation_required`，重估後重新確認才執行。
+- 唯一 staging／commit：adapter 輸出只進 `assets/staging/<jobId>/attempt-*`；QA 非 block/error 才 copy 至 content-addressed blob 並 commit draft version。QA block → quarantined、error → failed，皆不 commit。`recordAssetJobUsage` 以 job 為單位只記一次 usage/成本；`generating` 中斷重試回 `needs_reconcile` 不重呼叫 adapter；`reconcileAssetJob` 可依 staging 恢復或標 orphan；cancel 為 best effort 並嘗試 AbortController。
+- Router context 已接上明確配置的 RenderAdapter capabilities（`image_adapter` 有設定才宣告 operations；未設定不假裝生成能力）。
+- 測試：`tests/asset-version-jobs.test.ts` 7 tests（migration/backfill、immutable version/lineage、metadata 白名單、capability 拒絕、未確認／成本重確認、原圖不變、QA block/warn/error、blob dedupe、crash retry 不重複扣費、cancel）；全量 52 files / 419 tests 通過。

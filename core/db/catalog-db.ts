@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 
@@ -175,6 +176,187 @@ export interface AssetInsertInput {
   created_at: string;
 }
 
+export interface AssetVersionRecord {
+  version_id: string;
+  asset_id: number;
+  version_number: number;
+  parent_version_id: string | null;
+  sha256: string;
+  file_path: string;
+  media_type: string;
+  width: number | null;
+  height: number | null;
+  operation: string;
+  generator_spec_json: string | null;
+  generator_spec: Record<string, unknown>;
+  qa_report_json: string | null;
+  qa_report: Record<string, unknown>;
+  proposal_id: string | null;
+  task_id: string | null;
+  status: string;
+  commercial_cleared: boolean;
+  license_type: string;
+  metadata_json: string | null;
+  metadata: Record<string, unknown>;
+  is_current: boolean;
+  created_at: string;
+  [key: string]: unknown;
+}
+
+export interface CreateAssetVersionInput {
+  assetId: number;
+  parentVersionId?: string | null;
+  sha256: string;
+  filePath: string;
+  mediaType: string;
+  width?: number | null;
+  height?: number | null;
+  operation: string;
+  generatorSpec?: Record<string, unknown> | null;
+  qaReport?: Record<string, unknown> | null;
+  proposalId?: string | null;
+  taskId?: string | null;
+  status?: string;
+  commercialCleared?: boolean;
+  licenseType?: string;
+  metadata?: Record<string, unknown> | null;
+  makeCurrent?: boolean;
+  createdAt?: string;
+}
+
+export interface AssetBlobRecord {
+  sha256: string;
+  file_path: string;
+  media_type: string;
+  bytes: number;
+  created_at: string;
+}
+
+export type AssetJobStatus =
+  | "planned"
+  | "staged"
+  | "generating"
+  | "generated"
+  | "qa"
+  | "committed"
+  | "quarantined"
+  | "failed"
+  | "cancelled";
+
+export interface AssetJobRecord {
+  id: string;
+  tenant_id: string;
+  brand_id: string;
+  campaign_id: string | null;
+  asset_id: number;
+  source_version_id: string | null;
+  source_sha256: string | null;
+  operation: string;
+  status: AssetJobStatus;
+  idempotency_key: string;
+  proposal_id: string | null;
+  adapter_name: string | null;
+  adapter_operations: string[];
+  adapter_supports_abort_signal: boolean;
+  adapter_supports_idempotency: boolean;
+  prompt: string;
+  width: number | null;
+  height: number | null;
+  aspect_ratio: string | null;
+  variant_count: number;
+  max_generations: number;
+  max_qa_checks: number;
+  cost_limit_usd: number | null;
+  currency: string;
+  estimated_cost_usd: number | null;
+  actual_cost_usd: number;
+  media_units: number;
+  staging_dir: string | null;
+  staging_files: string[];
+  committed_version_ids: string[];
+  qa_report: Record<string, unknown> | null;
+  error_code: string | null;
+  error_message: string | null;
+  usage_recorded: boolean;
+  created_at: string;
+  updated_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface CreateAssetJobInput {
+  id?: string;
+  tenantId: string;
+  brandId: string;
+  campaignId?: string | null;
+  assetId: number;
+  sourceVersionId?: string | null;
+  sourceSha256?: string | null;
+  operation: string;
+  idempotencyKey: string;
+  proposalId?: string | null;
+  adapterName?: string | null;
+  adapterOperations?: string[];
+  adapterSupportsAbortSignal?: boolean;
+  adapterSupportsIdempotency?: boolean;
+  prompt: string;
+  width?: number | null;
+  height?: number | null;
+  aspectRatio?: string | null;
+  variantCount?: number;
+  maxGenerations?: number;
+  maxQaChecks?: number;
+  costLimitUsd?: number | null;
+  currency?: string;
+  estimatedCostUsd?: number | null;
+  createdAt?: string;
+}
+
+export class AssetMetadataError extends Error {
+  readonly code = "ASSET_METADATA_FIELD_NOT_ALLOWED";
+  constructor(message: string) {
+    super(message);
+    this.name = "AssetMetadataError";
+  }
+}
+
+const ASSET_METADATA_WHITELIST = new Set(["human_notes", "vlm_tags_json"]);
+
+const ASSET_JOB_UPDATE_COLUMNS = [
+  "campaign_id",
+  "source_version_id",
+  "source_sha256",
+  "operation",
+  "status",
+  "proposal_id",
+  "adapter_name",
+  "adapter_operations_json",
+  "adapter_supports_abort_signal",
+  "adapter_supports_idempotency",
+  "prompt",
+  "width",
+  "height",
+  "aspect_ratio",
+  "variant_count",
+  "max_generations",
+  "max_qa_checks",
+  "cost_limit_usd",
+  "currency",
+  "estimated_cost_usd",
+  "actual_cost_usd",
+  "media_units",
+  "staging_dir",
+  "staging_files_json",
+  "committed_version_ids_json",
+  "qa_report_json",
+  "error_code",
+  "error_message",
+  "usage_recorded",
+  "updated_at",
+  "started_at",
+  "finished_at",
+] as const;
+
 const ASSET_UPDATE_COLUMNS = [
   "campaign_id",
   "brief_id",
@@ -221,6 +403,138 @@ function parseJsonStringArray(value: unknown): string[] {
   } catch {
     return [];
   }
+}
+
+function parseJsonObjectNullable(value: unknown): Record<string, unknown> | null {
+  if (typeof value !== "string" || value.trim().length === 0) return null;
+  try {
+    const parsed = JSON.parse(value);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function toNumberOrNull(value: unknown): number | null {
+  if (value === null || value === undefined || value === "") return null;
+  const num = Number(value);
+  return Number.isFinite(num) ? num : null;
+}
+
+export function mapAssetVersionRow(row: Record<string, unknown>): AssetVersionRecord {
+  const raw = { ...row };
+  return {
+    ...raw,
+    version_id: String(raw.version_id),
+    asset_id: Number(raw.asset_id),
+    version_number: Number(raw.version_number),
+    parent_version_id:
+      raw.parent_version_id === null || raw.parent_version_id === undefined
+        ? null
+        : String(raw.parent_version_id),
+    sha256: String(raw.sha256),
+    file_path: String(raw.file_path),
+    media_type: String(raw.media_type),
+    width: toNumberOrNull(raw.width),
+    height: toNumberOrNull(raw.height),
+    operation: String(raw.operation ?? "legacy_import"),
+    generator_spec_json:
+      raw.generator_spec_json === null || raw.generator_spec_json === undefined
+        ? null
+        : String(raw.generator_spec_json),
+    generator_spec: parseJsonObjectNullable(raw.generator_spec_json) ?? {},
+    qa_report_json:
+      raw.qa_report_json === null || raw.qa_report_json === undefined
+        ? null
+        : String(raw.qa_report_json),
+    qa_report: parseJsonObjectNullable(raw.qa_report_json) ?? {},
+    proposal_id:
+      raw.proposal_id === null || raw.proposal_id === undefined ? null : String(raw.proposal_id),
+    task_id: raw.task_id === null || raw.task_id === undefined ? null : String(raw.task_id),
+    status: String(raw.status ?? "draft"),
+    commercial_cleared: Boolean(Number(raw.commercial_cleared ?? 0)),
+    license_type: String(raw.license_type ?? "owned"),
+    metadata_json:
+      raw.metadata_json === null || raw.metadata_json === undefined
+        ? null
+        : String(raw.metadata_json),
+    metadata: parseJsonObjectNullable(raw.metadata_json) ?? {},
+    is_current: Boolean(Number(raw.is_current ?? 0)),
+    created_at: String(raw.created_at),
+  };
+}
+
+export function mapAssetJobRow(row: Record<string, unknown>): AssetJobRecord {
+  const raw = { ...row };
+  const parseArray = (value: unknown): string[] => {
+    if (typeof value !== "string" || !value.trim()) return [];
+    try {
+      const parsed = JSON.parse(value);
+      return Array.isArray(parsed) ? parsed.map((item) => String(item)) : [];
+    } catch {
+      return [];
+    }
+  };
+  return {
+    ...raw,
+    id: String(raw.id),
+    tenant_id: String(raw.tenant_id),
+    brand_id: String(raw.brand_id),
+    campaign_id:
+      raw.campaign_id === null || raw.campaign_id === undefined ? null : String(raw.campaign_id),
+    asset_id: Number(raw.asset_id),
+    source_version_id:
+      raw.source_version_id === null || raw.source_version_id === undefined
+        ? null
+        : String(raw.source_version_id),
+    source_sha256:
+      raw.source_sha256 === null || raw.source_sha256 === undefined
+        ? null
+        : String(raw.source_sha256),
+    operation: String(raw.operation),
+    status: String(raw.status) as AssetJobStatus,
+    idempotency_key: String(raw.idempotency_key),
+    proposal_id:
+      raw.proposal_id === null || raw.proposal_id === undefined ? null : String(raw.proposal_id),
+    adapter_name:
+      raw.adapter_name === null || raw.adapter_name === undefined ? null : String(raw.adapter_name),
+    adapter_operations: parseArray(raw.adapter_operations_json),
+    adapter_supports_abort_signal: Boolean(Number(raw.adapter_supports_abort_signal ?? 0)),
+    adapter_supports_idempotency: Boolean(Number(raw.adapter_supports_idempotency ?? 0)),
+    prompt: String(raw.prompt ?? ""),
+    width: toNumberOrNull(raw.width),
+    height: toNumberOrNull(raw.height),
+    aspect_ratio:
+      raw.aspect_ratio === null || raw.aspect_ratio === undefined ? null : String(raw.aspect_ratio),
+    variant_count: Number(raw.variant_count ?? 1),
+    max_generations: Number(raw.max_generations ?? 1),
+    max_qa_checks: Number(raw.max_qa_checks ?? 1),
+    cost_limit_usd: toNumberOrNull(raw.cost_limit_usd),
+    currency: String(raw.currency ?? "USD"),
+    estimated_cost_usd: toNumberOrNull(raw.estimated_cost_usd),
+    actual_cost_usd: Number(raw.actual_cost_usd ?? 0),
+    media_units: Number(raw.media_units ?? 0),
+    staging_dir:
+      raw.staging_dir === null || raw.staging_dir === undefined ? null : String(raw.staging_dir),
+    staging_files: parseArray(raw.staging_files_json),
+    committed_version_ids: parseArray(raw.committed_version_ids_json),
+    qa_report: parseJsonObjectNullable(raw.qa_report_json),
+    error_code:
+      raw.error_code === null || raw.error_code === undefined ? null : String(raw.error_code),
+    error_message:
+      raw.error_message === null || raw.error_message === undefined
+        ? null
+        : String(raw.error_message),
+    usage_recorded: Boolean(Number(raw.usage_recorded ?? 0)),
+    created_at: String(raw.created_at),
+    updated_at: String(raw.updated_at),
+    started_at:
+      raw.started_at === null || raw.started_at === undefined ? null : String(raw.started_at),
+    finished_at:
+      raw.finished_at === null || raw.finished_at === undefined ? null : String(raw.finished_at),
+  };
 }
 
 export function mapAssetRow(row: Record<string, unknown>): AssetRecord {
@@ -270,6 +584,59 @@ export function mapAssetRow(row: Record<string, unknown>): AssetRecord {
   };
 }
 
+function buildAssetJobUpdate(
+  patch: Record<string, unknown>,
+  now: string,
+): { assignments: string[]; values: Array<string | number | null> } {
+  const keyMap: Record<string, string> = {
+    adapterOperations: "adapter_operations_json",
+    adapter_operations: "adapter_operations_json",
+    stagingFiles: "staging_files_json",
+    staging_files: "staging_files_json",
+    committedVersionIds: "committed_version_ids_json",
+    committed_version_ids: "committed_version_ids_json",
+    qaReport: "qa_report_json",
+    qa_report: "qa_report_json",
+    adapterSupportsAbortSignal: "adapter_supports_abort_signal",
+    adapterSupportsIdempotency: "adapter_supports_idempotency",
+  };
+  const assignments: string[] = [];
+  const values: Array<string | number | null> = [];
+  for (const [rawKey, rawValue] of Object.entries(patch)) {
+    const key = keyMap[rawKey] ?? rawKey;
+    if (!(ASSET_JOB_UPDATE_COLUMNS as readonly string[]).includes(key)) continue;
+    if (rawValue === undefined) continue;
+    let value: string | number | null;
+    if (
+      key === "adapter_operations_json" ||
+      key === "staging_files_json" ||
+      key === "committed_version_ids_json" ||
+      key === "qa_report_json"
+    ) {
+      value = rawValue === null ? null : JSON.stringify(rawValue);
+    } else if (
+      key === "adapter_supports_abort_signal" ||
+      key === "adapter_supports_idempotency" ||
+      key === "usage_recorded"
+    ) {
+      value = rawValue ? 1 : 0;
+    } else if (typeof rawValue === "number") {
+      value = Number.isFinite(rawValue) ? rawValue : null;
+    } else if (typeof rawValue === "boolean") {
+      value = rawValue ? 1 : 0;
+    } else if (rawValue === null) {
+      value = null;
+    } else {
+      value = String(rawValue);
+    }
+    assignments.push(`${key} = ?`);
+    values.push(value);
+  }
+  assignments.push("updated_at = ?");
+  values.push(now);
+  return { assignments, values };
+}
+
 export class CatalogDb {
   readonly tenantDir: string;
   readonly dbPath: string;
@@ -281,7 +648,40 @@ export class CatalogDb {
     this.dbPath = path.join(this.tenantDir, "assets", "catalog.db");
     this.db = new DatabaseSync(this.dbPath);
     this.db.exec("PRAGMA journal_mode = DELETE;");
+    this.db.exec("PRAGMA busy_timeout = 5000;");
     this.db.exec(fs.readFileSync(schemaFilePath(), "utf8"));
+    this.backfillLegacyAssetVersions();
+  }
+
+  /** 把舊 DB 的 assets row 映射成 immutable version 1（可重複執行、不覆寫）。 */
+  private backfillLegacyAssetVersions(): void {
+    const rows = this.db.prepare("SELECT * FROM assets").all() as Array<Record<string, unknown>>;
+    const stmt = this.db.prepare(`
+      INSERT OR IGNORE INTO asset_versions (
+        version_id, asset_id, version_number, parent_version_id, sha256, file_path, media_type,
+        width, height, operation, generator_spec_json, qa_report_json, proposal_id, task_id,
+        status, commercial_cleared, license_type, metadata_json, is_current, created_at
+      ) VALUES (?, ?, 1, NULL, ?, ?, ?, ?, ?, 'legacy_import', ?, NULL, NULL, NULL, ?, ?, ?, ?, 1, ?)
+    `);
+    for (const row of rows) {
+      const assetId = Number(row.id);
+      if (!Number.isInteger(assetId)) continue;
+      stmt.run(
+        `asset:${assetId}:v1`,
+        assetId,
+        String(row.sha256),
+        String(row.file_path),
+        String(row.media_type),
+        toNumberOrNull(row.width),
+        toNumberOrNull(row.height),
+        JSON.stringify({ migrated: true, source: "assets_row" }),
+        String(row.status ?? "draft"),
+        Number(row.commercial_cleared ?? 0) ? 1 : 0,
+        String(row.license_type ?? "owned"),
+        typeof row.lineage_json === "string" ? row.lineage_json : "{}",
+        String(row.created_at ?? new Date().toISOString()),
+      );
+    }
   }
 
   static open(tenantDir: string): CatalogDb {
@@ -294,6 +694,32 @@ export class CatalogDb {
     } catch {
       // 重複關閉時忽略
     }
+  }
+
+  private ensureVersionOneForAsset(asset: AssetRecord): void {
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO asset_versions (
+          version_id, asset_id, version_number, parent_version_id, sha256, file_path, media_type,
+          width, height, operation, generator_spec_json, qa_report_json, proposal_id, task_id,
+          status, commercial_cleared, license_type, metadata_json, is_current, created_at
+        ) VALUES (?, ?, 1, NULL, ?, ?, ?, ?, ?, 'legacy_import', ?, NULL, NULL, NULL, ?, ?, ?, ?, 1, ?)`,
+      )
+      .run(
+        `asset:${asset.id}:v1`,
+        asset.id,
+        asset.sha256,
+        asset.file_path,
+        asset.media_type,
+        asset.width,
+        asset.height,
+        JSON.stringify({ migrated: false, source: "insertAsset" }),
+        asset.status,
+        asset.commercial_cleared ? 1 : 0,
+        asset.license_type,
+        asset.lineage_json,
+        asset.created_at,
+      );
   }
 
   upsertCampaign(record: CampaignRecordInput): void {
@@ -465,6 +891,7 @@ export class CatalogDb {
     );
     const created = this.getAssetById(Number(info.lastInsertRowid));
     if (!created) throw new Error("寫入 assets 資料表後找不到紀錄");
+    this.ensureVersionOneForAsset(created);
     return created;
   }
 
@@ -599,6 +1026,323 @@ export class CatalogDb {
     this.db
       .prepare("DELETE FROM loop_locks WHERE tenant_id = ? AND brand_id = ? AND loop_id = ? AND owner = ?")
       .run(tenantId, brandId, loopId, owner);
+  }
+
+  // ── Stage 4A：Asset Version / Blob / Durable Job ─────────────────────
+
+  getAssetVersion(versionId: string): AssetVersionRecord | null {
+    const row = this.db
+      .prepare("SELECT * FROM asset_versions WHERE version_id = ?")
+      .get(versionId) as Record<string, unknown> | undefined;
+    return row ? mapAssetVersionRow(row) : null;
+  }
+
+  getAssetVersionByNumber(assetId: number, versionNumber: number): AssetVersionRecord | null {
+    const row = this.db
+      .prepare("SELECT * FROM asset_versions WHERE asset_id = ? AND version_number = ?")
+      .get(assetId, versionNumber) as Record<string, unknown> | undefined;
+    return row ? mapAssetVersionRow(row) : null;
+  }
+
+  listAssetVersions(assetId: number): AssetVersionRecord[] {
+    const rows = this.db
+      .prepare("SELECT * FROM asset_versions WHERE asset_id = ? ORDER BY version_number ASC")
+      .all(assetId) as Array<Record<string, unknown>>;
+    return rows.map(mapAssetVersionRow);
+  }
+
+  getCurrentAssetVersion(assetId: number): AssetVersionRecord | null {
+    const row = this.db
+      .prepare(
+        "SELECT * FROM asset_versions WHERE asset_id = ? ORDER BY is_current DESC, version_number DESC LIMIT 1",
+      )
+      .get(assetId) as Record<string, unknown> | undefined;
+    return row ? mapAssetVersionRow(row) : null;
+  }
+
+  createAssetVersion(input: CreateAssetVersionInput): AssetVersionRecord {
+    if (!this.getAssetById(input.assetId)) throw new Error(`找不到 asset id=${input.assetId}`);
+    if (input.parentVersionId) {
+      const parent = this.getAssetVersion(input.parentVersionId);
+      if (!parent || parent.asset_id !== input.assetId) {
+        throw new Error(`parentVersionId 不屬於 asset id=${input.assetId}`);
+      }
+    }
+    const now = input.createdAt ?? new Date().toISOString();
+    const versionId = `av_${crypto.randomUUID()}`;
+    const makeCurrent = input.makeCurrent !== false;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const maxRow = this.db
+        .prepare("SELECT COALESCE(MAX(version_number), 0) AS max FROM asset_versions WHERE asset_id = ?")
+        .get(input.assetId) as { max?: number } | undefined;
+      const versionNumber = Number(maxRow?.max ?? 0) + 1;
+      if (makeCurrent) {
+        this.db.prepare("UPDATE asset_versions SET is_current = 0 WHERE asset_id = ?").run(input.assetId);
+      }
+      this.db
+        .prepare(
+          `INSERT INTO asset_versions (
+            version_id, asset_id, version_number, parent_version_id, sha256, file_path, media_type,
+            width, height, operation, generator_spec_json, qa_report_json, proposal_id, task_id,
+            status, commercial_cleared, license_type, metadata_json, is_current, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          versionId,
+          input.assetId,
+          versionNumber,
+          input.parentVersionId ?? null,
+          input.sha256,
+          input.filePath,
+          input.mediaType,
+          input.width ?? null,
+          input.height ?? null,
+          input.operation,
+          input.generatorSpec ? JSON.stringify(input.generatorSpec) : null,
+          input.qaReport ? JSON.stringify(input.qaReport) : null,
+          input.proposalId ?? null,
+          input.taskId ?? null,
+          input.status ?? "draft",
+          input.commercialCleared ? 1 : 0,
+          input.licenseType ?? "owned",
+          input.metadata ? JSON.stringify(input.metadata) : null,
+          makeCurrent ? 1 : 0,
+          now,
+        );
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    const created = this.getAssetVersion(versionId);
+    if (!created) throw new Error("寫入 asset_versions 後找不到紀錄");
+    return created;
+  }
+
+  getAssetBlob(sha256: string): AssetBlobRecord | null {
+    const row = this.db
+      .prepare("SELECT * FROM asset_blobs WHERE sha256 = ?")
+      .get(sha256) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      sha256: String(row.sha256),
+      file_path: String(row.file_path),
+      media_type: String(row.media_type),
+      bytes: Number(row.bytes ?? 0),
+      created_at: String(row.created_at),
+    };
+  }
+
+  upsertAssetBlob(blob: AssetBlobRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO asset_blobs (sha256, file_path, media_type, bytes, created_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(sha256) DO NOTHING`,
+      )
+      .run(blob.sha256, blob.file_path, blob.media_type, blob.bytes, blob.created_at);
+  }
+
+  /** update_asset_metadata 只允許白名單欄位；任何 status/license/hash/file/lineage 變更一律拒絕。 */
+  updateAssetMetadata(assetId: number, patch: Record<string, unknown>): AssetRecord {
+    const rawKeys = Object.keys(patch);
+    const forbidden = rawKeys.filter(
+      (key) => key !== "vlm_tags" && !ASSET_METADATA_WHITELIST.has(key),
+    );
+    if (forbidden.length > 0) {
+      throw new AssetMetadataError(`不允許透過 metadata 更新欄位：${forbidden.join(", ")}`);
+    }
+    if (!this.getAssetById(assetId)) throw new Error(`找不到 asset id=${assetId}`);
+    const fields: Record<string, unknown> = {};
+    if ("human_notes" in patch) {
+      fields.human_notes = patch.human_notes === null ? null : String(patch.human_notes ?? "");
+    }
+    if ("vlm_tags_json" in patch || "vlm_tags" in patch) {
+      const raw = "vlm_tags" in patch ? patch.vlm_tags : patch.vlm_tags_json;
+      fields.vlm_tags_json =
+        raw === null || raw === undefined
+          ? null
+          : Array.isArray(raw)
+            ? JSON.stringify(raw.map((item) => String(item)))
+            : typeof raw === "string"
+              ? raw
+              : JSON.stringify(raw);
+    }
+    return this.updateAsset(assetId, fields);
+  }
+
+  createAssetJob(input: CreateAssetJobInput): AssetJobRecord {
+    const now = input.createdAt ?? new Date().toISOString();
+    const id = input.id ?? `job_${crypto.randomUUID()}`;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO asset_jobs (
+            id, tenant_id, brand_id, campaign_id, asset_id, source_version_id, source_sha256,
+            operation, status, idempotency_key, proposal_id, adapter_name, adapter_operations_json,
+            adapter_supports_abort_signal, adapter_supports_idempotency, prompt, width, height,
+            aspect_ratio, variant_count, max_generations, max_qa_checks, cost_limit_usd, currency,
+            estimated_cost_usd, actual_cost_usd, media_units, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'planned', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+        )
+        .run(
+          id,
+          input.tenantId,
+          input.brandId,
+          input.campaignId ?? null,
+          input.assetId,
+          input.sourceVersionId ?? null,
+          input.sourceSha256 ?? null,
+          input.operation,
+          input.idempotencyKey,
+          input.proposalId ?? null,
+          input.adapterName ?? null,
+          JSON.stringify(input.adapterOperations ?? []),
+          input.adapterSupportsAbortSignal ? 1 : 0,
+          input.adapterSupportsIdempotency ? 1 : 0,
+          input.prompt,
+          input.width ?? null,
+          input.height ?? null,
+          input.aspectRatio ?? null,
+          input.variantCount ?? 1,
+          input.maxGenerations ?? 1,
+          input.maxQaChecks ?? 1,
+          input.costLimitUsd ?? null,
+          input.currency ?? "USD",
+          input.estimatedCostUsd ?? null,
+          now,
+          now,
+        );
+      this.db
+        .prepare("INSERT INTO asset_job_events (job_id, at, status, detail_json) VALUES (?, ?, 'planned', ?)")
+        .run(id, now, JSON.stringify({ idempotency_key: input.idempotencyKey }));
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    const created = this.getAssetJob(id);
+    if (!created) throw new Error("寫入 asset_jobs 後找不到紀錄");
+    return created;
+  }
+
+  getAssetJob(id: string): AssetJobRecord | null {
+    const row = this.db
+      .prepare("SELECT * FROM asset_jobs WHERE id = ?")
+      .get(id) as Record<string, unknown> | undefined;
+    return row ? mapAssetJobRow(row) : null;
+  }
+
+  getAssetJobByIdempotencyKey(key: string): AssetJobRecord | null {
+    const row = this.db
+      .prepare("SELECT * FROM asset_jobs WHERE idempotency_key = ?")
+      .get(key) as Record<string, unknown> | undefined;
+    return row ? mapAssetJobRow(row) : null;
+  }
+
+  listAssetJobs(assetId?: number): AssetJobRecord[] {
+    const rows = (
+      assetId === undefined
+        ? this.db.prepare("SELECT * FROM asset_jobs ORDER BY created_at ASC").all()
+        : this.db
+            .prepare("SELECT * FROM asset_jobs WHERE asset_id = ? ORDER BY created_at ASC")
+            .all(assetId)
+    ) as Array<Record<string, unknown>>;
+    return rows.map(mapAssetJobRow);
+  }
+
+  appendAssetJobEvent(jobId: string, status: string, detail?: Record<string, unknown>): void {
+    this.db
+      .prepare("INSERT INTO asset_job_events (job_id, at, status, detail_json) VALUES (?, ?, ?, ?)")
+      .run(jobId, new Date().toISOString(), status, detail ? JSON.stringify(detail) : null);
+  }
+
+  listAssetJobEvents(jobId: string): Array<{ id: number; job_id: string; at: string; status: string; detail: Record<string, unknown> | null }> {
+    const rows = this.db
+      .prepare("SELECT * FROM asset_job_events WHERE job_id = ? ORDER BY id ASC")
+      .all(jobId) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      id: Number(row.id),
+      job_id: String(row.job_id),
+      at: String(row.at),
+      status: String(row.status),
+      detail: parseJsonObjectNullable(row.detail_json),
+    }));
+  }
+
+  updateAssetJob(jobId: string, patch: Record<string, unknown>): AssetJobRecord {
+    const now = new Date().toISOString();
+    const { assignments, values } = buildAssetJobUpdate(patch, now);
+    if (assignments.length > 1) {
+      this.db
+        .prepare(`UPDATE asset_jobs SET ${assignments.join(", ")} WHERE id = ?`)
+        .run(...values, jobId);
+    }
+    const updated = this.getAssetJob(jobId);
+    if (!updated) throw new Error(`找不到 asset job id=${jobId}`);
+    return updated;
+  }
+
+  transitionAssetJob(
+    jobId: string,
+    fromStatuses: AssetJobStatus[],
+    toStatus: AssetJobStatus,
+    patch: Record<string, unknown> = {},
+  ): AssetJobRecord | null {
+    if (fromStatuses.length === 0) return null;
+    const now = new Date().toISOString();
+    const built = buildAssetJobUpdate(patch, now);
+    const assignments = ["status = ?", ...built.assignments];
+    const values: Array<string | number | null> = [toStatus, ...built.values];
+    const placeholders = fromStatuses.map(() => "?").join(", ");
+    const info = this.db
+      .prepare(
+        `UPDATE asset_jobs SET ${assignments.join(", ")} WHERE id = ? AND status IN (${placeholders})`,
+      )
+      .run(...values, jobId, ...fromStatuses);
+    if (Number(info.changes) === 0) return null;
+    this.db
+      .prepare("INSERT INTO asset_job_events (job_id, at, status, detail_json) VALUES (?, ?, ?, ?)")
+      .run(jobId, now, toStatus, JSON.stringify(patch));
+    return this.getAssetJob(jobId);
+  }
+
+  /** 同一 job 只記一次 usage/成本；重試或 crash 後 reconcile 不會重複扣費。 */
+  recordAssetJobUsage(
+    jobId: string,
+    entry: {
+      provider: string;
+      model: string;
+      mediaUnits?: number;
+      estimatedUsd?: number;
+      timestamp?: string;
+    },
+  ): boolean {
+    const job = this.getAssetJob(jobId);
+    if (!job) throw new Error(`找不到 asset job id=${jobId}`);
+    if (job.usage_recorded) return false;
+    this.recordUsage({
+      timestamp: entry.timestamp ?? new Date().toISOString(),
+      campaign_id: job.campaign_id,
+      task_id: job.id,
+      role_id: "image-adapter",
+      provider: entry.provider,
+      model: entry.model,
+      media_units: entry.mediaUnits ?? 0,
+      estimated_usd: entry.estimatedUsd ?? 0,
+    });
+    this.db
+      .prepare(
+        `UPDATE asset_jobs SET usage_recorded = 1,
+           actual_cost_usd = actual_cost_usd + ?,
+           media_units = media_units + ?,
+           updated_at = ?
+         WHERE id = ? AND usage_recorded = 0`,
+      )
+      .run(entry.estimatedUsd ?? 0, entry.mediaUnits ?? 0, new Date().toISOString(), jobId);
+    return true;
   }
 
   queryAssets(filter: AssetQueryFilter = {}): AssetRecord[] {

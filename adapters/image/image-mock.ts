@@ -103,10 +103,13 @@ export function generateMockPng(
 export class MockImageAdapter implements RenderAdapter {
   readonly name = "image-mock";
   readonly capabilities: RenderCapabilities = {
+    operations: ["text_to_image"],
     mediaTypes: ["image/png"],
     strategies: ["direct_image", "hybrid_bg_plus_layout", "ai_native_poster"],
     assetTypes: ["poster", "social_graphic", "blog_illustration", "product_mockup"],
     zeroExternalDeps: true,
+    supportsAbortSignal: true,
+    supportsIdempotency: true,
   };
   readonly unitCostUsd: number;
 
@@ -123,6 +126,7 @@ export class MockImageAdapter implements RenderAdapter {
   }
 
   async execute(req: RenderRequest): Promise<RenderResult> {
+    if (req.signal?.aborted) throw new Error("渲染已取消");
     fs.mkdirSync(req.outputDir, { recursive: true });
     const outPath = path.join(req.outputDir, req.outputFileName);
     const png = generateMockPng(req.width, req.height, req.colorPalette);

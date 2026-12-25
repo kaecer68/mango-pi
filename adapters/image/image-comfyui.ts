@@ -119,6 +119,7 @@ function extractOutputFilename(historyPayload: any, promptId: string): string | 
 export class ComfyUiImageAdapter implements RenderAdapter {
   readonly name = "image-comfyui";
   readonly capabilities: RenderCapabilities = {
+    operations: ["text_to_image"],
     mediaTypes: ["image/png"],
     strategies: ["direct_image", "hybrid_bg_plus_layout", "ai_native_poster"],
     assetTypes: ["poster", "social_graphic", "blog_illustration", "product_mockup"],
