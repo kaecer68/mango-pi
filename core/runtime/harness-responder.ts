@@ -82,6 +82,25 @@ export interface HarnessResponderV2Input {
     /** legacy v1 snapshot 的 model_alias（scope 省略時的 alias fallback）。 */
     model_alias?: string;
   };
+  current_assistant_model?: {
+    provider?: string;
+    model?: string;
+    thinking?: string;
+    configured?: boolean;
+  } | null;
+  current_role_model?: {
+    role_id?: string | null;
+    provider?: string | null;
+    model?: string | null;
+    thinking?: string;
+  } | null;
+  /** 目前供應商設定已啟用的模型；模型更新提案只能從中選擇。 */
+  available_models?: Array<{
+    provider: string;
+    model: string;
+    label?: string;
+    capabilities?: string[];
+  }>;
   history?: unknown;
   signal?: AbortSignal;
 }
@@ -151,6 +170,9 @@ function sanitizeHistory(value: unknown): HarnessResponderHistoryItem[] {
 export function buildHarnessChatPrompt(input: {
   scope?: HarnessResponderV2Input["scope"];
   harness: HarnessResponderV2Input["harness"];
+  currentAssistantModel?: HarnessResponderV2Input["current_assistant_model"];
+  currentRoleModel?: HarnessResponderV2Input["current_role_model"];
+  availableModels?: HarnessResponderV2Input["available_models"];
   message: string;
   history: HarnessResponderHistoryItem[];
 }): { systemPrompt: string; userContent: string } {
@@ -180,6 +202,28 @@ export function buildHarnessChatPrompt(input: {
           .map((k) => `"${k}"`)
           .join(" | ")}, "title": string, "description": string, "payload": object } }`
       : `{ "reply": string }`;
+  const kindNotes: string[] = [];
+  for (const kind of allowedKinds) {
+    if (kind === "update_assistant_model") {
+      kindNotes.push("- update_assistant_model：payload 需含 provider、model，可含 thinking（off/minimal/low/medium/high/xhigh）；只能選用目前可用模型清單中的項目。");
+    } else if (kind === "update_role_model_binding") {
+      kindNotes.push("- update_role_model_binding：payload 需含 provider、model，可含 thinking、max_tokens；只能選用目前可用模型清單中的項目。");
+    } else if (kind === "install_skill") {
+      kindNotes.push("- install_skill：payload 需含 slug 與完整 skill_md。");
+    } else if (kind === "update_s4_copy") {
+      kindNotes.push("- update_s4_copy：payload 需含 drafts/*.md 的 path 與 content。");
+    }
+  }
+  const availableModels = (input.availableModels ?? [])
+    .filter((item) => item.provider && item.model)
+    .slice(0, 100)
+    .map((item) => `${item.provider}/${item.model}${item.label ? `（${item.label}）` : ""}`);
+  const currentAssistant = input.currentAssistantModel?.configured
+    ? `${input.currentAssistantModel.provider}/${input.currentAssistantModel.model}（thinking=${input.currentAssistantModel.thinking ?? "off"}）`
+    : "尚未設定";
+  const currentRoleModel = input.currentRoleModel?.provider && input.currentRoleModel?.model
+    ? `${input.currentRoleModel.provider}/${input.currentRoleModel.model}${input.currentRoleModel.thinking ? `（thinking=${input.currentRoleModel.thinking}）` : ""}`
+    : "尚未設定";
 
   const systemPrompt = [
     "你是 MANGO-PI 工作區內的 Harness 對話助理（chat runtime，非 headless 自動化節點）。",
@@ -190,8 +234,13 @@ export function buildHarnessChatPrompt(input: {
     hardBoundaries.length > 0 ? `硬邊界（不得違反）：\n- ${hardBoundaries.join("\n- ")}` : "",
     activeSkills.length > 0 ? `可參考的方法論技能：${activeSkills.join("、")}` : "",
     allowedKinds.length > 0
-      ? `此範圍只允許以下 proposal kinds（不得產生其他 kind）：${allowedKinds.join("、")}。`
-      : "此範圍為 advisory-only：不得產生任何 proposal，只給文字建議。",
+      ? `此範圍允許以下 proposal kinds（不得產生其他 kind）：${allowedKinds.join("、")}。`
+      : "此範圍為 advisory-only：目前沒有可套用的 proposal；不得產生任何 proposal，只給文字建議。",
+    kindNotes.length > 0 ? `提案 payload 規則：\n${kindNotes.join("\n")}` : "",
+    `目前 AI 工作區助理模型：${currentAssistant}；目前角色執行模型：${currentRoleModel}。`,
+    availableModels.length > 0
+      ? `目前可用模型（模型更新提案只能選用下列項目）：\n- ${availableModels.join("\n- ")}`
+      : "目前沒有已啟用模型；不得提出模型更新提案。",
     `輸出契約：只輸出一個純 JSON 物件（不要 markdown code fence），schema：${proposalSchema}。reply 使用繁體中文。`,
   ]
     .filter(Boolean)
@@ -309,6 +358,9 @@ export function createHarnessResponder(
     const { systemPrompt, userContent } = buildHarnessChatPrompt({
       scope: input.scope,
       harness: input.harness,
+      currentAssistantModel: input.current_assistant_model,
+      currentRoleModel: input.current_role_model,
+      availableModels: input.available_models,
       message: input.message,
       history,
     });

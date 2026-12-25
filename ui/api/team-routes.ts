@@ -33,6 +33,7 @@ import {
 import { CatalogDb } from "../../core/db/catalog-db";
 import { loadEffectivePipeline } from "../../core/engine/override-resolver";
 import type {
+  ModelBinding,
   RoleMetricsEntry,
   RoleMetricsResponse,
   RoleSummary,
@@ -264,6 +265,92 @@ function zeroMetrics(roleId: string): RoleMetricsEntry {
     avg_cost_usd: 0,
     total_cost_usd: 0,
     top_rejection_reasons: [],
+  };
+}
+
+export interface TenantRoleModelState {
+  binding: ModelBinding | null;
+  sha256: string;
+  displayName: string;
+}
+
+function tenantRolePatchTarget(deps: ApiDeps, roleRef: string, tenantDir: string): {
+  targetPath: string;
+  lockRaw: string;
+  transformRaw: string;
+} {
+  const info = roleExistingInfo(deps, roleRef, tenantDir);
+  if (!info.baseExists && !info.customExists) {
+    throw apiError(404, `找不到角色：${roleRef}`, "NOT_FOUND");
+  }
+  if (info.overrideExists && info.paths.overrideProfilePath) {
+    const lockRaw = fs.readFileSync(info.paths.overrideProfilePath, "utf8");
+    return { targetPath: info.paths.overrideProfilePath, lockRaw, transformRaw: lockRaw };
+  }
+  if (info.customExists && info.customProfilePath) {
+    const lockRaw = fs.readFileSync(info.customProfilePath, "utf8");
+    return { targetPath: info.customProfilePath, lockRaw, transformRaw: lockRaw };
+  }
+  if (info.baseExists) {
+    const lockRaw = fs.readFileSync(info.paths.baseProfilePath, "utf8");
+    return {
+      targetPath: info.paths.overrideProfilePath!,
+      lockRaw,
+      transformRaw: `# 租戶角色覆寫（${roleRef}）— 只記錄差異\n`,
+    };
+  }
+  throw apiError(404, `找不到角色：${roleRef}`, "NOT_FOUND");
+}
+
+export function readTenantRoleModelState(
+  deps: ApiDeps,
+  tenant: string,
+  roleRef: string,
+): TenantRoleModelState {
+  const tenantDir = requireTenantDir(deps, tenant);
+  const effective = loadEffectiveRoleProfile(deps.registryDir, roleRef, tenantDir);
+  const target = tenantRolePatchTarget(deps, roleRef, tenantDir);
+  const profile = effective.profile as unknown as Record<string, unknown>;
+  return {
+    binding: normalizeModelBinding(profile.model_binding) ?? null,
+    sha256: sha256Text(target.lockRaw),
+    displayName:
+      (typeof profile.display_name === "string" && profile.display_name) ||
+      (typeof profile.name === "string" && profile.name) ||
+      roleRef,
+  };
+}
+
+export function updateTenantRoleModelBinding(
+  deps: ApiDeps,
+  tenant: string,
+  roleRef: string,
+  binding: ModelBinding,
+  expectedSha256?: string,
+): { before: ModelBinding | null; after: ModelBinding; path: string } {
+  const tenantDir = requireTenantDir(deps, tenant);
+  const target = tenantRolePatchTarget(deps, roleRef, tenantDir);
+  const lockSha = sha256Text(target.lockRaw);
+  if (expectedSha256 && expectedSha256 !== lockSha) {
+    throw new ConflictError(`${roleRef} profile 已被其他操作修改（sha256 不符）`);
+  }
+  const effective = loadEffectiveRoleProfile(deps.registryDir, roleRef, tenantDir);
+  const profile = effective.profile as unknown as Record<string, unknown>;
+  const before = normalizeModelBinding(profile.model_binding) ?? null;
+  const normalized = normalizeModelBinding(binding);
+  if (!normalized) {
+    throw apiError(400, "model_binding 需要非空 provider 與 model", "INVALID_MODEL_BINDING");
+  }
+  const nextRaw = applyProfilePatchToYaml(
+    target.transformRaw,
+    { model_binding: normalized },
+    { baseRoleMeta: profile.role_meta as Record<string, unknown> | undefined },
+  );
+  writeTextAtomic(target.targetPath, nextRaw);
+  return {
+    before,
+    after: normalized,
+    path: path.relative(tenantDir, target.targetPath),
   };
 }
 

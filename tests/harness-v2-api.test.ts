@@ -161,7 +161,7 @@ describe("Harness v2 API", () => {
     const setup = await getContext(app, { tenant: "ghost", page: "/setup" });
     expect(setup.status).toBe(200);
     expect(setup.body.snapshot.role_name).toBe("系統設定助理");
-    expect(setup.body.scope.advisoryOnly).toBe(true);
+    expect(setup.body.scope.allowedProposalKinds).toEqual(["update_assistant_model"]);
 
     const assets = await getContext(app, { tenant: "demo-tenant", page: "/assets" });
     expect(assets.status).toBe(200);
@@ -443,7 +443,7 @@ describe("Harness v2 API", () => {
       tenant: "demo-tenant", brand: "nordic-roast", page: "/team",
       roleIntent: "copywriter", mode: "collab",
     });
-    expect(ctx.body.scope.allowedProposalKinds).toEqual(["install_skill"]);
+    expect(ctx.body.scope.allowedProposalKinds).toEqual(["update_role_model_binding", "install_skill"]);
     const chat = await postChat(app, chatPayload(ctx.body, "請建立技能處理退件"));
     const proposal = chat.body.proposal;
     expect(proposal.kind).toBe("install_skill");
@@ -628,7 +628,7 @@ describe("Harness v2 API", () => {
     expect(ctx.body.scope.page).toBe("setup");
     expect(ctx.body.scope.tenant).toBe("");
     expect(ctx.body.snapshot.role_name).toBe("系統設定助理");
-    expect(ctx.body.scope.advisoryOnly).toBe(true);
+    expect(ctx.body.scope.allowedProposalKinds).toEqual(["update_assistant_model"]);
     expect(typeof ctx.body.contextKey).toBe("string");
 
     // 空字串 tenant 等價。
@@ -636,7 +636,7 @@ describe("Harness v2 API", () => {
     expect(ctxEmpty.status).toBe(200);
     expect(ctxEmpty.body.scope.tenant).toBe("");
 
-    // chat：advisory-only，不產生提案。
+    // chat：無模型回覆時仍走離線規則，不產生提案。
     const chat = await postChat(app, {
       scopeVersion: 2,
       tenant: "",
@@ -751,5 +751,159 @@ describe("Harness v2 API", () => {
     expect(() =>
       composeSkills({ tenantDir, registryDir: regDir, names: ["../escape"], allowNonWhitelist: true }),
     ).toThrowError(/不合法/);
+  });
+
+  it("apply：update_assistant_model / update_role_model_binding 經確認後寫入，且只接受已啟用模型", async () => {
+    temp = makeTempTenantsCopy();
+    const configPath = path.join(temp.tempRoot, "mkt.config.local.yaml");
+    fs.writeFileSync(
+      configPath,
+      [
+        "version: 1",
+        "providers:",
+        "  custom-provider:",
+        "    kind: llm",
+        "    displayName: 測試閘道",
+        "    api: openai-completions",
+        "    baseUrl: https://gateway.example/v1",
+        "    enabled: true",
+        "    requiresApiKey: true",
+        "    custom_models:",
+        "      - id: model-a",
+        "        name: Model A",
+        "      - id: model-b",
+        "        name: Model B",
+        "    visible_models: [model-a, model-b]",
+        "assistant_model:",
+        "  provider: custom-provider",
+        "  model: model-a",
+        "  thinking: off",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    const responder = async (input: { message?: string }) => ({
+      reply: "已準備好模型更新提案。",
+      proposal: input.message?.includes("角色")
+        ? {
+            kind: "update_role_model_binding",
+            title: "更新角色模型",
+            description: "把角色模型改成 Model B / high",
+            payload: { provider: "custom-provider", model: "model-b", thinking: "high" },
+          }
+        : {
+            kind: "update_assistant_model",
+            title: "更新 AI 助理模型",
+            description: "把助理模型改成 Model B / high",
+            payload: { provider: "custom-provider", model: "model-b", thinking: "high" },
+          },
+    });
+    const app = createUiApp({
+      tenantsRoot: temp.tenantsRoot,
+      registryDir,
+      configPath,
+      providerCenterEnv: {},
+      serveSpa: false,
+      harnessResponder: responder as any,
+    });
+
+    // Setup → update_assistant_model
+    const setupCtx = await getContext(app, { page: "/setup" });
+    expect(setupCtx.body.scope.allowedProposalKinds).toEqual(["update_assistant_model"]);
+    const setupChat = await postChat(app, {
+      scopeVersion: 2,
+      tenant: "",
+      page: "/setup",
+      message: "請把 AI 助理模型改成 Model B，推理 high",
+      history: [],
+      sourceScope: setupCtx.body.scope,
+      contextKey: setupCtx.body.contextKey,
+    });
+    expect(setupChat.status).toBe(200);
+    expect(setupChat.body.proposal?.kind).toBe("update_assistant_model");
+    expect(setupChat.body.proposal?.target).toEqual({ kind: "assistant_model" });
+    expect(setupChat.body.proposal?.confirmation?.type).toBe("json_preview");
+    const setupApply = await postApply(app, {
+      scopeVersion: 2,
+      tenant: "",
+      page: "/setup",
+      sourceScope: setupCtx.body.scope,
+      contextKey: setupCtx.body.contextKey,
+      proposalId: setupChat.body.proposal.proposalId,
+      target: setupChat.body.proposal.target,
+    });
+    expect(setupApply.status).toBe(200);
+    expect(setupApply.body.applied).toBe(true);
+    expect(fs.readFileSync(configPath, "utf8")).toContain("model: model-b");
+    const setupAfter = await getContext(app, { page: "/setup" });
+    expect(setupAfter.body.snapshot.assistant_model.model).toBe("model-b");
+    expect(setupAfter.body.snapshot.assistant_model.thinking).toBe("high");
+
+    // Team → update_role_model_binding
+    const teamCtx = await getContext(app, {
+      tenant: "demo-tenant",
+      brand: "nordic-roast",
+      page: "/team",
+      roleIntent: "copywriter",
+    });
+    expect(teamCtx.body.scope.allowedProposalKinds).toContain("update_role_model_binding");
+    const teamChat = await postChat(
+      app,
+      chatPayload(teamCtx.body, "請把角色模型改成 Model B，推理 high"),
+    );
+    expect(teamChat.status).toBe(200);
+    expect(teamChat.body.proposal?.kind).toBe("update_role_model_binding");
+    expect(teamChat.body.proposal?.target?.kind).toBe("tenant_role_model");
+    const teamApply = await postApply(app, {
+      scopeVersion: 2,
+      tenant: "demo-tenant",
+      brand: "nordic-roast",
+      page: "/team",
+      roleIntent: "copywriter",
+      sourceScope: teamCtx.body.scope,
+      contextKey: teamCtx.body.contextKey,
+      proposalId: teamChat.body.proposal.proposalId,
+      target: teamChat.body.proposal.target,
+    });
+    expect(teamApply.status).toBe(200);
+    expect(teamApply.body.applied).toBe(true);
+    const teamAfter = await getContext(app, {
+      tenant: "demo-tenant",
+      brand: "nordic-roast",
+      page: "/team",
+      roleIntent: "copywriter",
+    });
+    expect(teamAfter.body.snapshot.role_execution_model?.provider).toBe("custom-provider");
+    expect(teamAfter.body.snapshot.role_execution_model?.model).toBe("model-b");
+
+    // 未啟用模型：提案建立即被拒絕，不會產生 proposal。
+    const badResponder = async () => ({
+      reply: "想改成不存在的模型。",
+      proposal: {
+        kind: "update_assistant_model",
+        title: "更新 AI 助理模型",
+        payload: { provider: "custom-provider", model: "does-not-exist" },
+      },
+    });
+    const badApp = createUiApp({
+      tenantsRoot: temp.tenantsRoot,
+      registryDir,
+      configPath,
+      providerCenterEnv: {},
+      serveSpa: false,
+      harnessResponder: badResponder as any,
+    });
+    const badCtx = await getContext(badApp, { page: "/setup" });
+    const badChat = await postChat(badApp, {
+      scopeVersion: 2,
+      tenant: "",
+      page: "/setup",
+      message: "請把助理模型改成不存在的模型",
+      history: [],
+      sourceScope: badCtx.body.scope,
+      contextKey: badCtx.body.contextKey,
+    });
+    expect(badChat.status).toBe(200);
+    expect(badChat.body.proposal).toBeUndefined();
   });
 });

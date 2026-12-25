@@ -1603,9 +1603,21 @@ export interface HarnessTargetCampaignArtifact {
   path?: string;
 }
 
+export interface HarnessTargetAssistantModel {
+  kind: "assistant_model";
+}
+
+export interface HarnessTargetTenantRoleModel {
+  kind: "tenant_role_model";
+  tenant: string;
+  roleId: string;
+}
+
 export type HarnessProposalTargetV2 =
   | HarnessTargetTenantRoleSkill
-  | HarnessTargetCampaignArtifact;
+  | HarnessTargetCampaignArtifact
+  | HarnessTargetAssistantModel
+  | HarnessTargetTenantRoleModel;
 
 /** 人類確認所需完整內容/diff（v2 chat response 攜帶，apply 不重信 client 渲染）。 */
 export interface HarnessProposalConfirmationV2 {

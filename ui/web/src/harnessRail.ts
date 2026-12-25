@@ -427,6 +427,8 @@ export const PROPOSAL_KIND_LABELS: Record<string, string> = {
   route_s3_traffic: "轉回 S3 補強導流",
   update_s4_copy: "更新 S3 文案草稿",
   install_skill: "安裝租戶角色技能",
+  update_assistant_model: "更新 AI 助理模型",
+  update_role_model_binding: "更新角色模型",
 };
 
 export function proposalKindLabel(kind: HarnessProposalKind | string): string {
@@ -467,6 +469,18 @@ export function applyBlockReason(
     return "目前工作範圍不允許套用此提案。";
   }
   if (proposal.target?.kind === "tenant_role_skill") {
+    if (proposal.target.tenant !== scope.tenant) {
+      return "提案目標租戶與目前工作範圍不同，已停用。";
+    }
+    if (proposal.target.roleId !== scope.roleId) {
+      return "提案目標角色與目前工作範圍不同，已停用。";
+    }
+    return null;
+  }
+  if (proposal.target?.kind === "assistant_model") {
+    return null;
+  }
+  if (proposal.target?.kind === "tenant_role_model") {
     if (proposal.target.tenant !== scope.tenant) {
       return "提案目標租戶與目前工作範圍不同，已停用。";
     }

@@ -37,7 +37,7 @@ import {
 } from "../../shared/harness-scope";
 import { loadMktConfig } from "../../core/runtime/agent-factory";
 import { peekAssistantModelBinding } from "../../core/runtime/model-binding";
-import { buildProviderCenterSnapshot } from "../../core/runtime/model-catalog";
+import { buildProviderCenterSnapshot, updateModelSlots } from "../../core/runtime/model-catalog";
 import { normalizeModelBinding } from "../../shared/model-binding";
 import { loadEffectivePipeline, loadEffectiveRoleProfile } from "../../core/engine/override-resolver";
 import { resolveEffectiveHarness } from "../../core/runtime/harness-assembler";
@@ -63,6 +63,10 @@ import {
   safeSkillSlug,
   upsertRoleSkill,
 } from "./harness-routes";
+import {
+  readTenantRoleModelState,
+  updateTenantRoleModelBinding,
+} from "./team-routes";
 
 const MAX_PENDING_PROPOSALS = 500;
 const MAX_PAYLOAD_JSON_CHARS = 200_000;
@@ -265,18 +269,22 @@ function isVisualScope(scope: ResolvedHarnessScope): boolean {
   );
 }
 
+function providerCenterOptionsFor(deps: ApiDeps) {
+  return {
+    ...(deps.configPath ? { configPath: deps.configPath } : {}),
+    ...(deps.credentialsPath ? { credentialsPath: deps.credentialsPath } : {}),
+    ...(deps.modelCatalogCachePath
+      ? { modelCatalogCachePath: deps.modelCatalogCachePath }
+      : {}),
+    ...(deps.providerCenterEnv ? { env: deps.providerCenterEnv } : {}),
+  };
+}
+
 /** AI 工作區助理模型檢視（獨立全域 binding；SSOT §9.3）。 */
 function assistantModelViewFor(deps: ApiDeps): HarnessAssistantModelView {
   let centerView: AssistantModelBindingView | undefined;
   try {
-    centerView = buildProviderCenterSnapshot({
-      ...(deps.configPath ? { configPath: deps.configPath } : {}),
-      ...(deps.credentialsPath ? { credentialsPath: deps.credentialsPath } : {}),
-      ...(deps.modelCatalogCachePath
-        ? { modelCatalogCachePath: deps.modelCatalogCachePath }
-        : {}),
-      ...(deps.providerCenterEnv ? { env: deps.providerCenterEnv } : {}),
-    }).assistant_model;
+    centerView = buildProviderCenterSnapshot(providerCenterOptionsFor(deps)).assistant_model;
   } catch {
     centerView = undefined;
   }
@@ -537,6 +545,8 @@ const PAYLOAD_KEYS: Record<HarnessProposalKind, readonly string[]> = {
   route_s3_traffic: ["hook", "reason"],
   update_s4_copy: ["path", "content", "expected_sha256"],
   install_skill: ["slug", "skill_md"],
+  update_assistant_model: ["provider", "model", "thinking", "max_tokens", "expected_sha256"],
+  update_role_model_binding: ["provider", "model", "thinking", "max_tokens", "expected_sha256"],
 };
 
 const ARTIFACT_BY_KIND: Partial<Record<HarnessProposalKind, readonly string[]>> = {
@@ -642,6 +652,21 @@ function validateKindPayload(kind: HarnessProposalKind, payload: Record<string, 
       }
       return;
     }
+    case "update_assistant_model":
+    case "update_role_model_binding": {
+      const binding = normalizeModelBinding({
+        provider: payload.provider,
+        model: payload.model,
+        thinking: payload.thinking,
+        max_tokens: payload.max_tokens,
+      });
+      if (!binding) throw apiError(400, `${kind} 需要非空 provider 與 model`, "INVALID_MODEL_BINDING");
+      const expected = pickString(payload.expected_sha256);
+      if (expected && !/^[0-9a-f]{64}$/i.test(expected)) {
+        throw apiError(400, "expected_sha256 需為 64 位 hex", "INVALID_BODY");
+      }
+      return;
+    }
     case "install_skill": {
       const slug = pickString(payload.slug);
       if (!slug) throw apiError(400, "install_skill 需要 slug", "INVALID_BODY");
@@ -677,6 +702,15 @@ function buildTargetForScope(
   kind: HarnessProposalKind,
   payload: Record<string, unknown>,
 ): HarnessProposalTargetV2 {
+  if (kind === "update_assistant_model") {
+    return { kind: "assistant_model" };
+  }
+  if (kind === "update_role_model_binding") {
+    if (!scope.roleId) {
+      throw apiError(400, "update_role_model_binding 需要已解析角色（team 頁 + roleIntent）", "ROLE_REQUIRED");
+    }
+    return { kind: "tenant_role_model", tenant: scope.tenant, roleId: scope.roleId };
+  }
   if (kind === "install_skill") {
     if (!scope.roleId) {
       throw apiError(400, "install_skill 需要已解析角色（team 頁 + roleIntent）", "ROLE_REQUIRED");
@@ -723,6 +757,23 @@ function validateTargetAgainstScope(
   kind: HarnessProposalKind,
   target: Record<string, unknown>,
 ): HarnessProposalTargetV2 {
+  if (target.kind === "assistant_model") {
+    if (kind !== "update_assistant_model") {
+      throw apiError(400, "assistant_model target 只適用於 update_assistant_model", "INVALID_BODY");
+    }
+    return { kind: "assistant_model" };
+  }
+  if (target.kind === "tenant_role_model") {
+    if (kind !== "update_role_model_binding") {
+      throw apiError(400, "tenant_role_model target 只適用於 update_role_model_binding", "INVALID_BODY");
+    }
+    if (target.tenant !== scope.tenant) throw apiError(409, "target.tenant 與 scope 不符", "CROSS_SCOPE");
+    if (target.roleId !== scope.roleId) throw apiError(409, "target.roleId 與 scope 角色不符", "CROSS_SCOPE");
+    if (!scope.roleId || !roleExistsForTenant(deps, scope.tenant, scope.roleId)) {
+      throw apiError(404, `找不到角色：${scope.roleId ?? ""}`, "NOT_FOUND");
+    }
+    return { kind: "tenant_role_model", tenant: scope.tenant, roleId: scope.roleId };
+  }
   if (target.kind === "tenant_role_skill") {
     if (kind !== "install_skill") {
       throw apiError(400, "tenant_role_skill target 只適用於 install_skill", "INVALID_BODY");
@@ -781,6 +832,47 @@ function buildConfirmation(
   target: HarnessProposalTargetV2,
   payload: Record<string, unknown>,
 ): HarnessProposalConfirmationV2 {
+  if (target.kind === "assistant_model" || target.kind === "tenant_role_model") {
+    const binding = normalizeModelBinding({
+      provider: payload.provider,
+      model: payload.model,
+      thinking: payload.thinking,
+      max_tokens: payload.max_tokens,
+    });
+    if (!binding) throw apiError(400, `${kind} 需要非空 provider 與 model`, "INVALID_MODEL_BINDING");
+    const snapshot = buildProviderCenterSnapshot(providerCenterOptionsFor(deps));
+    const enabled = snapshot.enabled_llm_models.some(
+      (model) => model.provider === binding.provider && model.model === binding.model,
+    );
+    if (!enabled) {
+      throw apiError(400, `模型尚未在供應商設定中啟用：${binding.provider}/${binding.model}`, "MODEL_NOT_ENABLED");
+    }
+    if (target.kind === "assistant_model") {
+      const current = snapshot.assistant_model.configured
+        ? {
+            provider: snapshot.assistant_model.provider,
+            model: snapshot.assistant_model.model,
+            thinking: snapshot.assistant_model.thinking,
+            ...(snapshot.assistant_model.max_tokens !== undefined
+              ? { max_tokens: snapshot.assistant_model.max_tokens }
+              : {}),
+          }
+        : null;
+      return {
+        type: "json_preview",
+        targetLabel: "AI 工作區助理模型",
+        beforeJson: current,
+        afterJson: binding,
+      };
+    }
+    const state = readTenantRoleModelState(deps, target.tenant, target.roleId);
+    return {
+      type: "json_preview",
+      targetLabel: `角色模型：${state.displayName}（tenant=${target.tenant} / role=${target.roleId}）`,
+      beforeJson: state.binding ?? null,
+      afterJson: binding,
+    };
+  }
   if (target.kind === "tenant_role_skill") {
     return {
       type: "full_content",
@@ -1128,6 +1220,60 @@ async function executeProposal(
 ): Promise<{ result: Record<string, unknown> }> {
   const { kind, target, payload, proposalId } = pending;
 
+  if (target.kind === "assistant_model") {
+    const binding = normalizeModelBinding({
+      provider: payload.provider,
+      model: payload.model,
+      thinking: payload.thinking,
+      max_tokens: payload.max_tokens,
+    });
+    if (!binding) throw apiError(400, "assistant_model 需要非空 provider 與 model", "INVALID_MODEL_BINDING");
+    const expected = pickString(payload.expected_sha256);
+    const updated = updateModelSlots(
+      {
+        ...(expected ? { expected_sha256: expected } : {}),
+        assistant_model: {
+          provider: binding.provider,
+          model: binding.model,
+          ...(binding.thinking ? { thinking: binding.thinking } : {}),
+          ...(binding.max_tokens !== undefined ? { max_tokens: binding.max_tokens } : {}),
+        },
+      },
+      providerCenterOptionsFor(deps),
+    );
+    return Promise.resolve({
+      result: {
+        assistant_model: updated.snapshot.assistant_model,
+        config_sha256: updated.config_sha256,
+      },
+    });
+  }
+
+  if (target.kind === "tenant_role_model") {
+    const binding = normalizeModelBinding({
+      provider: payload.provider,
+      model: payload.model,
+      thinking: payload.thinking,
+      max_tokens: payload.max_tokens,
+    });
+    if (!binding) throw apiError(400, "role model_binding 需要非空 provider 與 model", "INVALID_MODEL_BINDING");
+    const updated = updateTenantRoleModelBinding(
+      deps,
+      target.tenant,
+      target.roleId,
+      binding,
+      pickString(payload.expected_sha256),
+    );
+    return Promise.resolve({
+      result: {
+        role_id: target.roleId,
+        before: updated.before,
+        model_binding: updated.after,
+        path: updated.path,
+      },
+    });
+  }
+
   if (target.kind === "tenant_role_skill") {
     const tenantDir = path.join(deps.tenantsRoot, target.tenant);
     const skillPath = path.join(tenantDir, target.skillPath);
@@ -1388,6 +1534,14 @@ export function registerHarnessV2Routes(app: Hono, deps: ApiDeps): void {
 
     if (deps.harnessResponder) {
       try {
+        const availableModels = buildProviderCenterSnapshot(
+          providerCenterOptionsFor(deps),
+        ).enabled_llm_models.map((item) => ({
+          provider: item.provider,
+          model: item.model,
+          label: item.label,
+          capabilities: item.capabilities,
+        }));
         const responded = await deps.harnessResponder({
           ...body,
           tenant: scope.tenant,
@@ -1396,6 +1550,9 @@ export function registerHarnessV2Routes(app: Hono, deps: ApiDeps): void {
           mode: scope.mode,
           scope,
           harness: snapshot,
+          current_assistant_model: snapshot.assistant_model ?? null,
+          current_role_model: snapshot.role_execution_model ?? null,
+          available_models: availableModels,
           history: body.history,
         });
         const record = isPlainObject(responded) ? responded : {};
@@ -1547,6 +1704,12 @@ function tryBuildProposal(
   try {
     validateKindPayload(kind, payload);
     const target = buildTargetForScope(scope, kind, payload);
+    if (kind === "update_assistant_model") {
+      payload.expected_sha256 = buildProviderCenterSnapshot(providerCenterOptionsFor(deps)).config_sha256;
+    }
+    if (kind === "update_role_model_binding" && target.kind === "tenant_role_model") {
+      payload.expected_sha256 = readTenantRoleModelState(deps, target.tenant, target.roleId).sha256;
+    }
     const confirmation = buildConfirmation(deps, scope, kind, target, payload);
     const proposalId = `hpr_${crypto.randomUUID()}`;
     const proposal: HarnessProposalV2 = {

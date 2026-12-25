@@ -252,6 +252,29 @@ describe("harnessRail：apply 前置檢查與文案", () => {
     expect(applyBlockReason(proposal({ sourceScope: s }), s)).toBeNull();
   });
 
+  it("AI 助理模型與角色模型提案可套用，但角色目標必須與 scope 相符", () => {
+    const s = scope({ allowedProposalKinds: ["update_assistant_model", "update_role_model_binding"] });
+    const assistant = proposal({
+      kind: "update_assistant_model",
+      sourceScope: s,
+      target: { kind: "assistant_model" },
+      payload: { provider: "p", model: "m" },
+    });
+    expect(applyBlockReason(assistant, s)).toBeNull();
+    const roleModel = proposal({
+      kind: "update_role_model_binding",
+      sourceScope: s,
+      target: { kind: "tenant_role_model", tenant: "demo", roleId: "copywriter" },
+      payload: { provider: "p", model: "m" },
+    });
+    expect(applyBlockReason(roleModel, s)).toBeNull();
+    const wrongRole = proposal({
+      ...roleModel,
+      target: { kind: "tenant_role_model", tenant: "demo", roleId: "strategist" },
+    });
+    expect(applyBlockReason(wrongRole, s)).toContain("不同");
+  });
+
   it("campaign-scoped 提案無 campId 時禁用並提示先選專案，不自動選第一個", () => {
     const s = scope({
       page: "target",

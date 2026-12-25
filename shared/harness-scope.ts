@@ -52,7 +52,9 @@ export type HarnessProposalKind =
   | "normalize_creative_brief"
   | "route_s3_traffic"
   | "update_s4_copy"
-  | "install_skill";
+  | "install_skill"
+  | "update_assistant_model"
+  | "update_role_model_binding";
 
 export const HARNESS_PROPOSAL_KINDS: readonly HarnessProposalKind[] = [
   "backfill_market_gap",
@@ -62,6 +64,8 @@ export const HARNESS_PROPOSAL_KINDS: readonly HarnessProposalKind[] = [
   "route_s3_traffic",
   "update_s4_copy",
   "install_skill",
+  "update_assistant_model",
+  "update_role_model_binding",
 ];
 
 export type HarnessPageKey =
@@ -201,10 +205,16 @@ export function resolveAllowedProposalKinds(input: {
 }): HarnessProposalKind[] {
   const { page, stageId, roleId, mode, roleIsChecker } = input;
   const campaignId = input.campaignId ?? null;
-  if (roleIsChecker) return [];
+  const configKinds: HarnessProposalKind[] = [];
+  if (page === "setup") configKinds.push("update_assistant_model");
+  if (page === "team" && roleId) configKinds.push("update_role_model_binding");
+  if (roleIsChecker) return configKinds;
   if (page === "team") {
-    return roleId && mode === "collab" ? ["install_skill"] : [];
+    return roleId && mode === "collab"
+      ? [...configKinds, "install_skill"]
+      : configKinds;
   }
+  if (page === "setup") return configKinds;
   if (page === "target") {
     // 需有 campaign（apply target 需要 campaignId）且 stage 解析為 S1A_PM_MACRO；
     // 非 pm-macro 一律 []（honest boundary）。
@@ -450,8 +460,14 @@ export function quickPromptsForScope(
   if (scope.page === "team" && kinds.has("install_skill")) {
     prompts.push("建立角色技能");
   }
+  if (kinds.has("update_assistant_model")) {
+    prompts.push("幫我選適合的 AI 助理模型");
+  }
+  if (kinds.has("update_role_model_binding")) {
+    prompts.push("幫我選這個角色的模型");
+  }
   if (prompts.length === 0) {
-    prompts.push("目前的邊界與建議？");
+    prompts.push("你可以幫我做什麼？");
   }
   return prompts;
 }

@@ -91,6 +91,10 @@ function proposalTargetFallback(proposal: HarnessProposalV2): string {
   if (target.kind === "tenant_role_skill") {
     return `tenant=${target.tenant} / role=${target.roleId} / slug=${target.slug} → ${target.skillPath}`;
   }
+  if (target.kind === "assistant_model") return "AI 工作區助理模型";
+  if (target.kind === "tenant_role_model") {
+    return `tenant=${target.tenant} / role=${target.roleId} / model_binding`;
+  }
   const parts = [
     `tenant=${target.tenant}`,
     `brand=${target.brand}`,
@@ -787,6 +791,8 @@ export function HarnessChatRail() {
       }));
       await refreshAll();
       setReloadNonce((value) => value + 1);
+      window.dispatchEvent(new CustomEvent("mango-harness-context-reload"));
+      window.dispatchEvent(new CustomEvent("mango-assistant-model-updated"));
     } catch (error) {
       const message = applyErrorMessage(error);
       setChats((prev) => ({

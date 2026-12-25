@@ -100,12 +100,12 @@ describe("shared/harness-scope：resolver 唯一權威（不得默默回 strateg
       { tenant: "t1", brand: "b1", page: "/team", roleIntent: "copywriter", mode: "collab" },
       facts(),
     );
-    expect(collab.allowedProposalKinds).toEqual(["install_skill"]);
+    expect(collab.allowedProposalKinds).toEqual(["update_role_model_binding", "install_skill"]);
     const intel = resolveHarnessScope(
       { tenant: "t1", brand: "b1", page: "/team", roleIntent: "copywriter", mode: "intel" },
       facts(),
     );
-    expect(intel.allowedProposalKinds).toEqual([]);
+    expect(intel.allowedProposalKinds).toEqual(["update_role_model_binding"]);
   });
 
   it("target 只有 pm-macro 有 backfill_market_gap（需 campaign 解析 S1A）；其他角色 honest boundary", () => {
@@ -239,7 +239,8 @@ describe("shared/harness-scope：resolver 唯一權威（不得默默回 strateg
     expect(scope.page).toBe("setup");
     expect(scope.tenant).toBe("");
     expect(scope.actorType).toBe("workspace");
-    expect(scope.allowedProposalKinds).toEqual([]);
+    expect(scope.allowedProposalKinds).toEqual(["update_assistant_model"]);
+    expect(scope.advisoryOnly).toBe(false);
     // 非 setup 頁空 tenant → 400。
     expect(() =>
       resolveHarnessScope({ tenant: "", brand: "b1", page: "/home" }, facts()),
@@ -353,6 +354,6 @@ describe("shared/harness-scope：contextKey 材料與 quick prompts", () => {
   it("quick prompts 依能力給予 context-specific 內容", () => {
     expect(quickPromptsForScope({ page: "target", stageId: null, roleId: "pm-macro", allowedProposalKinds: ["backfill_market_gap"] })).toContain("競品動向與市場缺口情報");
     expect(quickPromptsForScope({ page: "verify", stageId: "S1B_PM_PRODUCT", roleId: "pm-product", allowedProposalKinds: ["backfill_objection"] })).toContain("客戶抗拒點私訊");
-    expect(quickPromptsForScope({ page: "assets", stageId: null, roleId: null, allowedProposalKinds: [] })).toEqual(["目前的邊界與建議？"]);
+    expect(quickPromptsForScope({ page: "assets", stageId: null, roleId: null, allowedProposalKinds: [] })).toEqual(["你可以幫我做什麼？"]);
   });
 });
