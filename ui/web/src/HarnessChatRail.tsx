@@ -10,6 +10,7 @@ import { useWorkspace } from "./WorkspaceContext";
 import { usePathname } from "./router";
 import { IClose, ISend, ITrash } from "./icons3";
 import { AssistantModelSelect } from "./components/AssistantModelSelect";
+import { AssistantRouteBar } from "./components/AssistantRouteBar";
 import {
   applyBlockReason,
   assistantModelDisplay,
@@ -259,6 +260,7 @@ export function HarnessChatRail() {
     selectedBrandId,
     selectedCampaignId,
     selectedRoleRef,
+    selectedAssetId,
     scopeIntent,
     dataVersion,
     refreshAll,
@@ -268,6 +270,7 @@ export function HarnessChatRail() {
   } = useWorkspace();
 
   const [mode, setMode] = useState<ChatMode>("intel");
+  const [profilePin, setProfilePin] = useState<{ requestKey: string; profileId: string } | null>(null);
   const [chats, setChats] = useState<Record<string, ChatMessage[]>>({});
   const chatsRef = useRef(chats);
   useEffect(() => {
@@ -335,6 +338,7 @@ export function HarnessChatRail() {
             campaigns.some((campaign) => campaign.campaign_id === selectedCampaignId),
         ),
         rolesCount: roles.length,
+        selectedAssetId,
       });
     },
     [
@@ -350,14 +354,42 @@ export function HarnessChatRail() {
       tenants,
       campaigns,
       roles,
+      selectedAssetId,
     ],
   );
-  const scopeInput: HarnessScopeInputUi | null =
+  const baseScopeInput: HarnessScopeInputUi | null =
     readiness.status === "ready" ? readiness.scopeInput ?? null : null;
+  const baseRequestKey = useMemo(
+    () => (baseScopeInput ? JSON.stringify(baseScopeInput) : null),
+    [baseScopeInput],
+  );
+  const requestedProfileId =
+    profilePin && baseRequestKey && profilePin.requestKey === baseRequestKey
+      ? profilePin.profileId
+      : null;
+  const scopeInput: HarnessScopeInputUi | null = useMemo(
+    () =>
+      baseScopeInput
+        ? {
+            ...baseScopeInput,
+            ...(requestedProfileId ? { harnessProfileId: requestedProfileId } : {}),
+          }
+        : null,
+    [baseScopeInput, requestedProfileId],
+  );
   const requestKey = useMemo(
     () => (scopeInput ? JSON.stringify(scopeInput) : null),
     [scopeInput],
   );
+  useEffect(() => {
+    setProfilePin((previous) =>
+      previous && baseRequestKey && previous.requestKey !== baseRequestKey ? null : previous,
+    );
+  }, [baseRequestKey]);
+  useEffect(() => {
+    setAttachedAssets([]);
+    setDropActive(false);
+  }, [requestKey]);
   const requestKeyRef = useRef(requestKey);
   useEffect(() => {
     requestKeyRef.current = requestKey;
@@ -426,7 +458,11 @@ export function HarnessChatRail() {
   const scope = contextReady?.scope ?? null;
   const snapshot = contextReady?.snapshot ?? null;
   const responderMode = contextReady?.responderMode ?? null;
-  const bucketKey = scope ? scopeBucketKey(scope.scopeKey, mode) : null;
+  const resolvedRoute = contextReady?.resolved_route ?? null;
+  const routeBucketTag = resolvedRoute
+    ? `${resolvedRoute.profile_id}:${resolvedRoute.profile_revision}:${resolvedRoute.source}`
+    : null;
+  const bucketKey = scope ? scopeBucketKey(scope.scopeKey, mode, routeBucketTag) : null;
   const messages = bucketKey ? chats[bucketKey] ?? [] : [];
   const busy = bucketKey ? Boolean(busyBuckets[bucketKey]) : false;
   const chatError = bucketKey ? bucketErrors[bucketKey] ?? null : null;
@@ -661,6 +697,10 @@ export function HarnessChatRail() {
         ...(capture.scopeInput.stageId ? { stageId: capture.scopeInput.stageId } : {}),
         ...(capture.scopeInput.roleIntent ? { roleIntent: capture.scopeInput.roleIntent } : {}),
         ...(capture.scopeInput.workflowId ? { workflowId: capture.scopeInput.workflowId } : {}),
+        ...(capture.scopeInput.assetId ? { assetId: capture.scopeInput.assetId } : {}),
+        ...(capture.scopeInput.harnessProfileId
+          ? { harnessProfileId: capture.scopeInput.harnessProfileId }
+          : {}),
         mode: capture.scopeInput.mode,
         message: outgoingText,
         history,
@@ -703,6 +743,7 @@ export function HarnessChatRail() {
             scope: response.scope,
             contextKey: response.contextKey,
             responderMode: response.responderMode,
+            ...(response.resolved_route ? { resolved_route: response.resolved_route } : {}),
           },
         };
       });
@@ -766,6 +807,10 @@ export function HarnessChatRail() {
         ...(capture.scopeInput.stageId ? { stageId: capture.scopeInput.stageId } : {}),
         ...(capture.scopeInput.roleIntent ? { roleIntent: capture.scopeInput.roleIntent } : {}),
         ...(capture.scopeInput.workflowId ? { workflowId: capture.scopeInput.workflowId } : {}),
+        ...(capture.scopeInput.assetId ? { assetId: capture.scopeInput.assetId } : {}),
+        ...(capture.scopeInput.harnessProfileId
+          ? { harnessProfileId: capture.scopeInput.harnessProfileId }
+          : {}),
         mode: capture.scopeInput.mode,
         sourceScope: capture.scope,
         contextKey: capture.contextKey,
@@ -896,6 +941,18 @@ export function HarnessChatRail() {
               協作修訂／建技能
             </button>
           </div>
+          <AssistantRouteBar
+            route={resolvedRoute}
+            profiles={contextReady?.available_profiles ?? []}
+            selectedProfileId={requestedProfileId}
+            onSelectProfile={(profileId) => {
+              if (!baseRequestKey) return;
+              setProfilePin(profileId ? { requestKey: baseRequestKey, profileId } : null);
+            }}
+            roleName={snapshot?.role_name ?? ""}
+            mode={mode}
+            disabled={!contextReady}
+          />
         </div>
 
         <div className="chat-messages" ref={boxRef} aria-live="polite" aria-relevant="additions text">
@@ -917,6 +974,15 @@ export function HarnessChatRail() {
           {!contextLoading && contextError && (
             <div className="banner banner-red" role="alert">
               <span>{contextError}</span>
+              {requestedProfileId && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setProfilePin(null)}
+                >
+                  改用自動選擇
+                </button>
+              )}
             </div>
           )}
           {contextReady && scope && snapshot && messages.length === 0 && (

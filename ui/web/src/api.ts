@@ -878,6 +878,8 @@ export const api = {
       roleIntent?: string;
       workflowId?: string;
       mode?: string;
+      assetId?: string;
+      harnessProfileId?: string;
     },
     signal?: AbortSignal,
   ): Promise<HarnessV2ContextResponse> {
@@ -891,6 +893,8 @@ export const api = {
         roleIntent: query.roleIntent,
         workflowId: query.workflowId,
         mode: query.mode,
+        assetId: query.assetId,
+        harnessProfileId: query.harnessProfileId,
       })}`,
       signal ? { signal } : undefined,
     );

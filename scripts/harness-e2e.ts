@@ -17,6 +17,7 @@ import { chromium } from "playwright-core";
 import { startUiServer } from "../ui/server";
 import { findChromiumExecutable } from "../adapters/layout/layout-playwright";
 import { composeSkills } from "../core/runtime/skill-composer";
+import { CatalogDb } from "../core/db/catalog-db";
 import {
   assistantModelDisplay,
   pageLabel,
@@ -59,6 +60,7 @@ interface Fixture {
   tempRoot: string;
   tenantsRoot: string;
   campaignDir: (tenant: string, brand: string, camp: string) => string;
+  assetIds: [string, string];
 }
 
 interface DeferredState {
@@ -83,6 +85,7 @@ interface CapturedResponderCall {
 interface PageTracker {
   page: Page;
   contextUrls: string[];
+  contextResponses: Array<Record<string, any>>;
   chatRequests: Array<Record<string, any>>;
   chatResponses: Array<Record<string, any>>;
   applyRequests: Array<Record<string, any>>;
@@ -299,6 +302,52 @@ function cloneBrand(
   rewriteBrandFiles(dest, destBrand, displayName);
 }
 
+const TINY_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  "base64",
+);
+
+function seedAssets(tenantsRoot: string, tenant: string): [string, string] {
+  const tenantDir = path.join(tenantsRoot, tenant);
+  fs.mkdirSync(path.join(tenantDir, "assets"), { recursive: true });
+  const db = CatalogDb.open(tenantDir);
+  const ids: string[] = [];
+  try {
+    for (const [name, sha] of [
+      ["e2e-asset-a.png", "a".repeat(64)],
+      ["e2e-asset-b.png", "b".repeat(64)],
+    ] as const) {
+      const file = path.join(tenantDir, "assets", name);
+      fs.writeFileSync(file, TINY_PNG);
+      const asset = db.insertAsset({
+        sha256: sha,
+        tenant_id: tenant,
+        brand_id: "nordic-roast",
+        campaign_id: "camp-e2e",
+        brief_id: null,
+        file_path: `assets/${name}`,
+        media_type: "image/png",
+        asset_type: "poster",
+        aspect_ratio: "1:1",
+        width: 512,
+        height: 512,
+        generator_adapter: "test-render",
+        render_strategy: "solid_brand",
+        status: "approved",
+        license_type: "owned",
+        commercial_cleared: false,
+        vlm_tags_json: "[]",
+        lineage_json: JSON.stringify({ role_id: "art-director", role: "art-director" }),
+        created_at: "2026-12-25T00:00:00.000Z",
+      });
+      ids.push(String(asset.id));
+    }
+  } finally {
+    db.close();
+  }
+  return [ids[0]!, ids[1]!];
+}
+
 function buildFixture(): Fixture {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "mango-harness-e2e-"));
   const tenantsRoot = path.join(tempRoot, "tenants");
@@ -366,11 +415,14 @@ function buildFixture(): Fixture {
     statuses: { S1B_PM_PRODUCT: "approved", S3_COPY: "waiting_gate" },
   });
 
+  const assetIds = seedAssets(tenantsRoot, "demo-tenant");
+
   return {
     tempRoot,
     tenantsRoot,
     campaignDir: (tenant, brand, camp) =>
       path.join(tenantsRoot, tenant, "campaigns", brand, camp),
+    assetIds,
   };
 }
 
@@ -529,6 +581,7 @@ function attachPage(page: Page): PageTracker {
   const tracker: PageTracker = {
     page,
     contextUrls: [],
+    contextResponses: [],
     chatRequests: [],
     chatResponses: [],
     applyRequests: [],
@@ -561,6 +614,13 @@ function attachPage(page: Page): PageTracker {
   });
   page.on("response", async (response) => {
     const url = response.url();
+    if (url.includes("/api/harness/v2/context")) {
+      try {
+        tracker.contextResponses.push((await response.json()) as Record<string, any>);
+      } catch {
+        // ignore non-json
+      }
+    }
     if (url.includes("/api/harness/v2/chat") && response.request().method() === "POST") {
       try {
         tracker.chatResponses.push((await response.json()) as Record<string, any>);
@@ -1005,6 +1065,51 @@ async function waitScopeSettled(
   throw new Error(`${label}: 右側範圍卡在時限內未與 server context 對齊`);
 }
 
+async function waitRouteBar(
+  page: Page,
+  tracker: PageTracker,
+  expectedProfileId?: string,
+): Promise<{ profileId: string; source: string; fingerprint: string }> {
+  const readAttrs = async () =>
+    page.locator('[data-testid="assistant-route-bar"]').evaluate((el) => ({
+      profileId: el.getAttribute("data-route-profile-id") ?? "",
+      source: el.getAttribute("data-route-source") ?? "",
+      fingerprint: el.getAttribute("data-route-fingerprint") ?? "",
+    }));
+  await page.waitForFunction(
+    (expected) => {
+      const el = document.querySelector('[data-testid="assistant-route-bar"]');
+      if (!el) return false;
+      const profileId = el.getAttribute("data-route-profile-id") ?? "";
+      const fingerprint = el.getAttribute("data-route-fingerprint") ?? "";
+      return (
+        profileId.length > 0 &&
+        fingerprint.length > 0 &&
+        (!expected || profileId === expected)
+      );
+    },
+    expectedProfileId ?? "",
+    { timeout: 12000, polling: 50 },
+  );
+  const attrs = await readAttrs();
+  await waitFor(
+    async () =>
+      tracker.contextResponses.some(
+        (response) =>
+          response.resolved_route?.profile_id === attrs.profileId &&
+          response.resolved_route?.fingerprint === attrs.fingerprint &&
+          response.resolved_route?.source === attrs.source,
+      ),
+    5000,
+    25,
+  );
+  return attrs;
+}
+
+function lastContextUrl(tracker: PageTracker): string {
+  return decodeURIComponent(tracker.contextUrls[tracker.contextUrls.length - 1] ?? "");
+}
+
 function mapRows(rows: Record<string, string>, key: string): string {
   return rows[key] ?? "";
 }
@@ -1058,6 +1163,24 @@ async function main(): Promise<void> {
     // A. 中間欄自己的 Top Bar：核心導覽不留在最上方 Top Bar，工作流也放中間欄。
     await goto(page, `${handle.url}/`);
     await page.waitForSelector(".center-topbar .topnav a", { timeout: 10000 });
+    // 固定測試 tenant/brand/campaign，避免 tenant 檔名排序決定預設值。
+    const targetSelect = page.locator('select[aria-label="選擇行銷目標"]');
+    await targetSelect.waitFor({ state: "visible", timeout: 10000 });
+    await targetSelect.selectOption("demo-tenant::nordic-roast");
+    await waitFor(
+      async () =>
+        (await page.locator('select[aria-label="選擇專案名稱"] option').count()) > 0 &&
+        (await page.locator('select[aria-label="選擇專案名稱"] option[value="camp-e2e"]').count()) >
+          0,
+      "camp-e2e campaign option",
+    );
+    await page.locator('select[aria-label="選擇專案名稱"]').selectOption("camp-e2e");
+    await waitFor(
+      async () =>
+        lastContextUrl(tracker).includes("tenant=demo-tenant") &&
+        lastContextUrl(tracker).includes("campaignId=camp-e2e"),
+      "demo-tenant Home context request",
+    );
     assert.equal(
       await page.locator(".topbar .topnav").count(),
       0,
@@ -1083,9 +1206,17 @@ async function main(): Promise<void> {
       "Home context request",
     );
     assert.ok((await page.locator("#harnessRail .quick-chip").count()) >= 1, "Home 缺少快捷問題");
+    const homeRoute = await waitRouteBar(page, tracker);
+    assert.ok(homeRoute.profileId.length > 0, "Home 缺少 resolved route profile");
+    const homeRouteText = await page.locator('[data-testid="assistant-route-bar"]').innerText();
+    for (const label of ["AI 工作模式", "模組", "工具"]) {
+      assert.ok(homeRouteText.includes(label), `Home route bar 缺少 ${label}`);
+    }
     await checkNoHorizontalOverflow(page, "Home");
     await shot(page, "01-home-center-topbar");
     pass("nav: 核心導覽與工作流位於中間欄 Top Bar，Home 工作區助理載入");
+
+    // A2. Route UI：current route 與 server context 一致，明細顯示模組／工具／提案。
 
     // B. Team：切角色、切模式、送出訊息，request scope 與 UI 一致。
     await page.locator(".center-topbar .topnav a").filter({ hasText: "Team" }).click();
@@ -1113,6 +1244,15 @@ async function main(): Promise<void> {
       const title = await page.locator("#harnessRail .quick-chip").first().getAttribute("title");
       return title === "建立角色技能";
     }, "Team collab quick chip");
+    const teamRoute = await waitRouteBar(page, tracker, "config-assistant");
+    assert.equal(teamRoute.source, "auto", "Team 預設應為自動選 profile");
+    const teamRouteBar = page.locator('[data-testid="assistant-route-bar"]');
+    const teamRouteText = await teamRouteBar.innerText();
+    for (const label of ["配置助理", "角色：", "模式：", "模型設定", "角色設定", "工具"]) {
+      assert.ok(teamRouteText.includes(label), `Team route bar 缺少 ${label}`);
+    }
+    await teamRouteBar.locator(".assistant-route-detail-toggle").click();
+    assert.ok((await teamRouteBar.innerText()).includes("提案"), "route 明細缺少提案能力");
     await page
       .locator('#harnessRail textarea[aria-label="輸入給 AI 工作區的訊息"]')
       .fill("請幫我建立角色技能");
@@ -1129,17 +1269,114 @@ async function main(): Promise<void> {
     await shot(page, "02-team-collab-chat");
     pass("chat: Team 角色/模式切換、快捷問題、送出與 request scope 一致");
 
-    // C. 對話隔離：切到 Verify 不應看到 Team 對話。
+    // B2. Profile 切換／pin：server 重新解析 route，舊對話不落入新 route。
+    const routeSelect = page.locator(
+      '[data-testid="assistant-route-bar"] select[aria-label="選擇 AI 工作模式"]',
+    );
+    const teamOptions = await routeSelect.locator("option").allInnerTexts();
+    assert.ok(teamOptions.some((text) => text.includes("配置助理")), "Team 缺少配置助理選項");
+    assert.ok(teamOptions.some((text) => text.includes("一般顧問")), "Team 缺少一般顧問選項");
+    await routeSelect.selectOption("general-advisory");
+    await waitFor(
+      async () => lastContextUrl(tracker).includes("harnessProfileId=general-advisory"),
+      "Team pinned context request",
+    );
+    const pinnedTeam = await waitRouteBar(page, tracker, "general-advisory");
+    assert.equal(pinnedTeam.source, "user_selected", "pin 後 source 應為 user_selected");
+    const pinnedRailText = await page.locator("#harnessRail .chat-messages").innerText();
+    assert.ok(
+      !pinnedRailText.includes("已準備租戶角色技能提案"),
+      "切換 profile 後仍殘留上一個 route 的對話／提案",
+    );
+    await shot(page, "03-team-profile-pinned");
+    pass("route: 可切換/pin profile，route chip 與 server context 一致且舊 route 狀態隔離");
+
+    // C. 對話隔離：切到 Verify 應清除舊 pin，不應看到 Team 對話。
     await page.locator(".center-topbar .topnav a").filter({ hasText: "Verify" }).click();
     await waitFor(
-      async () => tracker.contextUrls.some((url) => decodeURIComponent(url).includes("page=/verify")),
+      async () => lastContextUrl(tracker).includes("page=/verify"),
       "Verify context request",
+    );
+    const verifyRoute = await waitRouteBar(page, tracker);
+    assert.equal(verifyRoute.source, "auto", "切頁後舊 profile pin 不應落入新 route");
+    assert.ok(
+      !lastContextUrl(tracker).includes("harnessProfileId="),
+      "Verify context request 殘留舊 harnessProfileId",
     );
     const verifyRail = await page.locator("#harnessRail .chat-messages").innerText();
     assert.ok(!verifyRail.includes("請幫我建立角色技能"), "Verify 顯示了 Team 的對話（scope 未隔離）");
     await checkNoHorizontalOverflow(page, "Verify");
-    await shot(page, "03-verify-scope-isolation");
-    pass("scope: Verify 與 Team 對話隔離，不殘留前頁訊息");
+    await shot(page, "04-verify-scope-isolation");
+    pass("scope: Verify 與 Team 對話隔離，不殘留前頁訊息、pin 或舊 role");
+
+    // E. Assets：選角色／選 asset／換 asset；pin 不跨 asset；route 與 server 一致。
+    await page.locator(".center-topbar .topnav a").filter({ hasText: "Assets" }).click();
+    await waitFor(
+      async () => lastContextUrl(tracker).includes("page=/assets"),
+      "Assets context request",
+    );
+    const artRole = page.locator('.left-rail .bot-item[data-bot-id="art-director"]');
+    await artRole.waitFor({ state: "visible", timeout: 10000 });
+    await artRole.click();
+    await waitFor(
+      async () =>
+        lastContextUrl(tracker).includes("page=/assets") &&
+        lastContextUrl(tracker).includes("roleIntent=art-director"),
+      "Assets art-director context request",
+    );
+    // asset 卡片在中央 Assets 頁，不在右側 rail。
+    await page.locator(`[data-asset-select="${fixture.assetIds[0]}"]`).click();
+    await waitFor(
+      async () => lastContextUrl(tracker).includes(`assetId=${fixture.assetIds[0]}`),
+      "Assets asset A context request",
+    );
+    const assetRouteA = await waitRouteBar(page, tracker, "visual-asset-workspace");
+    assert.equal(assetRouteA.source, "auto", "Assets 換 asset 後應回到自動 profile");
+    const assetBar = page.locator('[data-testid="assistant-route-bar"]');
+    const assetText = await assetBar.innerText();
+    for (const label of ["視覺資產工作區", "資產脈絡", "檢視資產", "比較資產"]) {
+      assert.ok(assetText.includes(label), `Assets route bar 缺少 ${label}`);
+    }
+    assert.ok(
+      assetText.includes("沒有 vision 能力") || assetText.includes("只能讀取資產 metadata"),
+      "Assets route bar 應顯示無 vision 能力的 warning",
+    );
+    const assetOptions = await assetBar.locator("select option").allInnerTexts();
+    assert.ok(assetOptions.some((text) => text.includes("視覺資產工作區")), "Assets 缺少視覺資產工作區選項");
+    assert.ok(
+      !assetOptions.some((text) => text.includes("配置助理")),
+      "Assets 不應顯示不相容的配置助理選項",
+    );
+    await checkNoHorizontalOverflow(page, "Assets");
+    await shot(page, "05-assets-route-bar");
+
+    await assetBar.locator("select").selectOption("general-advisory");
+    await waitFor(
+      async () => lastContextUrl(tracker).includes("harnessProfileId=general-advisory"),
+      "Assets pinned profile context request",
+    );
+    const pinnedAsset = await waitRouteBar(page, tracker, "general-advisory");
+    assert.equal(pinnedAsset.source, "user_selected", "Assets pin 後 source 應為 user_selected");
+    const pinnedAssetText = await assetBar.innerText();
+    assert.ok(!pinnedAssetText.includes("檢視資產"), "pin 一般顧問後仍顯示上一個 route 的工具");
+
+    await page.locator(`[data-asset-select="${fixture.assetIds[1]}"]`).click();
+    await waitFor(
+      async () => lastContextUrl(tracker).includes(`assetId=${fixture.assetIds[1]}`),
+      "Assets asset B context request",
+    );
+    assert.ok(
+      !lastContextUrl(tracker).includes("harnessProfileId="),
+      "換 asset 後舊 profile pin 不應落入新 route",
+    );
+    const assetRouteB = await waitRouteBar(page, tracker, "visual-asset-workspace");
+    assert.notEqual(
+      assetRouteB.fingerprint,
+      assetRouteA.fingerprint,
+      "換 asset 後 route fingerprint 應改變",
+    );
+    await shot(page, "06-assets-asset-b");
+    pass("assets: 切角色／選 asset／換 asset 時 route、pin 與 server 一致且舊狀態隔離");
 
     // D. console/pageerror 為 0。
     assert.equal(tracker.pageErrors.length, 0, `pageerror：${JSON.stringify(tracker.pageErrors)}`);

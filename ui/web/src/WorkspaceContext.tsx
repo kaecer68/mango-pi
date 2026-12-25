@@ -31,6 +31,7 @@ interface WorkspaceContextValue {
   selectedCampaignId: string;
   selectedCampaign: CampaignSummary | null;
   selectedWorkflowId: string;
+  selectedAssetId: string | null;
   selectedRoleRef: string | null;
   selectedRole: RoleSummary | null;
   selectedStageId: string;
@@ -60,6 +61,7 @@ interface WorkspaceContextValue {
   /** 以行銷目標（tenant + brand）為單位切換，清除不屬於新目標的專案與角色。 */
   setSelectedTarget: (tenantId: string, brandId: string) => void;
   setSelectedWorkflowId: (id: string) => void;
+  setSelectedAssetId: (id: string | null) => void;
   setSelectedRoleRef: (ref: string | null) => void;
   setSelectedStageId: (id: string) => void;
   refreshAll: () => Promise<void>;
@@ -83,6 +85,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [selectedBrandId, setSelectedBrandIdState] = useState("");
   const [selectedCampaignId, setSelectedCampaignIdState] = useState("");
   const [selectedWorkflowId, setSelectedWorkflowIdState] = useState("");
+  const [selectedAssetId, setSelectedAssetIdState] = useState<string | null>(null);
   const [selectedRoleRef, setSelectedRoleRefState] = useState<string | null>(null);
   const [selectedStageId, setSelectedStageIdState] = useState("S3_COPY");
   const [harnessIntent, setHarnessIntent] = useState<HarnessScopeIntent>({
@@ -114,6 +117,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setHarnessIntent({ pageKey: null, roleIntent: null, stageId: null, workflowId: null });
   }
 
+  const selectedAssetIdSetter = useCallback((id: string | null) => {
+    setSelectedAssetIdState(id);
+  }, []);
+
+  useEffect(() => {
+    if (pageKey !== "assets") setSelectedAssetIdState(null);
+  }, [pageKey]);
+
   // Direct URL /campaigns/:tenant/:brand/:campId：render 期同步，避免換路由第一幀用舊 campaign 送 context。
   const [routeSyncedPathname, setRouteSyncedPathname] = useState<string | null>(null);
   const campaignRoute = matchCampaignRoute(pathname);
@@ -139,6 +150,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setSelectedTenantIdState((prev) => (prev === id ? prev : id));
     setSelectedBrandIdState("");
     setSelectedCampaignIdState("");
+    setSelectedAssetIdState(null);
     setSelectedRoleRefState(null);
     setHarnessIntent((prev) => ({ ...prev, roleIntent: null }));
   }, []);
@@ -178,7 +190,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         });
         return;
       }
-      if (pageKey === "team" || pageKey === "target" || pageKey === "home") {
+      if (pageKey === "team" || pageKey === "target" || pageKey === "home" || pageKey === "assets") {
         setHarnessIntent({ pageKey, roleIntent: ref, stageId: null, workflowId: null });
       }
     },
@@ -426,6 +438,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       selectedCampaignId,
       selectedCampaign,
       selectedWorkflowId,
+      selectedAssetId,
+      setSelectedAssetId: selectedAssetIdSetter,
       selectedRoleRef,
       selectedRole,
       selectedStageId,
@@ -469,6 +483,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     selectedBrandId,
     selectedCampaignId,
     selectedWorkflowId,
+    selectedAssetId,
+    selectedAssetIdSetter,
     selectedRoleRef,
     selectedStageId,
     scopeIntent,

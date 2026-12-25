@@ -34,6 +34,8 @@ export interface HarnessScopeInputUi {
   roleIntent?: string;
   workflowId?: string;
   mode: string;
+  assetId?: string;
+  harnessProfileId?: string;
 }
 
 const BRAND_AND_CAMPAIGN_PAGES: ReadonlyArray<HarnessPageKey> = [
@@ -51,6 +53,7 @@ const ROLE_INTENT_PAGES: ReadonlyArray<HarnessPageKey> = [
   "target",
   "verify",
   "campaign",
+  "assets",
 ];
 
 /**
@@ -65,6 +68,7 @@ export function buildHarnessScopeInput(args: {
   campaignId: string;
   intent: HarnessScopeIntent | null | undefined;
   mode: string;
+  selectedAssetId?: string | null;
 }): HarnessScopeInputUi {
   const pageKey = resolvePageKeyFromPathname(args.pathname);
   const mode = args.mode || "intel";
@@ -100,6 +104,9 @@ export function buildHarnessScopeInput(args: {
       input.workflowId = intent.workflowId;
     }
   }
+  if (pageKey === "assets" && args.selectedAssetId && args.selectedAssetId.trim()) {
+    input.assetId = args.selectedAssetId.trim();
+  }
   return input;
 }
 
@@ -120,6 +127,7 @@ export interface HarnessScopeReadinessInput {
   brandKnown: boolean;
   campaignKnown: boolean;
   rolesCount: number;
+  selectedAssetId?: string | null;
 }
 
 export interface HarnessScopeReadinessResult {
@@ -164,6 +172,7 @@ export function resolveHarnessScopeReadiness(
       campaignId: args.campaignId,
       intent: args.intent,
       mode: input.mode,
+      selectedAssetId: pageKey === "assets" ? input.selectedAssetId ?? null : null,
     }),
   });
   if (pageKey === "setup") {
@@ -187,7 +196,12 @@ export function resolveHarnessScopeReadiness(
     };
   }
   if (pageKey === "assets") {
-    return build({ tenantId: input.tenantId, brandId: "", campaignId: "", intent: null });
+    return build({
+      tenantId: input.tenantId,
+      brandId: "",
+      campaignId: "",
+      intent: input.intent,
+    });
   }
   if (!input.tenantHasBrands) {
     return {
@@ -299,9 +313,9 @@ export function resolveHarnessScopeReadiness(
   });
 }
 
-/** chats 分桶：server scopeKey（含 mode）＋目前 mode。 */
-export function scopeBucketKey(scopeKey: string, mode: string): string {
-  return `${scopeKey}::${mode}`;
+/** chats 分桶：server scopeKey（含 mode）＋目前 mode；可再帶 route 標籤隔離不同工作模式。 */
+export function scopeBucketKey(scopeKey: string, mode: string, routeTag?: string | null): string {
+  return routeTag ? `${scopeKey}::${mode}::${routeTag}` : `${scopeKey}::${mode}`;
 }
 
 export function isAbortError(error: unknown): boolean {

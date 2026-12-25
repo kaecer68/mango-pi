@@ -96,8 +96,11 @@ export function AssetsPage() {
     selectedRole,
     selectedRoleRef,
     selectedCampaignId,
+    selectedAssetId,
+    setSelectedAssetId,
     setSelectedCampaignId,
     setSelectedStageId,
+    setHarnessRoleIntent,
     dataVersion,
   } = useWorkspace();
   const [assets, setAssets] = useState<AssetDto[]>([]);
@@ -114,6 +117,10 @@ export function AssetsPage() {
   const [treeError, setTreeError] = useState<string | null>(null);
   const [treeCarrierFilter, setTreeCarrierFilter] = useState("all");
   const [treeLensFilter, setTreeLensFilter] = useState("all");
+
+  useEffect(() => {
+    setHarnessRoleIntent(selectedRoleRef);
+  }, [selectedRoleRef, setHarnessRoleIntent]);
 
   useEffect(() => {
     if (!selectedTenantId) {
@@ -416,10 +423,11 @@ export function AssetsPage() {
                   const label = String(asset.brief_id ?? "") || filePath.split("/").pop() || `asset ${idx + 1}`;
                   return (
                     <div
-                      className="card card-sm stack asset-card-draggable"
+                      className={`card card-sm stack asset-card-draggable ${selectedAssetId === String(asset.id) ? "asset-card-selected" : ""}`}
                       key={`${String(asset.id ?? filePath)}-${idx}`}
                       style={{ gap: 8 }}
                       draggable
+                      data-asset-id={String(asset.id)}
                       title="拖曳到右側 AI 工作區，指定要交給 AI 助理處理的資產"
                       onDragStart={(event) => startAssetDrag(event, asset)}
                     >
@@ -438,6 +446,19 @@ export function AssetsPage() {
                         </div>
                         <span className="pill pill-amber">{String(asset.status ?? "pending")}</span>
                       </div>
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${selectedAssetId === String(asset.id) ? "btn-green" : ""}`}
+                        aria-pressed={selectedAssetId === String(asset.id)}
+                        data-asset-select={String(asset.id)}
+                        onClick={() =>
+                          setSelectedAssetId(
+                            selectedAssetId === String(asset.id) ? null : String(asset.id),
+                          )
+                        }
+                      >
+                        {selectedAssetId === String(asset.id) ? "已指定給 AI 助理" : "指定給 AI 助理"}
+                      </button>
                       <div className="tiny inline-code">{filePath}</div>
                       <div className="tiny">pending／未綁定故事母本（lineage master／item 為空）</div>
                     </div>
@@ -509,10 +530,11 @@ export function AssetsPage() {
           const isVideo = asset.media_type?.startsWith("video/");
           return (
             <div
-              className="card card-sm stack asset-card-draggable"
+              className={`card card-sm stack asset-card-draggable ${selectedAssetId === String(asset.id) ? "asset-card-selected" : ""}`}
               key={asset.id}
               style={{ gap: 8 }}
               draggable
+              data-asset-id={String(asset.id)}
               title="拖曳到右側 AI 工作區，指定要交給 AI 助理處理的資產"
               onDragStart={(event) => startAssetDrag(event, asset)}
             >
@@ -536,6 +558,17 @@ export function AssetsPage() {
                   {asset.commercial_cleared ? "授權已清" : "授權待確認"}
                 </span>
               </div>
+              <button
+                type="button"
+                className={`btn btn-sm ${selectedAssetId === String(asset.id) ? "btn-green" : ""}`}
+                aria-pressed={selectedAssetId === String(asset.id)}
+                data-asset-select={String(asset.id)}
+                onClick={() =>
+                  setSelectedAssetId(selectedAssetId === String(asset.id) ? null : String(asset.id))
+                }
+              >
+                {selectedAssetId === String(asset.id) ? "已指定給 AI 助理" : "指定給 AI 助理"}
+              </button>
 
               {isVideo ? (
                 <video className="asset-card-img" src={imageUrl} controls preload="metadata" />

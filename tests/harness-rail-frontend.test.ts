@@ -166,18 +166,20 @@ describe("harnessRail：scope input（只送 pathname + 明確 intent）", () =>
     expect(noCampaign.stageId).toBeUndefined();
   });
 
-  it("Assets 只送 tenant；Setup 完全不帶 tenant/brand（不用 fallback id）", () => {
+  it("Assets 送 tenant + roleIntent + 選取 asset，不帶 top bar brand/campaign；Setup 完全不帶 tenant/brand", () => {
     const assets = buildHarnessScopeInput({
       pathname: "/assets",
       tenantId: "demo",
       brandId: "brand",
       campaignId: "camp1",
-      intent: { pageKey: "assets", roleIntent: "copywriter", stageId: null, workflowId: null },
+      intent: { pageKey: "assets", roleIntent: "art-director", stageId: null, workflowId: null },
       mode: "intel",
+      selectedAssetId: "42",
     });
     expect(assets.brand).toBeUndefined();
     expect(assets.campaignId).toBeUndefined();
-    expect(assets.roleIntent).toBeUndefined();
+    expect(assets.roleIntent).toBe("art-director");
+    expect(assets.assetId).toBe("42");
     expect(assets.tenant).toBe("demo");
     const setup = buildHarnessScopeInput({
       pathname: "/setup",
@@ -333,6 +335,9 @@ describe("harnessRail：apply 前置檢查與文案", () => {
 
   it("bucket key 含 scopeKey 與 mode", () => {
     expect(scopeBucketKey("a|b", "collab")).toBe("a|b::collab");
+    expect(scopeBucketKey("a|b", "collab", "visual-asset-workspace:1:auto")).toBe(
+      "a|b::collab::visual-asset-workspace:1:auto",
+    );
   });
 });
 

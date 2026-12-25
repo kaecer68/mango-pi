@@ -345,3 +345,12 @@ MANGO-PI 的右側 AI 欄不同於一般無邊界對話框：
 - Offline guard：`deterministicGuardV2` 已 scope-aware；Assets 明確改圖需求不再被劫持成 S3 導流；只有帶流量歸因證據且非 Assets scope 才做導流防呆。
 - Legacy v1：`/api/harness/apply` 不接受 client 自行捏造未由 `/api/harness/chat` 在同一 scope 發出的 proposal kind（409 `LEGACY_PROPOSAL_NOT_ISSUED`）；正式安全保證仍以 v2 Router 為準。
 - 測試：`tests/harness-router-stage2.test.ts` 覆蓋 tool executor、route-aware prompt、安全預算 fail closed、context route/available profiles、proposal binding/ROUTE_STALE、legacy guard；全量 51 files / 412 tests 通過。
+
+
+### 11.10 Stage 3 實作對應：Harness UI 與第一版 Profiles（2026-12-25）
+- 右側 AI 工作區新增 route bar：顯示 server 解析的 current profile、來源（自動／已指定）、角色、模式、模組、工具、warnings 與可展開的 proposal／skills／denied／route version 明細；UI 不自行推導權限或能力。
+- Profile 選擇只由 server `available_profiles` 提供；可選「自動選擇」或明確 pin 一個相容 profile。Pin 只作為選擇意圖傳 `harnessProfileId`，server 仍每次重解析；pin 失效時顯示錯誤並提供「改用自動選擇」，不 silent fallback。
+- 舊狀態隔離：換頁／換角色／換模式／換 asset 時清除舊 pin、attachments 與 loading 中請求；對話 bucket 加上 route tag（profile/revision/source），不共用上一個 route 的 response／proposal。
+- Assets 頁納入 Harness scope：左側角色會帶入 `roleIntent`，資產卡可「指定給 AI 助理」帶入 `assetId`；切換 asset 會重新解析 route，route fingerprint 隨 asset/source scope 改變。
+- 第一版五個 profiles 保持 registry-driven：`general-advisory`、`content-collab`、`config-assistant`、`visual-asset-workspace`、`visual-qa`；不提供管理員建立／編輯 profile UI。Assets 無 vision 能力時由 Layer 2 移除 `analyze_visual` 並在 route bar 顯示 warning；adapter 操作未落地前不假裝 mutation 能力。
+- 測試：`scripts/harness-e2e.ts` 擴充 Playwright 驗收（Home/Team/Verify/Assets；route chip 與 server context 一致、pin／切頁／換 asset 後隔離、Assets 角色＋asset 流程、無 vision warning）；全量 51 files / 412 tests 通過。
