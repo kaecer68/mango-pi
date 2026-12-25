@@ -516,7 +516,7 @@ export function contextGreeting(
 ): string {
   if (!snapshot || !scope) return "";
   if (snapshot.advisory_only || scope.allowedProposalKinds.length === 0) {
-    return `我是「${snapshot.role_name}」。這個頁面目前只提供建議，不會直接修改內容。你可以直接輸入問題，或選下面的快捷問題。`;
+    return `我是「${snapshot.role_name}」。直接輸入訊息，或選下面的快捷問題。`;
   }
   const actions = snapshot.allowed_proposal_kinds
     .map((kind) => proposalKindLabel(kind))

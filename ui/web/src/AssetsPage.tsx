@@ -463,7 +463,7 @@ export function AssetsPage() {
         <h1>{selectedRole ? `Assets ・ ${roleLabel(selectedRole)}` : "Assets"}</h1>
         <div className="row">
           {viewToggle}
-          <span className="tiny">真實素材庫（catalog.db）</span>
+          <span className="tiny">拖曳卡片到右側 AI 工作區可指定目標</span>
         </div>
       </div>
 
