@@ -324,3 +324,13 @@ MANGO-PI 的右側 AI 欄不同於一般無邊界對話框：
 
 ### 11.7 SSOT 同步紀律
 - 任何 Harness Router 實作、權限調整、Asset 影像工作、Layer 3 plan、UI route 管理器的變更，必須與本節同步更新；不得只在程式裡長出第二套規則或先做再回填。
+
+
+### 11.8 Stage 1 實作對應（2026-12-25）
+- Layer 0：`shared/harness-scope.ts` 已新增 `allowedTools`、`sourceScope`、`writeTarget`、Assets canonical scope（`assetId`／`roleIntent`／write target 驗證）、`visual-work → collab` 正規化、Asset 權限矩陣與 `scopeKey` 的 source/write target 材料。
+- Router Core：`core/runtime/assistant-harness-router.ts` 已實作嚴格 registry loader、profile matching、5 個第一版 profiles（`general-advisory`、`content-collab`、`config-assistant`、`visual-asset-workspace`、`visual-qa`）、內建 Layer 2 rules（`selected_asset_required`、`asset_capability_guard`、`pi_base_gate`、`checker_readonly`）、canonical fingerprint（SHA-256）與 explain/denied/warnings。
+- Registry：`registry/harness-router/tools.yaml` 與 `registry/harness-router/profiles/*.yaml`；tool id 與 profile 引用不完整時 fail closed。
+- API facts：`ui/api/harness-v2-routes.ts` 可由 `assetId` 解析 tenant 內資產成為 source scope，並由 server 驗證 `writeTarget` 事實；snapshot 帶 `allowed_tools`。
+- 過渡安全：`revise_asset`／`regenerate_asset`／`create_asset_variant`／`update_asset_metadata` 已加入型別與 Layer 0 能力表，但尚未實作執行器前，proposal validation 一律回 `ASSET_PROPOSAL_NOT_IMPLEMENTED`（501），不得假裝成功。
+- 測試：`tests/harness-router.test.ts`（Layer 0 Assets matrix、profile 選擇、Layer 2 capability/Pi gate、checker readonly、explicit profile fail closed、fingerprint canonical、property subset checks）；全量 50 files / 407 tests 通過。
+- 下一階段：Stage 2 responder/tool executor/prompt/apply binding 與 legacy v1 守門。

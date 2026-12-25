@@ -1,0 +1,43 @@
+schema_version: 1
+profile_revision: 1
+id: visual-asset-workspace
+name: 視覺資產工作區
+description: Assets + 美術設計：看圖、分析、修改、重生、建立新版本／variant、比較與版本血緣。
+priority: 90
+pages:
+  - assets
+roles:
+  - art-director
+modes:
+  - intel
+  - collab
+modules:
+  - asset-context
+  - image-generation
+  - visual-qa
+  - version-history
+  - lineage
+skills: []
+tools:
+  - inspect_asset
+  - compare_asset
+  - analyze_visual
+proposal_kinds:
+  - revise_asset
+  - regenerate_asset
+  - create_asset_variant
+  - update_asset_metadata
+prompt_modules:
+  - base-assistant
+  - scope-boundary
+  - asset-workspace-system
+  - brand-visual-rules
+constraints:
+  max_prompt_tokens: 16000
+  require_confirmation_for_mutation: true
+  no_destructive_overwrite: true
+layer2_rules:
+  - selected_asset_required
+  - asset_capability_guard
+  - pi_base_gate
+  - checker_readonly

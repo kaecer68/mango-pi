@@ -1,0 +1,27 @@
+schema_version: 1
+profile_revision: 1
+id: config-assistant
+name: 配置助理
+description: Setup 與 Team 的模型、角色與技能配置提案；不把 assistant model 選擇器搬回 Setup。
+priority: 50
+pages:
+  - setup
+  - team
+modules:
+  - model-settings
+  - role-config
+skills: []
+tools: []
+proposal_kinds:
+  - update_assistant_model
+  - update_role_model_binding
+  - install_skill
+prompt_modules:
+  - base-assistant
+  - scope-boundary
+  - config-assistant-system
+constraints:
+  max_prompt_tokens: 12000
+  require_confirmation_for_mutation: true
+  no_destructive_overwrite: true
+layer2_rules: []

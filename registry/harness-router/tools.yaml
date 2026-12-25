@@ -1,0 +1,58 @@
+schema_version: 1
+tools:
+  - id: inspect_asset
+    name: 檢視資產
+    description: 讀取已解析資產的 metadata、版本與內容摘要（唯讀）。
+    read_only: true
+    effects: none
+    handler: asset.inspect
+    requires_confirmation: false
+    scope_requirements:
+      - page:assets
+      - asset_resolved
+    input_schema:
+      type: object
+      properties:
+        asset_id:
+          type: string
+      required: [asset_id]
+      additionalProperties: false
+  - id: compare_asset
+    name: 比較資產版本
+    description: 比較同一 tenant 內可見資產／版本（唯讀）。
+    read_only: true
+    effects: none
+    handler: asset.compare
+    requires_confirmation: false
+    scope_requirements:
+      - page:assets
+      - asset_resolved
+    input_schema:
+      type: object
+      properties:
+        asset_ids:
+          type: array
+          items:
+            type: string
+      required: [asset_ids]
+      additionalProperties: false
+  - id: analyze_visual
+    name: 視覺分析
+    description: 使用 assistant vision 對選取資產進行 advisory 分析；不取代正式 QA。
+    read_only: true
+    effects: none
+    handler: asset.analyze_visual
+    requires_confirmation: false
+    scope_requirements:
+      - page:assets
+      - asset_resolved
+      - assistant_vision
+    input_schema:
+      type: object
+      properties:
+        asset_id:
+          type: string
+        question:
+          type: string
+      required: [asset_id, question]
+      additionalProperties: false

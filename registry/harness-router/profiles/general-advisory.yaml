@@ -1,0 +1,19 @@
+schema_version: 1
+profile_revision: 1
+id: general-advisory
+name: 一般顧問
+description: 沒有專屬工作模式時的安全唯讀 fallback；不提供任何 mutation。
+priority: 0
+modules:
+  - safe-advisory
+skills: []
+tools: []
+proposal_kinds: []
+prompt_modules:
+  - base-assistant
+  - scope-boundary
+constraints:
+  max_prompt_tokens: 8000
+  require_confirmation_for_mutation: true
+  no_destructive_overwrite: true
+layer2_rules: []

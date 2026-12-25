@@ -1,0 +1,32 @@
+schema_version: 1
+profile_revision: 1
+id: content-collab
+name: 文字與情報協作
+description: 既有文字、情報回填與文案修訂 proposal 的工作模式。
+priority: 40
+pages:
+  - home
+  - target
+  - workflow
+  - verify
+  - campaign
+modules:
+  - existing-proposals
+  - harness-context
+skills: []
+tools: []
+proposal_kinds:
+  - backfill_market_gap
+  - backfill_pain_stakes
+  - backfill_objection
+  - normalize_creative_brief
+  - route_s3_traffic
+  - update_s4_copy
+prompt_modules:
+  - base-assistant
+  - scope-boundary
+constraints:
+  max_prompt_tokens: 12000
+  require_confirmation_for_mutation: true
+  no_destructive_overwrite: true
+layer2_rules: []

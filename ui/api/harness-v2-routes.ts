@@ -33,6 +33,7 @@ import {
   type HarnessProposalKind,
   type HarnessScopeFacts,
   type HarnessScopeInput,
+  type HarnessWriteTargetInput,
   type ResolvedHarnessScope,
 } from "../../shared/harness-scope";
 import { loadMktConfig } from "../../core/runtime/agent-factory";
@@ -40,6 +41,7 @@ import { peekAssistantModelBinding } from "../../core/runtime/model-binding";
 import { buildProviderCenterSnapshot, updateModelSlots } from "../../core/runtime/model-catalog";
 import { normalizeModelBinding } from "../../shared/model-binding";
 import { loadEffectivePipeline, loadEffectiveRoleProfile } from "../../core/engine/override-resolver";
+import { CatalogDb } from "../../core/db/catalog-db";
 import { resolveEffectiveHarness } from "../../core/runtime/harness-assembler";
 import { sha256Text } from "../../core/runtime/yaml-guard";
 import { unifiedDiff } from "../../core/runtime/unified-diff";
@@ -200,6 +202,57 @@ function gatherScopeFacts(deps: ApiDeps, input: HarnessScopeInput): GatheredFact
     } catch {
       // 保持 stage facts 為 null → target 維持 advisory-only
     }
+  }
+
+  const assetId = input.assetId?.trim();
+  if (assetId) {
+    const numericId = Number(assetId);
+    if (!Number.isInteger(numericId) || numericId <= 0) {
+      facts.asset = null;
+    } else {
+      let db: CatalogDb | null = null;
+      try {
+        db = CatalogDb.open(tenantDir);
+        const asset = db.getAssetById(numericId);
+        facts.asset = asset
+          ? {
+              id: String(asset.id),
+              tenant: asset.tenant_id,
+              brand: asset.brand_id ?? null,
+              campaignId: asset.campaign_id ?? null,
+              sha256: asset.sha256,
+              visible: asset.tenant_id === input.tenant,
+            }
+          : null;
+      } catch {
+        facts.asset = null;
+      } finally {
+        db?.close();
+      }
+    }
+  }
+  if (input.writeTarget) {
+    const wtTenant = input.writeTarget.tenant?.trim() || input.tenant;
+    const wtBrand = input.writeTarget.brand?.trim() || "";
+    const wtCampaign = input.writeTarget.campaignId?.trim() || "";
+    const wtBrandDir = wtBrand ? path.join(tenantDir, "brands", wtBrand) : "";
+    const wtTenantExists = fs.existsSync(path.join(tenantDir, "tenant.yaml"));
+    const wtBrandExists = Boolean(wtBrandDir) && fs.existsSync(path.join(wtBrandDir, "brand.yaml"));
+    const wtCampaignExists =
+      Boolean(wtBrandDir) &&
+      Boolean(wtCampaign) &&
+      fs.existsSync(
+        path.join(campaignDirOf(deps, wtTenant, wtBrand, wtCampaign), "campaign_state.json"),
+      );
+    facts.writeTarget = {
+      tenant: wtTenant,
+      brand: wtBrand,
+      campaignId: wtCampaign,
+      tenantExists: wtTenantExists,
+      brandExists: wtBrandExists,
+      campaignExists: wtCampaignExists,
+      authorized: wtTenant === input.tenant,
+    };
   }
 
   const workflowId = (input.workflowId ?? input.pipelineId)?.trim();
@@ -470,6 +523,7 @@ function buildV2Snapshot(deps: ApiDeps, scope: ResolvedHarnessScope, facts: Gath
     ...(activeHarnessPreset ? { active_harness_preset: activeHarnessPreset } : {}),
     ...(harnessScope ? { harness_scope: harnessScope } : {}),
     ...(enabledCapabilities ? { enabled_capabilities: enabledCapabilities } : {}),
+    allowed_tools: scope.allowedTools,
     allowed_proposal_kinds: scope.allowedProposalKinds,
     available_actions: scope.availableActions,
     advisory_only: scope.advisoryOnly,
@@ -496,6 +550,19 @@ function requireSourceScope(body: Record<string, unknown>): Record<string, unkno
   return sourceScope;
 }
 
+function readWriteTarget(raw: unknown): HarnessWriteTargetInput | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const tenant = pickString(raw.tenant, raw.tenantId, raw.tenant_id);
+  const brand = pickString(raw.brand, raw.brandId, raw.brand_id);
+  const campaignId = pickString(raw.campaignId, raw.campaign_id, raw.campId);
+  if (!tenant && !brand && !campaignId) return undefined;
+  return {
+    ...(tenant ? { tenant } : {}),
+    ...(brand ? { brand } : {}),
+    ...(campaignId ? { campaignId } : {}),
+  };
+}
+
 function readScopeInput(body: Record<string, unknown>): HarnessScopeInput {
   const input: HarnessScopeInput = {
     tenant: typeof body.tenant === "string" ? body.tenant : "",
@@ -513,6 +580,10 @@ function readScopeInput(body: Record<string, unknown>): HarnessScopeInput {
   if (workflowId) input.workflowId = workflowId;
   const mode = pickString(body.mode);
   if (mode) input.mode = mode;
+  const assetId = pickString(body.assetId, body.asset_id);
+  if (assetId) input.assetId = assetId;
+  const writeTarget = readWriteTarget(body.writeTarget);
+  if (writeTarget) input.writeTarget = writeTarget;
   return input;
 }
 
@@ -547,6 +618,10 @@ const PAYLOAD_KEYS: Record<HarnessProposalKind, readonly string[]> = {
   install_skill: ["slug", "skill_md"],
   update_assistant_model: ["provider", "model", "thinking", "max_tokens", "expected_sha256"],
   update_role_model_binding: ["provider", "model", "thinking", "max_tokens", "expected_sha256"],
+  revise_asset: ["asset_id", "version_id", "expected_sha256", "instructions", "adapter_id", "model", "width", "height", "cost_cap_usd", "currency"],
+  regenerate_asset: ["asset_id", "version_id", "expected_sha256", "generator_spec", "adapter_id", "model", "width", "height", "variant_count", "max_generation_calls", "max_qa_calls", "cost_cap_usd", "currency"],
+  create_asset_variant: ["asset_id", "version_id", "expected_sha256", "aspect_ratio", "width", "height", "instructions", "adapter_id", "model", "cost_cap_usd", "currency"],
+  update_asset_metadata: ["asset_id", "version_id", "expected_sha256", "labels", "note", "links"],
 };
 
 const ARTIFACT_BY_KIND: Partial<Record<HarnessProposalKind, readonly string[]>> = {
@@ -681,6 +756,15 @@ function validateKindPayload(kind: HarnessProposalKind, payload: Record<string, 
       }
       return;
     }
+    case "revise_asset":
+    case "regenerate_asset":
+    case "create_asset_variant":
+    case "update_asset_metadata":
+      throw apiError(
+        501,
+        "Assets 影像／版本 proposal 尚未接入執行器（Stage 4）；不得假裝成功",
+        "ASSET_PROPOSAL_NOT_IMPLEMENTED",
+      );
     default:
       throw apiError(400, `不支援的 proposal.kind：${kind}`, "INVALID_BODY");
   }
@@ -1473,6 +1557,14 @@ export function registerHarnessV2Routes(app: Hono, deps: ApiDeps): void {
     if (workflowId) input.workflowId = workflowId;
     const mode = pickString(query.mode);
     if (mode) input.mode = mode;
+    const assetId = pickString(query.assetId, query.asset_id);
+    if (assetId) input.assetId = assetId;
+    const queryWriteTarget = readWriteTarget({
+      tenant: pickString(query.writeTargetTenant, query.write_target_tenant),
+      brand: pickString(query.writeTargetBrand, query.write_target_brand),
+      campaignId: pickString(query.writeTargetCampaignId, query.write_target_campaign_id),
+    });
+    if (queryWriteTarget) input.writeTarget = queryWriteTarget;
 
     let resolved: ReturnType<typeof resolveScopeForRequest>;
     try {

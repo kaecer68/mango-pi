@@ -54,7 +54,11 @@ export type HarnessProposalKind =
   | "update_s4_copy"
   | "install_skill"
   | "update_assistant_model"
-  | "update_role_model_binding";
+  | "update_role_model_binding"
+  | "revise_asset"
+  | "regenerate_asset"
+  | "create_asset_variant"
+  | "update_asset_metadata";
 
 export const HARNESS_PROPOSAL_KINDS: readonly HarnessProposalKind[] = [
   "backfill_market_gap",
@@ -66,7 +70,32 @@ export const HARNESS_PROPOSAL_KINDS: readonly HarnessProposalKind[] = [
   "install_skill",
   "update_assistant_model",
   "update_role_model_binding",
+  "revise_asset",
+  "regenerate_asset",
+  "create_asset_variant",
+  "update_asset_metadata",
 ];
+
+export const HARNESS_TOOL_IDS = [
+  "inspect_asset",
+  "compare_asset",
+  "analyze_visual",
+] as const;
+
+export type HarnessToolId = (typeof HARNESS_TOOL_IDS)[number];
+
+export const HARNESS_ASSET_PROPOSAL_KINDS: readonly HarnessProposalKind[] = [
+  "revise_asset",
+  "regenerate_asset",
+  "create_asset_variant",
+  "update_asset_metadata",
+];
+
+/** canonical assistant mode：visual-work 正規化為 collab（在 scopeKey/fingerprint 之前）。 */
+export function normalizeHarnessMode(value: string | undefined | null): string {
+  const normalized = typeof value === "string" && value.trim() ? value.trim() : "intel";
+  return normalized === "visual-work" ? "collab" : normalized;
+}
 
 export type HarnessPageKey =
   | "home"
@@ -131,6 +160,53 @@ export interface HarnessScopeInput {
   workflowId?: string | undefined;
   pipelineId?: string | undefined;
   mode?: string | undefined;
+  /** Assets 頁選取的資產 id（server 由 asset id 補齊 source scope）。 */
+  assetId?: string | undefined;
+  /** Assets mutation 的寫入目標；未指定時 mutation 不開放。 */
+  writeTarget?: HarnessWriteTargetInput | undefined;
+}
+
+export interface HarnessWriteTargetInput {
+  tenant?: string | undefined;
+  brand?: string | undefined;
+  campaignId?: string | undefined;
+}
+
+export interface HarnessAssetScopeFact {
+  id: string;
+  tenant: string;
+  brand: string | null;
+  campaignId: string | null;
+  versionId?: string | undefined;
+  versionNumber?: number | undefined;
+  sha256?: string | null;
+  visible: boolean;
+}
+
+export interface HarnessWriteTargetFact {
+  tenant: string;
+  brand: string;
+  campaignId: string;
+  tenantExists: boolean;
+  brandExists: boolean;
+  campaignExists: boolean;
+  authorized: boolean;
+}
+
+export interface HarnessSourceScope {
+  tenantId: string;
+  brandId?: string | undefined;
+  campaignId?: string | undefined;
+  assetId?: string | undefined;
+  versionId?: string | undefined;
+  versionNumber?: number | undefined;
+  sha256?: string | null;
+}
+
+export interface HarnessWriteTarget {
+  tenantId: string;
+  brandId: string;
+  campaignId: string;
 }
 
 /** server 由磁碟狀態收集的事實（resolver 不自己讀檔）。 */
@@ -149,6 +225,10 @@ export interface HarnessScopeFacts {
   workflowExists?: boolean;
   /** role profile 自訂的 model alias（requested 顯示用）。 */
   roleModelAlias?: string | null;
+  /** Assets：由 assetId 解析的資產事實（不可見／不存在由 resolver 拒絕）。 */
+  asset?: HarnessAssetScopeFact | null;
+  /** Assets mutation 的 write_target 事實（由 server 驗證是否存在與授權）。 */
+  writeTarget?: HarnessWriteTargetFact | null;
 }
 
 export type HarnessActorType = "workspace" | "role" | "virtual";
@@ -167,6 +247,12 @@ export interface ResolvedHarnessScope {
   actorType: HarnessActorType;
   mode: string;
   workflowId: string | null;
+  /** 唯讀來源範圍（asset 已解析時含 asset/version/hash）。 */
+  sourceScope: HarnessSourceScope;
+  /** mutation 寫入目標；未指定時 undefined（mutation 不得開放）。 */
+  writeTarget?: HarnessWriteTarget;
+  /** 此 scope 允許的 tools 上限（Layer 0；Router 只能收窄）。 */
+  allowedTools: HarnessToolId[];
   /** 此 scope 允許的 proposal kinds（advisory-only → []）。server 唯一能力表。 */
   allowedProposalKinds: HarnessProposalKind[];
   /** UI 可用動作（與 active_skills 分離，不得混稱 tools）。 */
@@ -203,6 +289,8 @@ export function resolveAllowedProposalKinds(input: {
   mode: string;
   roleIsChecker: boolean;
   campaignId?: string | null;
+  assetResolved?: boolean;
+  writeTargetResolved?: boolean;
 }): HarnessProposalKind[] {
   const { page, stageId, roleId, mode, roleIsChecker } = input;
   const campaignId = input.campaignId ?? null;
@@ -216,6 +304,18 @@ export function resolveAllowedProposalKinds(input: {
       : configKinds;
   }
   if (page === "setup") return configKinds;
+  if (page === "assets") {
+    if (
+      roleIsChecker ||
+      !input.assetResolved ||
+      !input.writeTargetResolved ||
+      roleId !== "art-director" ||
+      mode !== "collab"
+    ) {
+      return [];
+    }
+    return [...HARNESS_ASSET_PROPOSAL_KINDS];
+  }
   if (page === "target") {
     // 需有 campaign（apply target 需要 campaignId）且 stage 解析為 S1A_PM_MACRO；
     // 非 pm-macro 一律 []（honest boundary）。
@@ -241,6 +341,22 @@ export function resolveAllowedProposalKinds(input: {
   return [];
 }
 
+export function resolveAllowedTools(input: {
+  page: HarnessPageKey;
+  roleId: string | null;
+  mode: string;
+  roleIsChecker: boolean;
+  assetResolved?: boolean;
+  writeTargetResolved?: boolean;
+}): HarnessToolId[] {
+  if (input.page !== "assets" || !input.assetResolved) return [];
+  const tools: HarnessToolId[] = ["inspect_asset", "compare_asset"];
+  if (input.roleId === "art-director" || input.roleId === "reviewers/vlm-visual-qa") {
+    tools.push("analyze_visual");
+  }
+  return tools;
+}
+
 export interface ResolveScopeOptions {
   roleIsChecker?: boolean;
   /** config 預設 model alias（mkt.config defaults.model_alias）。 */
@@ -256,7 +372,7 @@ export function resolveHarnessScope(
   facts: HarnessScopeFacts,
   options: ResolveScopeOptions = {},
 ): ResolvedHarnessScope {
-  const mode = typeof input.mode === "string" && input.mode.trim() ? input.mode.trim() : "intel";
+  const mode = normalizeHarnessMode(input.mode);
   const page = resolvePageKeyFromPathname(input.page);
   if (!page) {
     fail(400, `無法由 pathname 判定工作範圍：${String(input.page)}`, "INVALID_PAGE");
@@ -270,7 +386,7 @@ export function resolveHarnessScope(
     fail(404, `找不到租戶：${tenant}`, "NOT_FOUND");
   }
 
-  const brand = typeof input.brand === "string" && input.brand.trim() ? input.brand.trim() : null;
+  let brand = typeof input.brand === "string" && input.brand.trim() ? input.brand.trim() : null;
   const brandNeeded = BRAND_REQUIRED_PAGES.includes(page);
   if (brandNeeded && !brand) {
     fail(400, `頁面 ${page} 需要 brand`, "BRAND_REQUIRED");
@@ -279,9 +395,61 @@ export function resolveHarnessScope(
     fail(404, `找不到品牌：${tenant}/${brand ?? ""}`, "NOT_FOUND");
   }
 
-  const campaignId =
+  // Assets canonical scope：server 用 assetId 解析 source scope；不可見／不存在一律 fail closed。
+  let assetFact: HarnessAssetScopeFact | null = null;
+  if (page === "assets" && input.assetId?.trim()) {
+    const requestedAssetId = input.assetId.trim();
+    const fact = facts.asset;
+    if (
+      !fact ||
+      fact.id !== requestedAssetId ||
+      !fact.visible ||
+      fact.tenant !== tenant
+    ) {
+      fail(404, `找不到或無權限的資產：${requestedAssetId}`, "NOT_FOUND");
+    }
+    assetFact = fact;
+  }
+
+  // write_target 是 mutation 授權的一部分：未指定時允許唯讀，mutation 在 Layer 0 直接不開放。
+  let writeTarget: HarnessWriteTarget | undefined;
+  const rawWriteTarget = input.writeTarget;
+  if (
+    rawWriteTarget &&
+    (rawWriteTarget.tenant?.trim() ||
+      rawWriteTarget.brand?.trim() ||
+      rawWriteTarget.campaignId?.trim())
+  ) {
+    const wtTenant = rawWriteTarget.tenant?.trim() || tenant;
+    const wtBrand = rawWriteTarget.brand?.trim() || "";
+    const wtCampaign = rawWriteTarget.campaignId?.trim() || "";
+    const fact = facts.writeTarget;
+    if (
+      wtTenant !== tenant ||
+      !wtBrand ||
+      !wtCampaign ||
+      !fact ||
+      fact.tenant !== wtTenant ||
+      fact.brand !== wtBrand ||
+      fact.campaignId !== wtCampaign ||
+      !fact.tenantExists ||
+      !fact.brandExists ||
+      !fact.campaignExists ||
+      !fact.authorized
+    ) {
+      fail(404, "找不到或無權限的寫入目標", "WRITE_TARGET_NOT_FOUND");
+    }
+    writeTarget = { tenantId: wtTenant, brandId: wtBrand, campaignId: wtCampaign };
+  }
+
+  let campaignId =
     typeof input.campaignId === "string" && input.campaignId.trim() ? input.campaignId.trim() : null;
-  if (campaignId && facts.campaignExists === false) {
+  if (page === "assets" && assetFact) {
+    // Assets 的 source scope 由 asset 決定；不得用 Top Bar campaign 代替。
+    brand = assetFact.brand;
+    campaignId = assetFact.campaignId;
+  }
+  if (page !== "assets" && campaignId && facts.campaignExists === false) {
     fail(404, `找不到 campaign：${tenant}/${brand ?? "-"}/${campaignId}`, "NOT_FOUND");
   }
 
@@ -311,6 +479,9 @@ export function resolveHarnessScope(
     typeof input.roleIntent === "string" && input.roleIntent.trim() ? input.roleIntent.trim() : null;
   if (roleIntent && facts.roleIntentExists === false) {
     fail(404, `找不到角色：${roleIntent}`, "NOT_FOUND");
+  }
+  if (page === "assets" && roleIntent && VIRTUAL_ACTOR_ROLE_IDS.includes(roleIntent)) {
+    fail(400, "Assets 不接受 virtual executor 作為 roleIntent", "INVALID_ROLE");
   }
 
   // ── page 規則（§1）：resolve actor ──────────────────────────────
@@ -354,6 +525,8 @@ export function resolveHarnessScope(
       break;
     }
     case "assets":
+      roleId = roleIntent;
+      break;
     case "setup":
       roleId = null;
       break;
@@ -367,6 +540,14 @@ export function resolveHarnessScope(
   const actorType: HarnessActorType =
     isVirtualStage ? "virtual" : roleId === null ? "workspace" : "role";
 
+  const allowedTools = resolveAllowedTools({
+    page,
+    roleId,
+    mode,
+    roleIsChecker,
+    assetResolved: assetFact !== null,
+    writeTargetResolved: Boolean(writeTarget),
+  });
   const allowedProposalKinds = resolveAllowedProposalKinds({
     page,
     stageId: resolvedStageId,
@@ -374,8 +555,26 @@ export function resolveHarnessScope(
     mode,
     roleIsChecker,
     campaignId,
+    assetResolved: assetFact !== null,
+    writeTargetResolved: Boolean(writeTarget),
   });
   const advisoryOnly = allowedProposalKinds.length === 0;
+
+  const sourceScope: HarnessSourceScope = {
+    tenantId: tenant,
+    ...(brand ? { brandId: brand } : {}),
+    ...(campaignId ? { campaignId } : {}),
+    ...(assetFact
+      ? {
+          assetId: assetFact.id,
+          ...(assetFact.versionId ? { versionId: assetFact.versionId } : {}),
+          ...(assetFact.versionNumber !== undefined
+            ? { versionNumber: assetFact.versionNumber }
+            : {}),
+          ...(assetFact.sha256 !== undefined ? { sha256: assetFact.sha256 } : {}),
+        }
+      : {}),
+  };
 
   const stageAlias = resolvedStageId ? (facts.stage?.modelAlias ?? null) : null;
   const pipelineAlias = facts.pipelineDefaultModelAlias ?? null;
@@ -393,7 +592,7 @@ export function resolveHarnessScope(
           ? "config"
           : "default";
 
-  const scopeKey = [
+  const scopeParts = [
     tenant,
     brand ?? "-",
     page,
@@ -402,7 +601,14 @@ export function resolveHarnessScope(
     roleId ?? "-",
     normalizedWorkflowId ?? "-",
     mode,
-  ].join("|");
+  ];
+  if (page === "assets") {
+    scopeParts.push(
+      `src:${sourceScope.tenantId}:${sourceScope.brandId ?? "-"}:${sourceScope.campaignId ?? "-"}:${sourceScope.assetId ?? "-"}:${sourceScope.versionId ?? "-"}:${sourceScope.sha256 ?? "-"}`,
+      `wr:${writeTarget ? `${writeTarget.tenantId}:${writeTarget.brandId}:${writeTarget.campaignId}` : "-"}`,
+    );
+  }
+  const scopeKey = scopeParts.join("|");
 
   return {
     scopeVersion: HARNESS_SCOPE_VERSION,
@@ -416,6 +622,9 @@ export function resolveHarnessScope(
     actorType,
     mode,
     workflowId: normalizedWorkflowId,
+    sourceScope,
+    ...(writeTarget ? { writeTarget } : {}),
+    allowedTools,
     allowedProposalKinds,
     availableActions: [...allowedProposalKinds],
     advisoryOnly,

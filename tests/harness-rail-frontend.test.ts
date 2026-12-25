@@ -28,6 +28,7 @@ function scope(overrides: Partial<HarnessScopeV2> = {}): HarnessScopeV2 {
     actorType: "role",
     mode: "collab",
     workflowId: null,
+    allowedTools: [],
     allowedProposalKinds: ["install_skill"],
     availableActions: ["install_skill"],
     advisoryOnly: false,

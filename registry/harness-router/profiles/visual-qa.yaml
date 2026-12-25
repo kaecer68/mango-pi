@@ -1,0 +1,36 @@
+schema_version: 1
+profile_revision: 1
+id: visual-qa
+name: 視覺品檢
+description: 正式視覺品檢讀取模式；使用 checker 的明確 vision model binding，不提供資產 mutation。
+priority: 100
+pages:
+  - assets
+roles:
+  - reviewers/vlm-visual-qa
+modes:
+  - intel
+  - collab
+modules:
+  - asset-context
+  - visual-qa
+skills: []
+tools:
+  - inspect_asset
+  - compare_asset
+  - analyze_visual
+proposal_kinds: []
+prompt_modules:
+  - base-assistant
+  - scope-boundary
+  - asset-qa-system
+  - brand-visual-rules
+constraints:
+  max_prompt_tokens: 12000
+  require_confirmation_for_mutation: true
+  no_destructive_overwrite: true
+layer2_rules:
+  - selected_asset_required
+  - asset_capability_guard
+  - pi_base_gate
+  - checker_readonly

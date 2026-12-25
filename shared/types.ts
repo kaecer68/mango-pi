@@ -1659,6 +1659,10 @@ import type {
   HarnessActorType,
   HarnessPageKey,
   HarnessProposalKind,
+  HarnessSourceScope,
+  HarnessToolId,
+  HarnessWriteTarget,
+  HarnessWriteTargetInput,
   ModelAliasSource,
 } from "./harness-scope";
 
@@ -1672,6 +1676,8 @@ export interface HarnessScopeInputV2 {
   roleIntent?: string;
   workflowId?: string;
   mode?: string;
+  assetId?: string;
+  writeTarget?: HarnessWriteTargetInput;
 }
 
 export interface HarnessScopeV2 {
@@ -1686,6 +1692,9 @@ export interface HarnessScopeV2 {
   actorType: HarnessActorType;
   mode: string;
   workflowId: string | null;
+  sourceScope?: HarnessSourceScope;
+  writeTarget?: HarnessWriteTarget;
+  allowedTools: HarnessToolId[];
   allowedProposalKinds: HarnessProposalKind[];
   availableActions: string[];
   advisoryOnly: boolean;
@@ -1805,6 +1814,7 @@ export interface HarnessSnapshotV2 {
   active_harness_preset?: string;
   harness_scope?: "engine" | "tenant" | "brand" | "campaign";
   enabled_capabilities?: string[];
+  allowed_tools?: HarnessToolId[];
   allowed_proposal_kinds: HarnessProposalKind[];
   available_actions: string[];
   advisory_only: boolean;
@@ -1830,6 +1840,8 @@ export interface HarnessV2ChatRequest {
   roleIntent?: string;
   workflowId?: string;
   mode?: string;
+  assetId?: string;
+  writeTarget?: HarnessWriteTargetInput;
   message: string;
   /** 僅限 user/assistant 純文字；untrusted data，不參與授權或 apply。 */
   history?: Array<{ role: string; content: string }>;
@@ -1861,6 +1873,8 @@ export interface HarnessV2ApplyRequest {
   workflowId?: string;
   /** 與 chat/context 相同的 mode（scopeKey 含 mode；不得省略成預設 intel）。 */
   mode?: string;
+  assetId?: string;
+  writeTarget?: HarnessWriteTargetInput;
   sourceScope: HarnessScopeV2;
   contextKey?: string;
   /** server 於 chat 核發；同 process 重試同 proposalId 回同結果。 */
