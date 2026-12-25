@@ -513,4 +513,77 @@ describe("Stage 2/4A 驗收修正：安全段不截斷與真正 tool loop", () =
     expect(result.reply).toBe("已檢查 asset 7");
     expect(handle.stats.calls).toBe(1); // 一個 responder 呼叫內含 tool round-trip
   });
+
+  it("analyze_visual tool result 會帶 image attachment 進入下一輪 provider context", async () => {
+    const seenContexts: any[] = [];
+    const complete: CompleteFn = async (_model, context) => {
+      seenContexts.push(context);
+      if (seenContexts.length === 1) {
+        return {
+          role: "assistant",
+          content: [
+            {
+              type: "toolCall",
+              id: "call-img",
+              name: "analyze_visual",
+              arguments: { asset_id: "9", question: "檢查構圖" },
+            },
+          ],
+          api: "openai-completions",
+          provider: "mock",
+          model: "mock",
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          stopReason: "toolUse",
+          timestamp: Date.now(),
+        } as any;
+      }
+      return runFake('{"reply":"圖片主體清楚"}') as any;
+    };
+    const handle = responderWithStubs({
+      env: { OPENAI_API_KEY: "sk-fake" },
+      completeImpl: complete,
+      maxCalls: 5,
+    });
+    const route = {
+      route_id: "route:visual-asset-workspace:img",
+      profile_id: "visual-asset-workspace",
+      profile_revision: 1,
+      profile_name: "視覺資產工作區",
+      source: "auto",
+      scope_key: "scope",
+      layers: ["scope", "profile", "context"],
+      advisory_only: false,
+      modules: ["asset-context"],
+      skills: [],
+      tools: ["analyze_visual"],
+      proposal_kinds: [],
+      prompt_modules: ["base-assistant", "scope-boundary"],
+      constraints: {
+        max_prompt_tokens: 12000,
+        require_confirmation_for_mutation: true,
+        no_destructive_overwrite: true,
+      },
+      explain: [],
+      warnings: [],
+      denied: [],
+      fingerprint: "e".repeat(64),
+    } as any;
+    const result = await handle.responder(
+      inputStub({
+        harness_route: route,
+        tool_executor: async () => ({
+          result: { asset_id: "9", media_type: "image/png", sha256: "abc" },
+          attachments: [{ mimeType: "image/png", data: "aGVsbG8=" }],
+        }),
+      }),
+    );
+    const toolResult = seenContexts[1].messages.find((m: any) => m.role === "toolResult");
+    expect(toolResult?.content?.[0]?.text).toContain("image/png");
+    expect(toolResult?.content?.[1]).toMatchObject({
+      type: "image",
+      mimeType: "image/png",
+      data: "aGVsbG8=",
+    });
+    expect(result.reply).toBe("圖片主體清楚");
+  });
 });

@@ -2144,7 +2144,9 @@ export function registerHarnessV2Routes(app: Hono, deps: ApiDeps): void {
               args: call.arguments,
               tenantsRoot: deps.tenantsRoot,
             });
-            return result.result;
+            return result.attachments
+              ? { result: result.result, attachments: result.attachments }
+              : result.result;
           },
         });
         const record = isPlainObject(responded) ? responded : {};

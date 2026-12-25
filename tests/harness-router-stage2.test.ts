@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -178,7 +179,47 @@ describe("Stage 2：server-side assistant tools", () => {
         args: { asset_id: String(id1), question: "這張圖如何？" },
         tenantsRoot: temp.tenantsRoot,
       }),
-    ).rejects.toMatchObject({ code: "ASSISTANT_TOOL_NOT_IMPLEMENTED" });
+    ).rejects.toMatchObject({ code: "ASSET_FILE_MISSING" });
+  });
+
+  it("analyze_visual 讀目前版本圖片、驗 sha，回傳 image attachment 且不露 file_path", async () => {
+    const temp = makeTempTenantsCopy();
+    cleanups.push(temp.cleanup);
+    const tenantDir = path.join(temp.tenantsRoot, "demo-tenant");
+    const bytes = Buffer.from("fake-png-bytes-for-analyze-visual");
+    const sha = crypto.createHash("sha256").update(bytes).digest("hex");
+    const assetDir = path.join(tenantDir, "assets");
+    fs.mkdirSync(assetDir, { recursive: true });
+    fs.writeFileSync(path.join(assetDir, "test.png"), bytes);
+    const id = insertAsset(tenantDir, sha);
+    const scope = assetScope(String(id));
+    const route = resolveAssistantHarnessRoute({ scope, registry, context: fullContext });
+    expect(route.tools).toContain("analyze_visual");
+    const analyzed = await executeAssistantTool({
+      route,
+      tool: "analyze_visual",
+      args: { asset_id: String(id), question: "這張圖如何？" },
+      tenantsRoot: temp.tenantsRoot,
+    });
+    expect(analyzed.ok).toBe(true);
+    expect(analyzed.result.asset_id).toBe(String(id));
+    expect(analyzed.result.sha256).toBe(sha);
+    expect(analyzed.result.question).toBe("這張圖如何？");
+    expect(analyzed.result.file_path).toBeUndefined();
+    expect(analyzed.attachments).toHaveLength(1);
+    expect(analyzed.attachments?.[0].mimeType).toBe("image/png");
+    expect(Buffer.from(analyzed.attachments![0].data, "base64").equals(bytes)).toBe(true);
+
+    // 篡改 current version 檔案 ⇒ 拒絕送出視覺分析。
+    fs.writeFileSync(path.join(assetDir, "test.png"), Buffer.from("tampered"));
+    await expect(
+      executeAssistantTool({
+        route,
+        tool: "analyze_visual",
+        args: { asset_id: String(id), question: "再分析" },
+        tenantsRoot: temp.tenantsRoot,
+      }),
+    ).rejects.toMatchObject({ code: "ASSET_HASH_MISMATCH" });
   });
 });
 

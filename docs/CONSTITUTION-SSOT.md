@@ -384,4 +384,12 @@ MANGO-PI 的右側 AI 欄不同於一般無邊界對話框：
 - Assets UI：選取 asset（美術設計 + collab + 同一 asset write target）後顯示 AI 影像工作面板；操作支援 revise／regenerate／variant；可設寬高、比例、variant 數、成本上限；先「預覽生成計畫」顯示來源版本/hash、adapter 能力、預估成本、取消/idempotency 限制，再按「確認並生成」；結果顯示 job 狀態／QA／converted versions；提供版本血緣列表與兩版本圖像比較。adapter 不支援的操作（例：沒有 image_edit 的 revise）由 server 明確拒絕，不偷換成 text-to-image。
 - 右側 Harness route 與 Assets 面板共用同一 asset write target（UI 選 asset 會同步 scope writeTarget），避免 route 顯示唯讀而面板可 mutation 的不一致。
 - 測試：`tests/asset-generation-api.test.ts` 覆蓋 plan 不呼叫 adapter、未確認不生成、成本重確認、commit draft version、原圖不變、lineage/versions API、舊 version stale、不支援 operation 拒絕；`scripts/harness-e2e.ts` Playwright 覆蓋 plan preview → 確認生成 → job committed → version lineage/compare UI；全量 53 files / 431 tests 通過。
-- 尚未完成（需業主/環境）：隔離真實 provider 影像生成冒煙（不進 CI；需要實際 provider 設定與明確同意）、人工 Before/After UAT；`analyze_visual` 真正圖片附件回覆仍待後續（目前 501）；asset chat proposal kinds 仍走專用 Assets 面板流程，未開放 legacy/v2 chat proposal 執行。
+- 新增 §11.14 `analyze_visual` 真正圖片附件：server 以目前 scope asset 的 current version 讀取 tenant 內圖片（realpath 邊界、MIME allowlist、6MB 上限、sha256 與版本紀錄一致才送出）；回傳 metadata + image attachment 給 responder tool result，provider vision 才能在下一輪真正看圖；不暴露 file_path。hash 不符回 `ASSET_HASH_MISMATCH`，不假裝分析。`harness-responder` 的 provider tool loop 會把 attachments 轉成 image content block。
+- 尚未完成（需業主/環境）：隔離真實 provider 影像生成冒煙（不進 CI；需要實際 provider 設定與明確同意）、人工 Before/After UAT；asset chat proposal kinds 仍走專用 Assets 面板流程，未開放 legacy/v2 chat proposal 執行。
+
+
+### 11.14 `analyze_visual` 圖片附件（2026-12-25）
+- 執行條件：route.tools 必須含 `analyze_visual`（Layer2 已依 assistant vision capability 決定）；asset id 必填或取 route scope assetId，且必須與 scope 一致（否則 `ASSET_NOT_IN_SCOPE`）。
+- server 只讀 CatalogDb current version 的圖片：tenant realpath 邊界、圖片 MIME allowlist（png/jpeg/webp/gif）、最大 6MB、讀出 bytes 後驗 sha256 等於版本紀錄；不符 fail closed（`ASSET_HASH_MISMATCH`）。
+- 回傳 result metadata（asset/version/sha/media_type/width/height/bytes/question，不露 file_path）與 `attachments: [{ mimeType, data(base64) }]`；responder 的 toolResult content 加入 `type: "image"` block 給 provider vision 模型，不會被持久化為一般文字。
+- 測試：`tests/harness-router-stage2.test.ts` 覆蓋成功附件、無檔 `ASSET_FILE_MISSING`、竄改 hash 拒絕；`tests/harness-responder.test.ts` 覆蓋 image block 進入下一輪 provider context。

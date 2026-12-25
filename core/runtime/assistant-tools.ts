@@ -3,8 +3,10 @@
  *
  * - 只有 route.tools 明確允許的 tool 才能執行。
  * - 前端不能傳 file_path / base64 / URL；server 以 asset id 查 CatalogDb。
- * - Stage 2 先實作唯讀 asset metadata tools；analyze_visual 的 image attachment 在 Stage 4。
+ * - 唯讀 asset metadata tools；analyze_visual 由 server 讀取 current version 並驗 hash，回傳 image attachment。
  */
+import crypto from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 import { CatalogDb, type AssetRecord } from "../db/catalog-db";
 import { HARNESS_TOOL_IDS, type HarnessToolId } from "../../shared/harness-scope";
@@ -29,10 +31,40 @@ export interface ExecuteAssistantToolInput {
   tenantsRoot: string;
 }
 
+export interface AssistantToolAttachment {
+  mimeType: string;
+  data: string;
+}
+
 export interface AssistantToolExecutionResult {
   ok: true;
   tool: HarnessToolId;
   result: Record<string, unknown>;
+  attachments?: AssistantToolAttachment[];
+}
+
+const VISUAL_ANALYSIS_MAX_BYTES = 6 * 1024 * 1024;
+const VISUAL_ANALYSIS_MIME_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+]);
+
+function resolveTenantFile(tenantDir: string, relPath: string): string {
+  const realRoot = fs.existsSync(tenantDir) ? fs.realpathSync(tenantDir) : path.resolve(tenantDir);
+  const candidate = path.resolve(realRoot, relPath);
+  if (candidate !== realRoot && !candidate.startsWith(realRoot + path.sep)) {
+    throw new AssistantToolError("ASSET_FILE_OUT_OF_SCOPE", "資產檔案路徑超出 tenant", 403);
+  }
+  if (!fs.existsSync(candidate)) {
+    throw new AssistantToolError("ASSET_FILE_MISSING", "找不到資產檔案", 404);
+  }
+  const realFile = fs.realpathSync(candidate);
+  if (realFile !== realRoot && !realFile.startsWith(realRoot + path.sep)) {
+    throw new AssistantToolError("ASSET_FILE_OUT_OF_SCOPE", "資產檔案路徑超出 tenant", 403);
+  }
+  return realFile;
 }
 
 function summarizeAsset(
@@ -165,11 +197,77 @@ export async function executeAssistantTool(
   }
   if (tool === "analyze_visual") {
     assertArgs(["asset_id", "assetId", "question"]);
-    throw new AssistantToolError(
-      "ASSISTANT_TOOL_NOT_IMPLEMENTED",
-      "analyze_visual 的 image attachment / vision 流程在 Stage 4 實作；目前不得假裝看圖或生成結果。",
-      501,
-    );
+    const assetId = requireAssetId(args.asset_id ?? args.assetId ?? route.source_scope?.assetId);
+    if (route.source_scope?.assetId && route.source_scope.assetId !== assetId) {
+      throw new AssistantToolError(
+        "ASSET_NOT_IN_SCOPE",
+        "analyze_visual 只能讀取目前 scope 解析的 asset；其他資產請先重新選取 scope",
+        403,
+      );
+    }
+    const rawQuestion = args.question;
+    if (rawQuestion !== undefined && typeof rawQuestion !== "string") {
+      throw new AssistantToolError("INVALID_TOOL_ARGS", "question 必須是字串");
+    }
+    const question =
+      typeof rawQuestion === "string" ? rawQuestion.trim().slice(0, 1000) : undefined;
+    const tenantDir = path.join(tenantsRoot, tenantId);
+    const db = openTenantCatalog(tenantsRoot, tenantId);
+    try {
+      const asset = loadVisibleAsset(db, tenantId, assetId);
+      const version = db.getCurrentAssetVersion(asset.id);
+      if (!version) {
+        throw new AssistantToolError("ASSET_VERSION_NOT_FOUND", "資產沒有可分析的版本", 404);
+      }
+      if (!VISUAL_ANALYSIS_MIME_TYPES.has(version.media_type)) {
+        throw new AssistantToolError(
+          "UNSUPPORTED_MEDIA_TYPE",
+          `analyze_visual 只支援圖片，收到 ${version.media_type}`,
+          415,
+        );
+      }
+      const filePath = resolveTenantFile(tenantDir, version.file_path);
+      const stat = fs.statSync(filePath);
+      if (stat.size > VISUAL_ANALYSIS_MAX_BYTES) {
+        throw new AssistantToolError(
+          "ASSET_FILE_TOO_LARGE",
+          `圖片超過 analyze_visual 上限（${VISUAL_ANALYSIS_MAX_BYTES} bytes）`,
+          413,
+        );
+      }
+      const bytes = fs.readFileSync(filePath);
+      const actualSha = crypto.createHash("sha256").update(bytes).digest("hex");
+      if (version.sha256 && actualSha !== version.sha256) {
+        throw new AssistantToolError(
+          "ASSET_HASH_MISMATCH",
+          "目前版本檔案 hash 與版本紀錄不一致，拒絕送出視覺分析",
+          409,
+        );
+      }
+      return {
+        ok: true,
+        tool,
+        result: {
+          asset_id: String(asset.id),
+          version_id: version.version_id,
+          version_number: version.version_number,
+          sha256: actualSha,
+          media_type: version.media_type,
+          width: version.width,
+          height: version.height,
+          bytes: bytes.length,
+          ...(question ? { question } : {}),
+        },
+        attachments: [
+          {
+            mimeType: version.media_type,
+            data: bytes.toString("base64"),
+          },
+        ],
+      };
+    } finally {
+      db.close();
+    }
   }
   throw new AssistantToolError("ASSISTANT_TOOL_NOT_IMPLEMENTED", `tool ${tool} 尚未實作`, 501);
 }
@@ -199,7 +297,7 @@ export function assistantProviderTools(toolIds: HarnessToolId[]) {
   if (toolIds.includes("analyze_visual")) {
     defs.push({
       name: "analyze_visual",
-      description: "視覺分析目前資產；Stage 4A 尚未接上 image attachment 前會明確回報未實作。",
+      description: "視覺分析目前 scope 的資產；server 會把目前版本的圖片附件交給具 vision 能力的模型。",
       parameters: Type.Object({
         asset_id: Type.Optional(Type.String()),
         question: Type.Optional(Type.String()),

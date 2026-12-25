@@ -507,15 +507,42 @@ export function createHarnessResponder(
           continue;
         }
         try {
-          const result = await input.tool_executor({
+          const rawResult = await input.tool_executor({
             name: call.name,
             arguments: (call.arguments ?? {}) as Record<string, unknown>,
           });
+          const structured =
+            rawResult && typeof rawResult === "object" && Array.isArray((rawResult as any).attachments)
+              ? (rawResult as {
+                  result?: unknown;
+                  attachments: Array<{ mimeType?: unknown; data?: unknown }>;
+                })
+              : null;
+          const result = structured ? structured.result ?? null : rawResult ?? null;
+          const toolContent: Array<Record<string, unknown>> = [
+            { type: "text", text: JSON.stringify(result) },
+          ];
+          if (structured) {
+            for (const attachment of structured.attachments) {
+              if (
+                typeof attachment?.data === "string" &&
+                attachment.data &&
+                typeof attachment?.mimeType === "string" &&
+                attachment.mimeType.startsWith("image/")
+              ) {
+                toolContent.push({
+                  type: "image",
+                  data: attachment.data,
+                  mimeType: attachment.mimeType,
+                });
+              }
+            }
+          }
           messages.push({
             role: "toolResult",
             toolCallId: call.id,
             toolName: call.name,
-            content: [{ type: "text", text: JSON.stringify(result ?? null) }],
+            content: toolContent as any,
             isError: false,
             timestamp: Date.now(),
           });
