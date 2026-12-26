@@ -1,0 +1,247 @@
+{
+  "schema": 1,
+  "description": "真舊 v2 client 全頁 DTO fixture（H1／H11／H12）：舊必填欄位逐欄存在，bot/models 只 additive。",
+  "pages": [
+    {
+      "key": "home_workspace",
+      "query": {
+        "tenant": "demo-tenant",
+        "brand": "nordic-roast",
+        "page": "/home"
+      },
+      "expect": {
+        "page": "home",
+        "actorType": "workspace",
+        "roleId": null,
+        "tenant": "demo-tenant",
+        "brand": "nordic-roast"
+      }
+    },
+    {
+      "key": "team_copywriter",
+      "query": {
+        "tenant": "demo-tenant",
+        "brand": "nordic-roast",
+        "page": "/team",
+        "roleIntent": "copywriter",
+        "mode": "collab"
+      },
+      "expect": {
+        "page": "team",
+        "actorType": "role",
+        "roleId": "copywriter",
+        "tenant": "demo-tenant",
+        "brand": "nordic-roast"
+      }
+    },
+    {
+      "key": "target_pm_macro",
+      "query": {
+        "tenant": "demo-tenant",
+        "brand": "nordic-roast",
+        "page": "/target",
+        "roleIntent": "pm-macro",
+        "campaignId": "camp-1",
+        "stageId": "S1A_PM_MACRO"
+      },
+      "expect": {
+        "page": "target",
+        "actorType": "role",
+        "roleId": "pm-macro",
+        "tenant": "demo-tenant",
+        "brand": "nordic-roast",
+        "stageId": "S1A_PM_MACRO"
+      }
+    },
+    {
+      "key": "workflow_collab",
+      "query": {
+        "tenant": "demo-tenant",
+        "brand": "nordic-roast",
+        "page": "/workflow",
+        "workflowId": "full-launch",
+        "mode": "collab"
+      },
+      "expect": {
+        "page": "workflow",
+        "actorType": "workspace",
+        "roleId": null,
+        "tenant": "demo-tenant",
+        "brand": "nordic-roast"
+      }
+    },
+    {
+      "key": "verify_s3_copy",
+      "query": {
+        "tenant": "demo-tenant",
+        "brand": "nordic-roast",
+        "page": "/verify",
+        "campaignId": "camp-1",
+        "stageId": "S3_COPY"
+      },
+      "expect": {
+        "page": "verify",
+        "actorType": "role",
+        "roleId": "copywriter",
+        "tenant": "demo-tenant",
+        "brand": "nordic-roast",
+        "stageId": "S3_COPY"
+      }
+    },
+    {
+      "key": "campaign_camp1",
+      "query": {
+        "tenant": "demo-tenant",
+        "brand": "nordic-roast",
+        "page": "/campaigns/camp-1",
+        "campaignId": "camp-1"
+      },
+      "expect": {
+        "page": "campaign",
+        "actorType": "workspace",
+        "roleId": null,
+        "tenant": "demo-tenant",
+        "brand": "nordic-roast"
+      }
+    },
+    {
+      "key": "assets_tenant",
+      "query": {
+        "tenant": "demo-tenant",
+        "page": "/assets"
+      },
+      "expect": {
+        "page": "assets",
+        "actorType": "workspace",
+        "roleId": null,
+        "tenant": "demo-tenant",
+        "brand": null
+      }
+    },
+    {
+      "key": "setup_with_tenant",
+      "query": {
+        "tenant": "demo-tenant",
+        "page": "/setup"
+      },
+      "expect": {
+        "page": "setup",
+        "actorType": "workspace",
+        "roleId": null,
+        "tenant": "demo-tenant",
+        "brand": null
+      }
+    },
+    {
+      "key": "setup_no_tenant",
+      "query": {
+        "page": "/setup"
+      },
+      "expect": {
+        "page": "setup",
+        "actorType": "workspace",
+        "roleId": null,
+        "tenant": "",
+        "brand": null
+      }
+    }
+  ],
+  "requiredLegacyPaths": {
+    "ok": "true",
+    "scope": "object",
+    "scope.scopeVersion": "number:2",
+    "scope.scopeKey": "nonempty-string",
+    "scope.tenant": "string",
+    "scope.brand": "string|null",
+    "scope.page": "string",
+    "scope.campaignId": "string|null",
+    "scope.stageId": "string|null",
+    "scope.roleId": "string|null",
+    "scope.actorType": "string",
+    "scope.mode": "string",
+    "scope.workflowId": "string|null",
+    "scope.allowedTools": "array",
+    "scope.allowedProposalKinds": "array",
+    "scope.availableActions": "array",
+    "scope.advisoryOnly": "boolean",
+    "scope.model": "object",
+    "scope.model.requested": "string|null",
+    "scope.model.resolved": "string",
+    "scope.model.source": "string",
+    "snapshot": "object",
+    "snapshot.role_id": "string|null",
+    "snapshot.role_name": "string",
+    "snapshot.actor_type": "string",
+    "snapshot.page": "string",
+    "snapshot.stage_id": "string|null",
+    "snapshot.model": "object",
+    "snapshot.model.requested": "string|null",
+    "snapshot.model.resolved": "string",
+    "snapshot.model.source": "string",
+    "snapshot.role_execution_model": "object|null",
+    "snapshot.assistant_model": "object",
+    "snapshot.assistant_model.provider": "string",
+    "snapshot.assistant_model.model": "string",
+    "snapshot.assistant_model.thinking": "string",
+    "snapshot.assistant_model.configured": "boolean",
+    "snapshot.assistant_model.credential_ready": "boolean",
+    "snapshot.assistant_model.vision_ready": "boolean",
+    "snapshot.assistant_model.capabilities": "array",
+    "snapshot.assistant_warnings": "array",
+    "snapshot.model_warnings": "array",
+    "snapshot.locked_truths": "array",
+    "snapshot.hard_boundaries": "array",
+    "snapshot.active_skills": "array",
+    "snapshot.allowed_tools": "array",
+    "snapshot.allowed_proposal_kinds": "array",
+    "snapshot.available_actions": "array",
+    "snapshot.advisory_only": "boolean",
+    "snapshot.quick_prompts": "array",
+    "resolved_route": "object",
+    "available_profiles": "array",
+    "contextKey": "nonempty-string",
+    "responderMode": "string"
+  },
+  "requiredRoleExecutionColumns": {
+    "role_id": "string|null",
+    "provider": "string|null",
+    "model": "string|null",
+    "resolved": "string|null",
+    "source": "string"
+  },
+  "additiveKeys": {
+    "top_level": [
+      "bot",
+      "internal_scope_key"
+    ],
+    "assistant_model": [
+      "bot_id",
+      "purpose",
+      "model_source",
+      "resolved_model_digest",
+      "authority_source"
+    ],
+    "role_execution_model": [
+      "model_source",
+      "bot_id",
+      "authority_source"
+    ],
+    "bot_view_required": [
+      "id",
+      "kind",
+      "role_ref",
+      "actor_class",
+      "effective_bot_digest",
+      "resolved_model_digest",
+      "project_config_digest",
+      "role_execution_context_digest",
+      "policy_digest"
+    ],
+    "route": [
+      "bot_digests",
+      "fingerprint_domain",
+      "fingerprint",
+      "route_id"
+    ]
+  }
+}

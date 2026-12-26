@@ -17,6 +17,7 @@
   },
   "include": [
     "core/**/*.ts",
+    "scripts/bot-cutover.ts",
     "tests/**/*.ts"
   ],
   "exclude": [

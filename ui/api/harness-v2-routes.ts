@@ -803,7 +803,8 @@ function prepareBotRouterRequest(
     }
   }
   const preFacts = gatherScopeFacts(deps, input);
-  const tenantDir = preFacts.tenantDir ?? null;
+  // setup 頁可無 tenant：tenant 為空字串時不得把 tenantsRoot 當成 tenantDir（否則會誤驗 projection / drift）。
+  const tenantDir = input.tenant && input.tenant.trim() ? (preFacts.tenantDir ?? null) : null;
   let target;
   try {
     target = resolveBotRouterTarget({
@@ -890,11 +891,12 @@ function prepareBotRouterRequest(
     tenantDir: facts.tenantDir ?? null,
   });
   let actor: BotRouterActor;
+  const scopeTenantDir = scope.tenant ? (facts.tenantDir ?? null) : null;
   try {
     actor = buildBotRouterActor({
       target,
       tenant: scope.tenant,
-      tenantDir: facts.tenantDir ?? null,
+      tenantDir: scopeTenantDir,
       registryDir: deps.registryDir,
       scope: {
         tenant: scope.tenant,
@@ -2608,7 +2610,10 @@ function buildFlagOnContextResponse(
   const input = parseScopeInputFromQuery(query);
   const { scope, facts, actor } = prepareBotRouterRequest(deps, input, presence);
   // chat 模型不可用 → fail closed（零 provider 呼叫；不 fallback 到舊 assistant_model／角色模型）。
-  if (!actor.chat.available) {
+  // 例外：tenant-less setup 頁（舊 v2 client 可無 tenant 載入）沒有 tenant bot store 可解析；
+  // 仍回 200 legacy DTO，assistant_model 明確 configured=false + warnings（不讀舊模型），chat/apply 仍 fail closed。
+  const tenantlessSetupUnavailable = scope.page === "setup" && scope.tenant === "" && !actor.chat.available;
+  if (!actor.chat.available && !tenantlessSetupUnavailable) {
     throw apiError(409, actor.chat.message, actor.chat.reason_code, {
       ...(actor.chat.detail_code ? { detail_code: actor.chat.detail_code } : {}),
     });
@@ -2624,7 +2629,7 @@ function buildFlagOnContextResponse(
     available_profiles: profileSummaries(deps, scope, actor),
     contextKey: computeContextKey(scope, facts),
     responderMode:
-      deps.harnessResponder && actor.chat.model.credential_ready ? "model" : "offline_rules",
+      deps.harnessResponder && actor.chat.available && actor.chat.model.credential_ready ? "model" : "offline_rules",
     bot: buildHarnessBotView(actor),
     internal_scope_key: actor.internal_scope_key,
   };
@@ -2914,6 +2919,19 @@ async function runFlagOnHarnessChatRequest(
     assertScopeMatchesSource(scope, sourceScope);
     const contextKey = computeContextKey(scope, facts);
     assertContextKeyFresh(body, contextKey);
+
+    // Phase 2C H9：cutoff 已公告（preparing marker）→ 舊路徑 chat 一律 409 LEGACY_CUTOFF，不再呼叫 responder／核發舊提案。
+    // （已 cutover 時 isBotRouterActiveForDeps 會走 bot-aware 路徑，不在這裡。）
+    const cutoverRead = readBotCutoverState(deps.tenantsRoot);
+    const cutoffEpoch = readEffectiveCutoverEpoch(deps.tenantsRoot);
+    if (cutoverRead.active || cutoffEpoch !== null) {
+      throw apiError(
+        409,
+        "bot authority cutover 已公告 cutoff：舊 /api/harness/v2/chat 路徑不再處理對話或核發舊提案；請改用 cutover 後 bot-aware 路徑。",
+        "LEGACY_CUTOFF",
+        { authority_mode: cutoverRead.active ? "cutover" : "preparing", cutover_epoch: cutoffEpoch },
+      );
+    }
 
     const route = resolveRouteForRequest(deps, scope, facts, requestedProfileId);
     const routedScope = routeScopeView(scope, route);
@@ -3263,7 +3281,16 @@ async function runFlagOnHarnessChatRequest(
       );
     }
     if (isBotCutoverWriteFrozen(deps.tenantsRoot)) {
-      // preparing／reversing：全域停寫（含 apply 既有 pending）。
+      if (!cutoverRead.active && cutoverEpoch !== null) {
+        // H9：preparing（cutoff 已公告但尚未 cutover）→ 舊 apply 路徑一律 409 LEGACY_CUTOFF（含缺失 proposal）。
+        throw apiError(
+          409,
+          "bot authority cutover 已公告 cutoff：舊 /api/harness/v2/apply 路徑不再處理舊提案；請改用 cutover 後 bot-aware 路徑。",
+          "LEGACY_CUTOFF",
+          { authority_mode: "preparing", cutover_epoch: cutoverEpoch },
+        );
+      }
+      // cutover 後 reversing：全域停寫（含 apply 既有 bot-aware pending）。
       throw apiError(
         409,
         "bot authority cutover 進行中（preparing／reversing）：全域停寫，暫停套用 proposal。",

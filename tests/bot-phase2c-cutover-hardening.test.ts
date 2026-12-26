@@ -522,7 +522,9 @@ describe("P0-1：drain 後不得再呼叫 adapter／QA／commit／扣費", () =>
       sourceScope: ctx.body.scope,
       contextKey: ctx.body.contextKey,
     });
-    expect(chat.status).toBe(200);
+    expect(chat.status).toBe(409);
+    expect(chat.body.code).toBe("LEGACY_CUTOFF");
+    expect(chat.body.detail?.authority_mode).toBe("preparing");
     expect(chat.body.proposal).toBeUndefined();
     expect(listLegacyPendingProposals(f.tenantsRoot).count).toBe(0);
     // bot store 寫入 / Team / model-slots / orchestrator 全部 CUTOVER_FROZEN
@@ -2438,4 +2440,232 @@ describe("Phase 2C v3：per-tenant audit 交易／可重入 finalization／精�
     expect(stateAfter.state?.cutover_epoch).toBe(stateBefore.state?.cutover_epoch);
     expect(isBotCutoverPreparing(f.tenantsRoot)).toBe(false);
   });
+});
+
+describe("Phase 2C H9：多 process／多 app instance cutoff→drain 一致性", () => {
+  it("app A（真 CLI process）cutoff 後：app B 舊 pending／chat／apply／新提案全 409 LEGACY_CUTOFF，responder 零呼叫；page／asset job／state 一致；drain→apply 後僅 bot-aware 權威", async () => {
+    const f = setup();
+    let responderCalls = 0;
+    const responder = async () => {
+      responderCalls += 1;
+      return {
+        reply: "已提案",
+        proposal: {
+          kind: "update_role_model_binding",
+          title: "更新角色模型",
+          payload: { provider: "custom-openai", model: "m-exec", thinking: "off" },
+        },
+      };
+    };
+    // 兩個獨立 app 實例共用同一 tenantsRoot／state（flag off = 舊 v2 client）
+    const appA = makeApp(f, { flag: false, responder });
+    const appB = makeApp(f, { flag: false, responder });
+    const pageA = await getContext(appA, TEAM_COPY_QUERY);
+    const pageB = await getContext(appB, TEAM_COPY_QUERY);
+    expect(pageA.status).toBe(200);
+    expect(pageB.status).toBe(200);
+    expect(pageB.body.scope.scopeVersion).toBe(2);
+    expect(pageB.body.scope.scopeKey).toBe(pageA.body.scope.scopeKey);
+    expect(pageB.body.contextKey).toBe(pageA.body.contextKey);
+    expect(pageB.body.snapshot.assistant_model.authority_source).toBe("legacy_authority");
+
+    // app B 在 cutoff 前核發舊 pending 提案
+    const oldChatPayload = {
+      scopeVersion: 2,
+      tenant: "demo-tenant",
+      brand: "nordic-roast",
+      page: "/team",
+      roleIntent: "copywriter",
+      campaignId: "camp-1",
+      stageId: "S3_COPY",
+      mode: "intel",
+      message: "請把角色模型改一下",
+      history: [],
+      sourceScope: pageB.body.scope,
+      contextKey: pageB.body.contextKey,
+    };
+    const oldChat = await postChat(appB, oldChatPayload);
+    expect(oldChat.status).toBe(200);
+    expect(oldChat.body.proposal?.kind).toBe("update_role_model_binding");
+    const oldProposalId = oldChat.body.proposal.proposalId as string;
+    const oldTarget = oldChat.body.proposal.target;
+    expect(listLegacyPendingProposals(f.tenantsRoot).ids).toContain(oldProposalId);
+    expect(responderCalls).toBe(1);
+
+    // cutoff 前已存在的 in-flight asset job（generated 非終態）
+    const jobId = createRawJob(f.tenantDir, { key: "h9-multi-process-job", status: "generated" });
+    expect(jobRow(f.tenantDir, jobId).status).toBe("generated");
+
+    // app A 以真正獨立 CLI process 執行 cutoff（寫 preparing marker + 封存舊 pending）
+    const cutoff = await runCutoverCli(
+      [
+        "cutoff",
+        "--tenants-root",
+        f.tenantsRoot,
+        "--registry-dir",
+        f.registryDir,
+        "--operator",
+        "h9-app-a",
+        "--confirm-cutover",
+      ],
+      { MANGO_BOT_CUTOVER_CONFIRM: "1" },
+    );
+    expect(cutoff.code).toBe(0);
+    expect(cutoff.stdout).toContain(oldProposalId);
+    expect(isBotCutoverPreparing(f.tenantsRoot)).toBe(true);
+    expect(isBotCutoverActive(f.tenantsRoot)).toBe(false);
+    expect(listLegacyPendingProposals(f.tenantsRoot).count).toBe(0);
+
+    // app B 舊 page 仍可讀（legacy DTO 欄位存在且 scope 一致），authority 仍標 legacy（preparing 非 cutover）
+    const pageAfterCutoff = await getContext(appB, TEAM_COPY_QUERY);
+    expect(pageAfterCutoff.status).toBe(200);
+    expect(pageAfterCutoff.body.scope.scopeVersion).toBe(2);
+    expect(pageAfterCutoff.body.scope.scopeKey).toBe(pageB.body.scope.scopeKey);
+    expect(pageAfterCutoff.body.snapshot.assistant_model.authority_source).toBe("legacy_authority");
+    expect(pageAfterCutoff.body.bot).toBeUndefined();
+
+    // app B／app A 舊路徑 chat 一律 409 LEGACY_CUTOFF（不再呼叫 responder、不再核發舊提案）
+    const responderBefore = responderCalls;
+    for (const [label, app] of [
+      ["appB", appB],
+      ["appA", appA],
+    ] as const) {
+      const cutoffChat = await postChat(app, oldChatPayload);
+      expect(cutoffChat.status, `${label} chat after cutoff`).toBe(409);
+      expect(cutoffChat.body.code, `${label} chat code`).toBe("LEGACY_CUTOFF");
+      expect(cutoffChat.body.detail?.authority_mode).toBe("preparing");
+      expect(cutoffChat.body.proposal).toBeUndefined();
+    }
+    expect(responderCalls).toBe(responderBefore);
+    expect(listLegacyPendingProposals(f.tenantsRoot).count).toBe(0);
+
+    // app B 舊 pending apply → 409 LEGACY_CUTOFF（不是 PROPOSAL_NOT_FOUND／CUTOVER_FROZEN）
+    const oldApplyPayload = {
+      scopeVersion: 2,
+      tenant: "demo-tenant",
+      brand: "nordic-roast",
+      page: "/team",
+      roleIntent: "copywriter",
+      campaignId: "camp-1",
+      stageId: "S3_COPY",
+      mode: "intel",
+      sourceScope: pageB.body.scope,
+      contextKey: pageB.body.contextKey,
+      proposalId: oldProposalId,
+      target: oldTarget,
+    };
+    const cutoffApply = await postApply(appB, oldApplyPayload);
+    expect(cutoffApply.status).toBe(409);
+    expect(cutoffApply.body.code).toBe("LEGACY_CUTOFF");
+    const missingApply = await postApply(appB, { ...oldApplyPayload, proposalId: "hpr_missing_h9" });
+    expect(missingApply.status).toBe(409);
+    expect(missingApply.body.code).toBe("LEGACY_CUTOFF");
+
+    // preparing 期間 asset job 不得呼叫付費 adapter（needs_reconcile、零呼叫）
+    const roleOverridePath = path.join(f.tenantDir, "overrides", "roles", "copywriter", "profile.override.yaml");
+    expect(fs.readFileSync(roleOverridePath, "utf8")).toContain("model: m-chat");
+    const runWithFrozen = async (): Promise<{ outcome: string; calls: number }> => {
+      let calls = 0;
+      const adapter = mockAdapter();
+      adapter.adapter.execute = async () => {
+        calls += 1;
+        throw new Error("adapter must not be called after cutoff");
+      };
+      const db = CatalogDb.open(f.tenantDir);
+      try {
+        const run = await runAssetGenerationJob({
+          db,
+          tenantDir: f.tenantDir,
+          jobId,
+          adapter: adapter.adapter,
+          routeBinding: ROUTE_BINDING,
+          refreshRouteBinding: () => ROUTE_BINDING,
+          confirmed: true,
+        });
+        return { outcome: run.outcome, calls };
+      } finally {
+        db.close();
+      }
+    };
+    const frozenRun = await runWithFrozen();
+    expect(frozenRun.outcome).toBe("needs_reconcile");
+    expect(frozenRun.calls).toBe(0);
+
+    // 真正獨立 CLI process drain：asset job → needs_reconcile；preparing 仍存在
+    const drain = await runCutoverCli(
+      ["drain", "--tenants-root", f.tenantsRoot, "--registry-dir", f.registryDir, "--confirm-cutover"],
+      { MANGO_BOT_CUTOVER_CONFIRM: "1" },
+    );
+    expect(drain.code).toBe(0);
+    expect(jobRow(f.tenantDir, jobId).status).toBe("needs_reconcile");
+    expect(jobRow(f.tenantDir, jobId).reconcile_from_status).toBe("generated");
+    expect(isBotCutoverPreparing(f.tenantsRoot)).toBe(true);
+    expect(isBotCutoverActive(f.tenantsRoot)).toBe(false);
+
+    // 真正獨立 CLI process apply：state 切換、preparing 清除、tenants 一致
+    const apply = await runCutoverCli(
+      [
+        "apply",
+        "--tenants-root",
+        f.tenantsRoot,
+        "--registry-dir",
+        f.registryDir,
+        "--config",
+        f.configPath,
+        "--operator",
+        "h9-app-a",
+        "--confirm-cutover",
+      ],
+      { MANGO_BOT_CUTOVER_CONFIRM: "1" },
+    );
+    expect(apply.code).toBe(0);
+    const state = readBotCutoverState(f.tenantsRoot);
+    expect(state.active).toBe(true);
+    expect(state.valid).toBe(true);
+    expect(state.state?.status).toBe("cutover");
+    expect(state.state?.tenants).toEqual(["demo-tenant"]);
+    expect(isBotCutoverPreparing(f.tenantsRoot)).toBe(false);
+
+    // drain 後 job 仍 needs_reconcile（cutover 後也不得自動續跑、零 adapter 呼叫）
+    const postRun = await runWithFrozen();
+    expect(postRun.outcome).toBe("needs_reconcile");
+    expect(postRun.calls).toBe(0);
+
+    // app B 舊 pending 在 cutover 後仍 409 LEGACY_CUTOFF（舊 epoch 不得被 bot-aware 路徑接受）
+    const postOldApply = await postApply(appB, oldApplyPayload);
+    expect(postOldApply.status).toBe(409);
+    expect(postOldApply.body.code).toBe("LEGACY_CUTOFF");
+
+    // app B page（flag off → 自動 bot-aware）：舊 DTO 必填欄位存在、authority bot_store、additive bot
+    const pagePost = await getContext(appB, TEAM_COPY_QUERY);
+    expect(pagePost.status).toBe(200);
+    expect(pagePost.body.scope.scopeVersion).toBe(2);
+    expect(pagePost.body.snapshot.assistant_model.authority_source).toBe("bot_store");
+    expect(pagePost.body.snapshot.role_execution_model.authority_source).toBe("bot_store");
+    expect(pagePost.body.snapshot.assistant_model.model).toBe("m-primary");
+    expect(pagePost.body.snapshot.role_execution_model.model).toBe("m-chat");
+    expect(pagePost.body.snapshot.assistant_warnings).toEqual(expect.any(Array));
+    expect(pagePost.body.snapshot.model_warnings).toEqual(expect.any(Array));
+    expect(pagePost.body.bot?.id).toBe("workspace-assistant");
+    expect(pagePost.body.bot?.actor_class).toBe("legacy_workspace");
+    expect(pagePost.body.internal_scope_key).toEqual(expect.any(String));
+    // app A 與 app B 看到同一 state／page（一致）
+    const pagePostA = await getContext(appA, TEAM_COPY_QUERY);
+    expect(pagePostA.status).toBe(200);
+    expect(pagePostA.body.contextKey).toBe(pagePost.body.contextKey);
+    expect(pagePostA.body.snapshot.assistant_model.model).toBe(pagePost.body.snapshot.assistant_model.model);
+    expect(pagePostA.body.bot?.effective_bot_digest).toBe(pagePost.body.bot?.effective_bot_digest);
+    // 舊 role YAML 未被舊 pending 改動
+    expect(fs.readFileSync(roleOverridePath, "utf8")).toContain("model: m-chat");
+    // 只產生一次 cutover_applied audit，state 與 audit 一致
+    const auditEvents = fs
+      .readFileSync(botCutoverAuditPath(f.tenantsRoot), "utf8")
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { event?: string; cutover_id?: string });
+    const appliedEvents = auditEvents.filter((event) => event.event === "cutover_applied");
+    expect(appliedEvents).toHaveLength(1);
+    expect(appliedEvents[0]!.cutover_id).toBe(state.state?.cutover_id);
+  }, 60000);
 });
