@@ -251,7 +251,7 @@ export function computeResolvedModelDigest(input: ResolvedModelDigestInput): str
 
 function skillContentSha256(
   name: string,
-  opts: { tenantDir?: string | null; registryDir?: string | null },
+  opts: { tenantDir?: string | null; registryDir?: string | null; homeSkillsDir?: string | null },
 ): string {
   const candidates: string[] = [];
   if (opts.tenantDir) {
@@ -261,11 +261,17 @@ function skillContentSha256(
   if (opts.registryDir) {
     candidates.push(path.join(opts.registryDir, "skills", name, "SKILL.md"));
   }
+  // 與 composeSkills 相同的候選順序：explicit homeSkillsDir 優先於環境／預設 home。
+  if (opts.homeSkillsDir) {
+    candidates.push(path.join(opts.homeSkillsDir, name, "SKILL.md"));
+  }
   const homeDirs = [
     process.env.MKT_SKILLS_DIR,
     path.join(os.homedir(), ".agents", "skills"),
   ].filter((dir): dir is string => Boolean(dir));
-  for (const dir of homeDirs) candidates.push(path.join(dir, name, "SKILL.md"));
+  if (!opts.homeSkillsDir) {
+    for (const dir of homeDirs) candidates.push(path.join(dir, name, "SKILL.md"));
+  }
   for (const file of candidates) {
     try {
       if (fs.existsSync(file) && fs.statSync(file).isFile()) {
@@ -295,45 +301,100 @@ export interface RoleExecutionContextDigestInput {
   tenantDir?: string | null;
   registryDir?: string | null;
   project_skill_overrides?: Record<string, unknown> | null;
+  /**
+   * Phase 2B headless：caller 直接傳入實際編譯進 prompt 的內容，避免 resolver 另路重猜。
+   * 未提供時維持 Phase 1／2A 的舊載入語義。
+   */
+  role_overlay_text?: string;
+  role_profile_record?: Record<string, unknown> | null;
+  /** 實際 composed skills（依 composeSkills 輸出順序，含內容 sha256）。 */
+  compiled_skills?: ReadonlyArray<{ name: string; content_sha256: string }>;
+  /** 實際編譯的 prompt modules（headless 通常為空陣列）。 */
+  compiled_prompt_modules?: ReadonlyArray<{ id: string; content_sha256: string }>;
+  /** composeSkills 使用的 homeSkillsDir（與實際 compose 候選順序一致）。 */
+  home_skills_dir?: string | null;
 }
 
 export function computeRoleExecutionContextDigest(input: RoleExecutionContextDigestInput): string {
   let effectiveRoleProfile: Record<string, unknown> | null = null;
   let overlaySha: string | null = null;
-  if (input.role_ref && input.registryDir) {
-    // fail closed：role profile／role skill 內容／overlay 缺失或無法解析一律抛錯，
-    // 不得吞成 null 讓 route 以空 digest 通過（proposal §4.1；review P1-4）。
-    const loaded = loadEffectiveRoleProfile(input.registryDir, input.role_ref, input.tenantDir ?? undefined);
-    const profile = loaded.profile as unknown as Record<string, unknown>;
-    const roleSkills = Array.isArray(profile.skills)
+  const compiledSkillHashes = input.compiled_skills
+    ? new Map(input.compiled_skills.map((item) => [item.name, item.content_sha256]))
+    : null;
+  const roleSkillHash = (id: string): string =>
+    compiledSkillHashes?.get(id) ??
+    skillContentSha256(id, {
+      tenantDir: input.tenantDir,
+      registryDir: input.registryDir,
+      homeSkillsDir: input.home_skills_dir,
+    });
+
+  const buildEffectiveRoleProfile = (profile: Record<string, unknown>): Record<string, unknown> => {
+    const profileSkills = Array.isArray(profile.skills)
       ? (profile.skills as unknown[]).filter((s): s is string => typeof s === "string")
       : [];
-    effectiveRoleProfile = {
+    // headless caller 已傳入實際 compose 的 skills → role_skills 直接反映實際執行順序與內容，
+    // 不另外重讀 profile 上未被本次 prompt 使用的 skill（避免 digest 與實際 prompt 脫鉤）。
+    const roleSkills =
+      input.compiled_skills !== undefined
+        ? input.compiled_skills.map((item) => ({
+            id: item.name,
+            content_sha256: item.content_sha256,
+          }))
+        : profileSkills.map((id) => ({ id, content_sha256: roleSkillHash(id) }));
+    return {
       output_rules: profile.output_rules ?? null,
       hard_boundaries: profile.hard_boundaries ?? null,
       persona_settings: profile.persona_settings ?? null,
-      role_skills: roleSkills.map((id) => ({
-        id,
-        content_sha256: skillContentSha256(id, {
-          tenantDir: input.tenantDir,
-          registryDir: input.registryDir,
-        }),
-      })),
+      role_skills: roleSkills,
     };
+  };
+
+  if (input.role_profile_record !== undefined) {
+    effectiveRoleProfile = input.role_profile_record
+      ? buildEffectiveRoleProfile(input.role_profile_record)
+      : null;
+  } else if (input.role_ref && input.registryDir) {
+    // fail closed：role profile／role skill 內容／overlay 缺失或無法解析一律抛錯，
+    // 不得吞成 null 讓 route 以空 digest 通過（proposal §4.1；review P1-4）。
+    const loaded = loadEffectiveRoleProfile(input.registryDir, input.role_ref, input.tenantDir ?? undefined);
+    effectiveRoleProfile = buildEffectiveRoleProfile(loaded.profile as unknown as Record<string, unknown>);
+  }
+  if (input.role_overlay_text !== undefined) {
+    overlaySha = sha256Text(input.role_overlay_text);
+  } else if (input.role_ref && input.registryDir) {
     const overlay = loadEffectiveRoleOverlay(input.registryDir, input.role_ref, input.tenantDir ?? undefined);
     overlaySha = sha256Text(overlay.overlay);
   }
   const knownModules = new Set<string>(ASSISTANT_PROMPT_MODULE_IDS);
-  const compiledPromptModules = input.prompt_modules
-    .filter((id) => knownModules.has(id))
-    .map((id) => ({
-      id,
-      content_sha256: sha256Text(ASSISTANT_PROMPT_MODULE_TEXT[id as keyof typeof ASSISTANT_PROMPT_MODULE_TEXT]),
-    }));
-  const compiledSkills = input.skills.map((name) => ({
-    name,
-    content_sha256: skillContentSha256(name, { tenantDir: input.tenantDir, registryDir: input.registryDir }),
-  }));
+  const compiledPromptModules =
+    input.compiled_prompt_modules !== undefined
+      ? input.compiled_prompt_modules.map((item) => ({
+          id: item.id,
+          content_sha256: item.content_sha256,
+        }))
+      : input.prompt_modules
+          .filter((id) => knownModules.has(id))
+          .map((id) => ({
+            id,
+            content_sha256: sha256Text(
+              ASSISTANT_PROMPT_MODULE_TEXT[id as keyof typeof ASSISTANT_PROMPT_MODULE_TEXT],
+            ),
+          }));
+  const compiledSkills =
+    input.compiled_skills !== undefined
+      ? input.compiled_skills.map((item) => ({
+          name: item.name,
+          content_sha256: item.content_sha256,
+        }))
+      : input.skills.map((name) => ({
+          name,
+          content_sha256: skillContentSha256(name, {
+            tenantDir: input.tenantDir,
+            registryDir: input.registryDir,
+            homeSkillsDir: input.home_skills_dir,
+          }),
+        }));
   return sha256Text(
     canonicalJson({
       digest_version: ROLE_EXEC_CONTEXT_DIGEST_VERSION,

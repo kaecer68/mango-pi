@@ -133,6 +133,41 @@ export interface HeadlessProjectScope {
   stageId?: string | null;
 }
 
+/**
+ * Phase 2B：实际編譯進 prompt 的執行 context（由 caller 以同一份內容 compose/load 後傳入）。
+ * role_execution_context_digest 直接以此為輸入，不在 resolver 內重讀或猜測 skill/overlay。
+ */
+export interface HeadlessExecutionContext {
+  /** 實際送進 prompt 的 role overlay 文字（已含 tenant override）。 */
+  role_overlay_text: string;
+  /** 實際使用的 effective role profile record（已含 tenant/project role config）。 */
+  role_profile_record: Record<string, unknown>;
+  /** 實際 composeSkills 的結果（依 composer 順序，內容 sha256）。 */
+  compiled_skills: ReadonlyArray<{ name: string; content_sha256: string }>;
+  /** 實際編譯的 prompt modules（headless 通常為空）。 */
+  compiled_prompt_modules?: ReadonlyArray<{ id: string; content_sha256: string }>;
+  /** composeSkills 使用的 homeSkillsDir（供 role profile role_skills fallback hash 使用）。 */
+  home_skills_dir?: string | null;
+}
+
+/** 由 caller 已實際載入的 prompt 內容建立 digest 輸入（不重讀檔案）。 */
+export function buildHeadlessExecutionContext(source: {
+  roleOverlayText: string;
+  roleProfile: Record<string, unknown>;
+  composedSkills: ReadonlyArray<{ name: string; sha256: string }>;
+  homeSkillsDir?: string | null;
+}): HeadlessExecutionContext {
+  return {
+    role_overlay_text: source.roleOverlayText,
+    role_profile_record: source.roleProfile,
+    compiled_skills: source.composedSkills.map((skill) => ({
+      name: skill.name,
+      content_sha256: skill.sha256,
+    })),
+    ...(source.homeSkillsDir ? { home_skills_dir: source.homeSkillsDir } : {}),
+  };
+}
+
 export interface ResolveHeadlessRoleModelInput extends HeadlessBotRouterConfig {
   tenantId: string;
   roleRef: string;
@@ -146,19 +181,27 @@ export interface ResolveHeadlessRoleModelInput extends HeadlessBotRouterConfig {
   /** 專案 overrides；undefined 時由 resolveBotModel 讀 campaign_state.json（影片／CLI 路徑）。 */
   projectOverrides?: CampaignProjectOverrides | null;
   mode?: string | null;
-  /** 實際編譯進 prompt 的 skills 名稱（role_execution_context_digest 用）。 */
-  skills?: readonly string[];
-  promptModules?: readonly string[];
+  /** 實際執行 context（必填）：digest 以此為準，不另路重猜。 */
+  execution_context: HeadlessExecutionContext;
+  /** 必要模型能力（例如 VLM QA 的 ["vision"]）；缺少時 fail closed、零 provider。 */
+  requiredCapabilities?: readonly string[];
 }
 
 function projectSkillOverridesForDigest(
   overrides: CampaignProjectOverrides | null | undefined,
+  roleRef: string,
   purpose: "execute" | "review",
   stageId: string | null,
 ): Record<string, unknown> | null {
   if (!overrides) return null;
   const out: Record<string, unknown> = {};
-  if (overrides.role_skills) out.role_skills = overrides.role_skills;
+  // role_skills 只納入目前 role 實際套用的 entry（不得讓其他角色變更影響本角色 digest）。
+  if (
+    overrides.role_skills &&
+    Object.prototype.hasOwnProperty.call(overrides.role_skills, roleRef)
+  ) {
+    out.role_skills = { [roleRef]: overrides.role_skills[roleRef] };
+  }
   if (purpose === "execute") {
     if (
       stageId &&
@@ -243,6 +286,23 @@ export function resolveHeadlessRoleModel(
   }
   const resolved = resolution.model;
 
+  // 2b) 必要能力 guard（例如正式 VLM QA 必須有 vision）：缺少時 fail closed、零 provider。
+  const requiredCapabilities = input.requiredCapabilities ?? [];
+  if (requiredCapabilities.length > 0) {
+    const missing = [...new Set(requiredCapabilities)].filter(
+      (capability) => !resolved.capabilities.includes(capability),
+    );
+    if (missing.length > 0) {
+      throw new HeadlessBotModelError({
+        code: "MODEL_CAPABILITY_MISSING",
+        detailCode: `missing:${missing.sort().join(",")}`,
+        purpose: input.purpose,
+        sourceRef: resolved.source_ref,
+        message: `模型 ${resolved.provider}/${resolved.model} 缺少必要能力 ${missing.join(", ")}（MODEL_CAPABILITY_MISSING；fail closed，未呼叫模型）。`,
+      });
+    }
+  }
+
   // 3) 實際模型呼叫 binding = ResolvedBotModel（provider/model/thinking/max_tokens）。
   const binding: ModelBinding = {
     provider: resolved.provider,
@@ -253,6 +313,8 @@ export function resolveHeadlessRoleModel(
   const built = resolveBinding(binding, input.mktConfig);
 
   // 4) role execution context digest / policy digest（usage/audit 歸屬）。
+  //    以 caller 實際編譯的 overlay/profile/composed skills 為輸入，不在另一條路徑重讀。
+  const executionContext = input.execution_context;
   let roleExecutionContextDigest: string;
   try {
     roleExecutionContextDigest = computeRoleExecutionContextDigest({
@@ -266,12 +328,22 @@ export function resolveHeadlessRoleModel(
         stage: project?.stageId ?? null,
         mode: input.mode ?? null,
       },
-      prompt_modules: input.promptModules ?? [],
-      skills: input.skills ?? bot.config.skills,
+      prompt_modules: [],
+      skills: executionContext.compiled_skills.map((item) => item.name),
       tenantDir: input.tenantDir,
       registryDir: input.registryDir,
+      role_overlay_text: executionContext.role_overlay_text,
+      role_profile_record: executionContext.role_profile_record,
+      compiled_skills: executionContext.compiled_skills,
+      ...(executionContext.compiled_prompt_modules !== undefined
+        ? { compiled_prompt_modules: executionContext.compiled_prompt_modules }
+        : {}),
+      ...(executionContext.home_skills_dir !== undefined
+        ? { home_skills_dir: executionContext.home_skills_dir }
+        : {}),
       project_skill_overrides: projectSkillOverridesForDigest(
         input.projectOverrides,
+        input.roleRef,
         input.purpose,
         project?.stageId ?? null,
       ),
@@ -321,13 +393,20 @@ export function resolveHeadlessRoleModel(
 }
 
 /**
- * 成本未知判定：任一必要回合沒有可用 usage（也沒有可套用的價格）→ 成本 unknown（不得 ?? 0）。
- * 已知成本才回傳 circuit 的 estimatedUsd。
+ * flag-on 逐筆成本聚合（Phase 2B P1-1a 修正；不改全域 CircuitBreaker 語義）：
+ * - provider 明確回報 `usage.cost.total`（finite、>= 0，含明確 0）→ 累加該 provider 金額
+ *   （即使 pricing table 會估出不同金額，也不以估算覆蓋 provider 明確成本）。
+ * - 否則若有 token usage 且 pricing table 可套用 → 累加該筆 `record.estimatedUsd`。
+ * - provider turn 已開始但未取得完成回應（throw 等）→ 無法證明未送出 → unknown。
+ * - 任一必要回合未知 → 整體 unknown（estimated_usd=null，不得 ?? 0）。
  */
 export function headlessRunCostFields(
-  run: Pick<RoleRunResult, "circuit">,
+  run: Pick<RoleRunResult, "circuit" | "incompleteProviderTurn">,
   pricing?: PricingTable,
 ): { estimated_usd: number | null; cost_unknown: boolean } {
+  if (run.incompleteProviderTurn === true) {
+    return { estimated_usd: null, cost_unknown: true };
+  }
   const records = run.circuit.usageRecords ?? [];
   if (records.length === 0) return { estimated_usd: null, cost_unknown: true };
   const hasPriceFor = (provider: string, model: string): boolean => {
@@ -335,31 +414,64 @@ export function headlessRunCostFields(
     if (!models) return false;
     return Boolean(models[`${provider}/${model}`] ?? models[model] ?? models.default);
   };
+  let totalUsd = 0;
   for (const record of records) {
     const raw = record.raw;
     if (!raw) return { estimated_usd: null, cost_unknown: true };
-    const providerReported =
-      typeof raw.cost === "number" ? raw.cost : Number(raw.cost?.total ?? 0) || 0;
+    const cost = raw.cost;
+    let providerReported: number | null = null;
+    if (typeof cost === "number") {
+      if (Number.isFinite(cost) && cost >= 0) providerReported = cost;
+    } else if (
+      cost &&
+      typeof cost === "object" &&
+      typeof (cost as { total?: unknown }).total === "number"
+    ) {
+      const total = (cost as { total: number }).total;
+      if (Number.isFinite(total) && total >= 0) providerReported = total;
+    }
+    if (providerReported !== null) {
+      totalUsd += providerReported;
+      continue;
+    }
     const hasTokens = [raw.input, raw.output, raw.cacheRead, raw.cacheWrite, raw.cached].some(
       (value) => typeof value === "number" && Number.isFinite(value),
     );
-    if (!(providerReported > 0 || (hasTokens && hasPriceFor(record.provider, record.model)))) {
+    if (!(hasTokens && hasPriceFor(record.provider, record.model))) {
       return { estimated_usd: null, cost_unknown: true };
     }
+    if (
+      typeof record.estimatedUsd !== "number" ||
+      !Number.isFinite(record.estimatedUsd) ||
+      record.estimatedUsd < 0
+    ) {
+      return { estimated_usd: null, cost_unknown: true };
+    }
+    totalUsd += record.estimatedUsd;
   }
-  return { estimated_usd: run.circuit.estimatedUsd, cost_unknown: false };
+  return { estimated_usd: totalUsd, cost_unknown: false };
 }
 
 /** usage_ledger 歸屬欄位（flag on）；flag off 不應呼叫此函式。 */
 export function headlessUsageFields(
   info: HeadlessResolvedRoleModel,
-  run: Pick<RoleRunResult, "circuit">,
+  run: Pick<RoleRunResult, "circuit" | "incompleteProviderTurn">,
   pricing?: PricingTable,
 ): Record<string, unknown> {
   return {
     ...info.usage,
     ...headlessRunCostFields(run, pricing),
   };
+}
+
+/** trace 的 flag-on 成本欄位：與 ledger 共用同一判準；未知寫 null + cost_unknown=true。 */
+export function headlessTraceCostFields(
+  info: EngineResolvedRoleModel | null | undefined,
+  run: Pick<RoleRunResult, "circuit" | "incompleteProviderTurn">,
+  pricing?: PricingTable,
+): Record<string, unknown> {
+  if (!isHeadlessResolvedRoleModel(info)) return {};
+  return headlessRunCostFields(run, pricing);
 }
 
 /** trace/audit additive 欄位（flag on）：讓 trace 與實際執行的 binding 一致。 */

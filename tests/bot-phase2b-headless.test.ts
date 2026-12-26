@@ -11,17 +11,24 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import type { StreamFn } from "@mariozechner/pi-agent-core";
 import { createAssistantMessageEventStream } from "@mariozechner/pi-ai";
+import { MockImageAdapter } from "../adapters/image/image-mock";
 import { CampaignEngine } from "../core/engine/state-machine";
 import { TaskRunner } from "../core/engine/task-runner";
 import { VideoPipelineEngine } from "../core/engine/video-pipeline";
 import { runEvalFile } from "../core/eval/eval-runner";
 import { loadMktConfig } from "../core/runtime/agent-factory";
+import { CircuitBreaker } from "../core/runtime/circuit-breaker";
 import { resolveBotModel } from "../core/runtime/bot-model";
 import {
   HeadlessBotModelError,
+  buildHeadlessExecutionContext,
+  headlessRunCostFields,
   resolveHeadlessRoleModel,
 } from "../core/runtime/bot-headless";
 import { runBotProjectionSeed } from "../core/runtime/bot-projection";
+import { botIdSafeDir } from "../core/runtime/bot-id";
+import { composeSkills } from "../core/runtime/skill-composer";
+import { loadRoleOverlay, loadRoleProfile } from "../core/engine/shared";
 import { sha256Text } from "../core/runtime/yaml-guard";
 import { isBotRouterEnabled, BOT_ROUTER_ENV_FLAG } from "../shared/feature-flags";
 import { createMockLLM } from "./helpers/mock-llm";
@@ -53,7 +60,15 @@ const P2B_MODELS = [
   "m-role",
   "m-alt",
   "m-vision",
+  "m-text",
 ];
+
+/** 測試固定 pricing（不依賴本機 ~/.mango-pi/pricing.yaml）。 */
+const P2B_PRICING = {
+  models: {
+    default: { input: 1, cached: 0.1, output: 2 },
+  },
+};
 
 interface Binding {
   provider: string;
@@ -179,12 +194,36 @@ function makeEngine(
     registryDir: f.registryDir,
     mktConfig: loadMktConfig(f.configPath),
     streamFn,
+    pricing: P2B_PRICING,
     recordToCatalog: options.recordToCatalog ?? true,
     ...(options.botRouterEnabled !== undefined ? { botRouterEnabled: options.botRouterEnabled } : {}),
     configPath: f.configPath,
     credentialsPath: f.credentialsPath,
     providerCenterEnv: {},
     ...(options.model ? { model: options.model } : {}),
+  });
+}
+
+/** 以實際載入的 role profile/overlay/composed skills 建立 headless digest 輸入。 */
+function actualExecutionContext(
+  f: P2BSetup,
+  roleRef: string,
+  skills: readonly string[],
+  homeSkillsDir?: string,
+) {
+  const profile = loadRoleProfile(f.registryDir, roleRef, f.tenantDir);
+  const overlay = loadRoleOverlay(f.registryDir, roleRef, f.tenantDir);
+  const composed = composeSkills({
+    tenantDir: f.tenantDir,
+    registryDir: f.registryDir,
+    homeSkillsDir,
+    names: [...skills],
+  });
+  return buildHeadlessExecutionContext({
+    roleOverlayText: overlay,
+    roleProfile: profile as unknown as Record<string, unknown>,
+    composedSkills: composed.skills,
+    homeSkillsDir,
   });
 }
 
@@ -261,6 +300,169 @@ function makeNoUsageStream(inner: StreamFn): StreamFn {
     })();
     return out as any;
   };
+}
+
+
+
+function p2bToolCall(id: string, name: string, args: Record<string, unknown>) {
+  return { type: "toolCall" as const, id, name, arguments: args };
+}
+
+function p2bStreamOfMessage(message: any) {
+  const stream = createAssistantMessageEventStream();
+  const reason =
+    message.stopReason === "toolUse" ? "toolUse" : message.stopReason === "error" ? "error" : "stop";
+  stream.push({ type: "done", reason, message } as any);
+  stream.end(message as any);
+  return stream as any;
+}
+
+function p2bAssistantMessage(
+  content: any[],
+  opts: {
+    provider?: string;
+    model?: string;
+    usage?: any;
+    stopReason?: string;
+    errorMessage?: string;
+  } = {},
+) {
+  return {
+    role: "assistant",
+    content,
+    api: "faux",
+    provider: opts.provider ?? "mock",
+    model: opts.model ?? "mock-model",
+    ...(opts.usage !== undefined ? { usage: opts.usage } : {}),
+    stopReason: opts.stopReason ?? "toolUse",
+    ...(opts.errorMessage ? { errorMessage: opts.errorMessage } : {}),
+    timestamp: Date.now(),
+  };
+}
+
+function p2bUsage(opts: { input?: number; output?: number; costTotal?: number | null } = {}) {
+  const base: any = {
+    input: opts.input ?? 100,
+    output: opts.output ?? 20,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: (opts.input ?? 100) + (opts.output ?? 20),
+  };
+  if (opts.costTotal !== null) {
+    base.cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: opts.costTotal ?? 0.01 };
+  }
+  return base;
+}
+
+function p2bLastUserText(context: any): string {
+  const users = context.messages.filter((m: any) => m.role === "user");
+  const last = users[users.length - 1];
+  if (!last) return "";
+  if (typeof last.content === "string") return last.content;
+  if (Array.isArray(last.content)) {
+    return last.content
+      .filter((part: any) => part?.type === "text")
+      .map((part: any) => part.text)
+      .join("\n");
+  }
+  return "";
+}
+
+const S5_DIRECT_BRIEF_ITEM = {
+  brief_id: "brief_direct",
+  source_copy_ref: "drafts/copy_main.md",
+  asset_type: "poster",
+  render_strategy: "direct_image",
+  aspect_ratio: "1:1",
+  dimensions: { width: 270, height: 270 },
+  visual_concept: {
+    subject: "北歐烘焙咖啡體驗盒",
+    mood: "冷靜專業",
+    color_palette: ["#090a0e", "#52f0be"],
+    negative_constraints: ["不可出現亂碼"],
+  },
+  selling_axis: "use_case",
+};
+
+/** 建立只差 S5 執行的 campaign（S0–S4 已 approved、art_brief 與 positioning 已寫入）。 */
+async function createS5Campaign(
+  engine: CampaignEngine,
+  campaignId: string,
+  projectOverrides: Record<string, unknown>,
+) {
+  const created = await engine.createCampaign({
+    tenantId: "demo-tenant",
+    brandId: "nordic-roast",
+    mode: "pro",
+    url: "https://nordic-roast.example/",
+    campaignId,
+    projectOverrides: projectOverrides as any,
+  });
+  const campaignDir = created.campaignDir;
+  fs.mkdirSync(path.join(campaignDir, "artifacts"), { recursive: true });
+  fs.mkdirSync(path.join(campaignDir, "drafts"), { recursive: true });
+  const brief = {
+    report_path: "drafts/05_art_brief.md",
+    brief_items: [S5_DIRECT_BRIEF_ITEM],
+  };
+  fs.writeFileSync(
+    path.join(campaignDir, "artifacts", "05_art_brief.json"),
+    `${JSON.stringify(brief, null, 2)}\n`,
+    "utf8",
+  );
+  fs.writeFileSync(path.join(campaignDir, "drafts", "05_art_brief.md"), "S5 brief draft", "utf8");
+  fs.writeFileSync(
+    path.join(campaignDir, "artifacts", "02b_positioning.json"),
+    `${JSON.stringify({ product_id: "prod_starter_box", report_path: "drafts/02b_positioning.md" }, null, 2)}\n`,
+    "utf8",
+  );
+  const statePath = path.join(campaignDir, "campaign_state.json");
+  const state = JSON.parse(fs.readFileSync(statePath, "utf8")) as any;
+  for (const id of [
+    "S0_CATALOG",
+    "S1A_PM_MACRO",
+    "S1B_PM_PRODUCT",
+    "S2_STRATEGY",
+    "S3_COPY",
+    "S4_CREATIVE",
+  ]) {
+    if (state.stages[id]) state.stages[id].status = "approved";
+  }
+  if (state.stages.S5_PRODUCTION) state.stages.S5_PRODUCTION.status = "pending";
+  fs.writeFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`, "utf8");
+  return { campaignDir, brief };
+}
+
+function makeS5VlmStream(capture: Array<{ provider: string; id: string; systemPrompt: string }>) {
+  const streamFn: StreamFn = (model, context: any) => {
+    capture.push({
+      provider: String((model as any)?.provider ?? ""),
+      id: String((model as any)?.id ?? ""),
+      systemPrompt: String(context?.systemPrompt ?? ""),
+    });
+    return p2bStreamOfMessage(
+      p2bAssistantMessage(
+        [
+          p2bToolCall("vlm-pass", "submit_contract", {
+            verdict: "PASS",
+            score: 92,
+            summary: "視覺品檢通過。",
+            text_artifact_detected: false,
+            contrast_ok: true,
+            subject_occluded: false,
+            vlm_tags: ["ok"],
+            issues: [],
+          }),
+        ],
+        {
+          provider: String((model as any)?.provider ?? ""),
+          model: String((model as any)?.id ?? ""),
+          usage: p2bUsage({ costTotal: 0.02 }),
+        },
+      ),
+    );
+  };
+  return streamFn;
 }
 
 const PROVIDER_OPTIONS_FOR_SETUP = (f: P2BSetup) => ({
@@ -387,7 +589,11 @@ describe("Phase 2B flag on：state-machine 兩角色 bot 各自 execute/review",
       project: { brandId: "nordic-roast", campaignId: "camp-on", stageId: "S1B_PM_PRODUCT" },
       projectOverrides: null,
       mode: "pro",
-      skills: ["product-marketing", "offers", "marketing-psychology"],
+      execution_context: actualExecutionContext(f, "pm-product", [
+        "product-marketing",
+        "offers",
+        "marketing-psychology",
+      ]),
       providerOptions: PROVIDER_OPTIONS_FOR_SETUP(f),
     });
     expect(makerRow.resolved_model_digest).toBe(expectedMaker.resolved.resolved_model_digest);
@@ -446,7 +652,10 @@ describe("Phase 2B D10 precedence（resolveHeadlessRoleModel，flag on）", () =
       tenantDir: f.tenantDir,
       mktConfig: loadMktConfig(f.configPath),
       project: { brandId: "nordic-roast", campaignId: "camp-1", stageId: "S3_COPY" },
-      skills: ["copywriting", "marketing-psychology"],
+      execution_context: actualExecutionContext(f, "copywriter", [
+        "copywriting",
+        "marketing-psychology",
+      ]),
       providerOptions: PROVIDER_OPTIONS_FOR_SETUP(f),
     };
     const stage = resolveHeadlessRoleModel({
@@ -485,6 +694,10 @@ describe("Phase 2B D10 precedence（resolveHeadlessRoleModel，flag on）", () =
       ...base,
       roleRef: "strategist",
       project: { brandId: "nordic-roast", campaignId: "camp-1", stageId: "S2_STRATEGY" },
+      execution_context: actualExecutionContext(f, "strategist", [
+        "marketing-plan",
+        "content-strategy",
+      ]),
       projectOverrides: {},
     });
     expect(primary.resolved.model).toBe("m-primary");
@@ -505,7 +718,10 @@ describe("Phase 2B D10 precedence（resolveHeadlessRoleModel，flag on）", () =
         campaignId: "camp-1",
         stageId: "S3_COPY",
       },
-      skills: ["copy-editing", "marketing-psychology"],
+      execution_context: actualExecutionContext(f, "reviewers/copy-auditor", [
+        "copy-editing",
+        "marketing-psychology",
+      ]),
       providerOptions: PROVIDER_OPTIONS_FOR_SETUP(f),
     };
     const stage = resolveHeadlessRoleModel({
@@ -544,6 +760,7 @@ describe("Phase 2B D10 precedence（resolveHeadlessRoleModel，flag on）", () =
         campaignId: "camp-1",
         stageId: "S5_PRODUCTION",
       },
+      execution_context: actualExecutionContext(f, "reviewers/vlm-visual-qa", ["image"]),
       projectOverrides: {},
     });
     expect(primary.resolved.model).toBe("m-primary");
@@ -560,7 +777,10 @@ describe("Phase 2B D10 precedence（resolveHeadlessRoleModel，flag on）", () =
       tenantDir: f.tenantDir,
       mktConfig: loadMktConfig(f.configPath),
       project: { brandId: "nordic-roast", campaignId: "camp-1", stageId: "S3_COPY" },
-      skills: ["copywriting", "marketing-psychology"],
+      execution_context: actualExecutionContext(f, "copywriter", [
+        "copywriting",
+        "marketing-psychology",
+      ]),
       providerOptions: PROVIDER_OPTIONS_FOR_SETUP(f),
     };
     let malformed: unknown;
@@ -685,7 +905,10 @@ describe("Phase 2B projection authority：drift／pending_rebuild fail closed", 
         mktConfig: loadMktConfig(f.configPath),
         project: { brandId: "nordic-roast", campaignId: "camp-drift", stageId: "S0_CATALOG" },
         projectOverrides: null,
-        skills: ["reverse-engineer-marketing", "market-research"],
+        execution_context: actualExecutionContext(f, "site-crawler", [
+          "reverse-engineer-marketing",
+          "market-research",
+        ]),
         providerOptions: PROVIDER_OPTIONS_FOR_SETUP(f),
       });
     } catch (error) {
@@ -714,7 +937,6 @@ describe("Phase 2B projection authority：drift／pending_rebuild fail closed", 
 
   it("pending_rebuild marker → fail closed 零呼叫", async () => {
     const f = setupP2B();
-    const { botIdSafeDir } = await import("../core/runtime/bot-id");
     const safeDir = botIdSafeDir("role:site-crawler");
     const markerDir = path.join(f.tenantDir, "overrides", "bots", safeDir);
     fs.mkdirSync(markerDir, { recursive: true });
@@ -734,7 +956,10 @@ describe("Phase 2B projection authority：drift／pending_rebuild fail closed", 
         mktConfig: loadMktConfig(f.configPath),
         project: { brandId: "nordic-roast", campaignId: "camp-pending", stageId: "S0_CATALOG" },
         projectOverrides: null,
-        skills: ["reverse-engineer-marketing", "market-research"],
+        execution_context: actualExecutionContext(f, "site-crawler", [
+          "reverse-engineer-marketing",
+          "market-research",
+        ]),
         providerOptions: PROVIDER_OPTIONS_FOR_SETUP(f),
       });
     } catch (error) {
@@ -766,6 +991,7 @@ describe("Phase 2B task-runner：task role 與 checker 分開解析", () => {
       registryDir: f.registryDir,
       mktConfig: loadMktConfig(f.configPath),
       streamFn,
+      pricing: P2B_PRICING,
       botRouterEnabled: true,
       configPath: f.configPath,
       credentialsPath: f.credentialsPath,
@@ -841,6 +1067,19 @@ describe("Phase 2B task-runner：task role 與 checker 分開解析", () => {
       expect(row.estimated_usd).toBeNull();
       expect(row.cost_unknown).toBe(1);
       expect(row.bot_id).toBeTruthy();
+    }
+    const trace = fs
+      .readFileSync(path.join(result.taskDir, "trace.jsonl"), "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line))
+      .filter(
+        (entry) => entry.role_id === "copywriter" || entry.role_id === "reviewers/copy-auditor",
+      );
+    expect(trace.length).toBeGreaterThanOrEqual(2);
+    for (const entry of trace) {
+      expect(entry.estimated_usd).toBeNull();
+      expect(entry.cost_unknown).toBe(true);
     }
   });
 });
@@ -1003,6 +1242,7 @@ describe("Phase 2B video-pipeline：video-director / brief-auditor / vlm-visual-
       tenantsRoot: f.tenantsRoot,
       registryDir: f.registryDir,
       mktConfig: loadMktConfig(f.configPath),
+      pricing: P2B_PRICING,
       streamFn: baseStream,
       imageAdapter: new MockImageAdapter(),
       keyframeWidth: 270,
@@ -1106,6 +1346,7 @@ describe("Phase 2B eval-runner：以角色身分改用同一個 bot resolver", (
       tenantId: "demo-tenant",
       mktConfig: loadMktConfig(f.configPath),
       streamFn,
+      pricing: P2B_PRICING,
       botRouterEnabled: true,
       configPath: f.configPath,
       credentialsPath: f.credentialsPath,
@@ -1373,5 +1614,899 @@ describe("Phase 2B state-machine S4 revise call site（maker/checker 皆走 bot 
     expect(trace.find((entry) => String(entry.run_id).includes("revise-checker"))?.bot_id).toBe(
       "role:reviewers/brief-auditor",
     );
+  });
+});
+
+
+describe("Phase 2B P1-1：成本 known/unknown 判定與 trace NULL", () => {
+  const EMPTY_PRICING = { models: {} };
+
+  function makeRunnerForCost(f: P2BSetup, streamFn: StreamFn, pricing: any = P2B_PRICING) {
+    return new TaskRunner({
+      tenantsRoot: f.tenantsRoot,
+      registryDir: f.registryDir,
+      mktConfig: loadMktConfig(f.configPath),
+      streamFn,
+      pricing,
+      botRouterEnabled: true,
+      configPath: f.configPath,
+      credentialsPath: f.credentialsPath,
+      providerCenterEnv: {},
+    });
+  }
+
+  function readTrace(dir: string): any[] {
+    return fs
+      .readFileSync(path.join(dir, "trace.jsonl"), "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+  }
+
+  it("純函數：明確 cost.total=0 且無 pricing → known 0；incompleteProviderTurn → unknown NULL", () => {
+    const explicitZero = {
+      circuit: {
+        usageRecords: [
+          { provider: "p", model: "m", raw: { input: 10, output: 5, cost: { total: 0 } } },
+        ],
+        estimatedUsd: 0,
+      },
+      incompleteProviderTurn: false,
+    };
+    expect(headlessRunCostFields(explicitZero as any, EMPTY_PRICING)).toEqual({
+      estimated_usd: 0,
+      cost_unknown: false,
+    });
+    const knownThenThrow = {
+      circuit: {
+        usageRecords: [
+          { provider: "p", model: "m", raw: { input: 10, output: 5, cost: { total: 0.01 } } },
+        ],
+        estimatedUsd: 0.01,
+      },
+      incompleteProviderTurn: true,
+    };
+    expect(headlessRunCostFields(knownThenThrow as any, EMPTY_PRICING)).toEqual({
+      estimated_usd: null,
+      cost_unknown: true,
+    });
+    const genuinelyUnknown = {
+      circuit: {
+        usageRecords: [
+          { provider: "p", model: "m", raw: { input: 10, output: 5 } },
+        ],
+        estimatedUsd: 0,
+      },
+      incompleteProviderTurn: false,
+    };
+    expect(headlessRunCostFields(genuinelyUnknown as any, EMPTY_PRICING)).toEqual({
+      estimated_usd: null,
+      cost_unknown: true,
+    });
+  });
+
+  it("明確 zero cost 無 pricing：ledger 與 trace 都是 known 0（不得誤標 unknown）", async () => {
+    const f = setupP2B();
+    const mock = createMockLLM(); // usage.cost.total = 0，且有 tokens
+    const runner = makeRunnerForCost(f, mock.streamFn, EMPTY_PRICING);
+    const result = await runner.runTask({
+      tenantId: "demo-tenant",
+      brandId: "nordic-roast",
+      taskName: "social-batch",
+      params: { platforms: "linkedin,threads" },
+      taskId: "task-p2b-zero-cost",
+    });
+    expect(result.state.status).toBe("completed");
+    const rows = queryUsageRows(f.tenantDir).filter((row) => row.task_id === "task-p2b-zero-cost");
+    expect(rows.length).toBeGreaterThanOrEqual(2);
+    for (const row of rows) {
+      expect(row.estimated_usd).toBe(0);
+      expect(row.cost_unknown).toBe(0);
+    }
+    const trace = readTrace(result.taskDir).filter(
+      (entry) => entry.role_id === "copywriter" || entry.role_id === "reviewers/copy-auditor",
+    );
+    expect(trace.length).toBeGreaterThanOrEqual(2);
+    for (const entry of trace) {
+      expect(entry.estimated_usd).toBe(0);
+      expect(entry.cost_unknown).toBe(false);
+    }
+  });
+
+  it("known → provider throw：聚合成本 unknown NULL，但保留已完成回合 token；ledger 與 trace 一致", async () => {
+    const f = setupP2B();
+    const calls: number[] = [];
+    const streamFn: StreamFn = (model) => {
+      calls.push(1);
+      if (calls.length === 1) {
+        return p2bStreamOfMessage(
+          p2bAssistantMessage(
+            [
+              p2bToolCall("w-1", "write_draft", {
+                relative_path: "drafts/copy_linkedin_01.md",
+                content: "第一回合已完成的內容",
+              }),
+            ],
+            {
+              provider: String((model as any)?.provider ?? ""),
+              model: String((model as any)?.id ?? ""),
+              usage: p2bUsage({ input: 100, output: 30, costTotal: 0.01 }),
+            },
+          ),
+        );
+      }
+      throw new Error("provider boom after known turn");
+    };
+    const runner = makeRunnerForCost(f, streamFn, EMPTY_PRICING);
+    const result = await runner.runTask({
+      tenantId: "demo-tenant",
+      brandId: "nordic-roast",
+      taskName: "social-batch",
+      params: { platforms: "linkedin,threads" },
+      taskId: "task-p2b-known-then-throw",
+    });
+    expect(result.state.status).toBe("failed");
+    expect(calls.length).toBe(2);
+    const rows = queryUsageRows(f.tenantDir).filter(
+      (row) => row.task_id === "task-p2b-known-then-throw",
+    );
+    const makerRow = rows.find((row) => row.role_id === "copywriter");
+    expect(makerRow).toBeTruthy();
+    expect(makerRow.estimated_usd).toBeNull();
+    expect(makerRow.cost_unknown).toBe(1);
+    expect(makerRow.input_tokens).toBe(100);
+    expect(makerRow.output_tokens).toBe(30);
+    expect(makerRow.bot_id).toBe("role:copywriter");
+    const makerTrace = readTrace(result.taskDir).find(
+      (entry) => entry.role_id === "copywriter" && entry.status !== "completed",
+    );
+    expect(makerTrace).toBeTruthy();
+    expect(makerTrace.estimated_usd).toBeNull();
+    expect(makerTrace.cost_unknown).toBe(true);
+    expect(makerTrace.input_tokens).toBe(100);
+    expect(makerTrace.output_tokens).toBe(30);
+  });
+
+  it("errorMessage + known usage：成本保持 known，token 明細保留；ledger 與 trace 一致", async () => {
+    const f = setupP2B();
+    const streamFn: StreamFn = (model) =>
+      p2bStreamOfMessage(
+        p2bAssistantMessage([], {
+          provider: String((model as any)?.provider ?? ""),
+          model: String((model as any)?.id ?? ""),
+          usage: p2bUsage({ input: 120, output: 40, costTotal: 0.01 }),
+          stopReason: "error",
+          errorMessage: "provider quota error",
+        }),
+      );
+    const runner = makeRunnerForCost(f, streamFn, EMPTY_PRICING);
+    const result = await runner.runTask({
+      tenantId: "demo-tenant",
+      brandId: "nordic-roast",
+      taskName: "social-batch",
+      params: { platforms: "linkedin,threads" },
+      taskId: "task-p2b-error-known-usage",
+    });
+    expect(result.state.status).toBe("failed");
+    const rows = queryUsageRows(f.tenantDir).filter(
+      (row) => row.task_id === "task-p2b-error-known-usage",
+    );
+    const makerRow = rows.find((row) => row.role_id === "copywriter");
+    expect(makerRow).toBeTruthy();
+    expect(makerRow.estimated_usd).toBeCloseTo(0.01, 8);
+    expect(makerRow.cost_unknown).toBe(0);
+    expect(makerRow.input_tokens).toBe(120);
+    expect(makerRow.output_tokens).toBe(40);
+    const makerTrace = readTrace(result.taskDir).find(
+      (entry) => entry.role_id === "copywriter",
+    );
+    expect(makerTrace).toBeTruthy();
+    expect(makerTrace.estimated_usd).toBeCloseTo(0.01, 8);
+    expect(makerTrace.cost_unknown).toBe(false);
+    expect(makerTrace.input_tokens).toBe(120);
+    expect(makerTrace.output_tokens).toBe(40);
+  });
+
+  it("完全缺 usage：state-machine trace 與 ledger 都寫 NULL（不寫 circuit 0）", async () => {
+    const f = setupP2B();
+    const mock = createMockLLM();
+    const engine = makeEngine(f, makeNoUsageStream(mock.streamFn), { botRouterEnabled: true });
+    await runCampaignToS1B(engine, "camp-no-usage-trace");
+    const tracePath = path.join(
+      f.tenantDir,
+      "campaigns",
+      "nordic-roast",
+      "camp-no-usage-trace",
+      "trace.jsonl",
+    );
+    const trace = readTrace(path.dirname(tracePath)).filter(
+      (entry) =>
+        entry.role_id === "pm-product" || entry.role_id === "reviewers/positioning-auditor",
+    );
+    expect(trace.length).toBeGreaterThanOrEqual(2);
+    for (const entry of trace) {
+      expect(entry.estimated_usd).toBeNull();
+      expect(entry.cost_unknown).toBe(true);
+      expect(entry.bot_id).toBeTruthy();
+    }
+    const rows = queryUsageRows(f.tenantDir).filter((row) => row.campaign_id === "camp-no-usage-trace");
+    expect(rows.length).toBeGreaterThanOrEqual(2);
+    for (const row of rows) {
+      expect(row.estimated_usd).toBeNull();
+      expect(row.cost_unknown).toBe(1);
+    }
+  });
+
+
+  it("P1-1a：非空 pricing 下 provider 明確成本（含 0／正數）不被 circuit 估算覆蓋", () => {
+    const pricing = {
+      models: {
+        default: { input: 1, cached: 0.1, output: 2 },
+        "p/model-specific": { input: 1, cached: 0, output: 0 },
+      },
+    };
+    const breakerZero = new CircuitBreaker({ pricing });
+    breakerZero.recordTurn(
+      { input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } },
+      "p",
+      "m-other",
+    );
+    expect(breakerZero.getSummary().estimatedUsd).toBe(1);
+    expect(
+      headlessRunCostFields({ circuit: breakerZero.getSummary() }, pricing),
+    ).toEqual({ estimated_usd: 0, cost_unknown: false });
+
+    const breakerPositive = new CircuitBreaker({ pricing });
+    breakerPositive.recordTurn(
+      { input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0, cost: { total: 0.01 } },
+      "p",
+      "model-specific",
+    );
+    expect(breakerPositive.getSummary().estimatedUsd).toBe(1);
+    expect(
+      headlessRunCostFields({ circuit: breakerPositive.getSummary() }, pricing),
+    ).toEqual({ estimated_usd: 0.01, cost_unknown: false });
+  });
+
+  it("P1-1a：混合成本（provider 明確成本 + pricing 估算）逐筆正確相加", () => {
+    const pricing = {
+      models: {
+        "p/modelA": { input: 10, cached: 0, output: 0 },
+        "p/modelB": { input: 0.5, cached: 0, output: 0 },
+      },
+    };
+    const breaker = new CircuitBreaker({ pricing });
+    breaker.recordTurn(
+      { input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0, cost: { total: 0.25 } },
+      "p",
+      "modelA",
+    );
+    breaker.recordTurn(
+      { input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 },
+      "p",
+      "modelB",
+    );
+    // circuit 會用 pricing 算成 10 + 0.5；flag-on 必須是 provider 0.25 + pricing 0.5。
+    expect(breaker.getSummary().estimatedUsd).toBe(10.5);
+    expect(
+      headlessRunCostFields({ circuit: breaker.getSummary() }, pricing),
+    ).toEqual({ estimated_usd: 0.75, cost_unknown: false });
+  });
+
+  it("P1-1a 整合：非空 default pricing 下 explicit zero 的 ledger 與 trace 精確為 0", async () => {
+    const f = setupP2B();
+    const mock = createMockLLM(); // usage.cost.total = 0, tokens 1000/200
+    const pricing = { models: { default: { input: 5, cached: 0, output: 10 } } };
+    const runner = makeRunnerForCost(f, mock.streamFn, pricing);
+    const result = await runner.runTask({
+      tenantId: "demo-tenant",
+      brandId: "nordic-roast",
+      taskName: "social-batch",
+      params: { platforms: "linkedin,threads" },
+      taskId: "task-p2b-zero-with-pricing",
+    });
+    expect(result.state.status).toBe("completed");
+    const rows = queryUsageRows(f.tenantDir).filter(
+      (row) => row.task_id === "task-p2b-zero-with-pricing",
+    );
+    expect(rows.length).toBeGreaterThanOrEqual(2);
+    for (const row of rows) {
+      expect(row.estimated_usd).toBe(0);
+      expect(row.cost_unknown).toBe(0);
+    }
+    const trace = readTrace(result.taskDir).filter(
+      (entry) => entry.role_id === "copywriter" || entry.role_id === "reviewers/copy-auditor",
+    );
+    for (const entry of trace) {
+      expect(entry.estimated_usd).toBe(0);
+      expect(entry.cost_unknown).toBe(false);
+    }
+  });
+
+  it("P1-1a 整合：混合成本 ledger 與 trace 精確為 provider 0.25 + pricing 0.125 = 0.375", async () => {
+    const f = setupP2B();
+    const inner = createMockLLM();
+    const pricing = {
+      models: {
+        default: { input: 125, cached: 0, output: 0 },
+        [`${P2B_PROVIDER}/m-exec`]: { input: 125, cached: 0, output: 0 },
+      },
+    };
+    let makerTurn = 0;
+    const streamFn: StreamFn = (model, context, options) => {
+      const source = inner.streamFn(model as any, context as any, options as any) as any;
+      const out = createAssistantMessageEventStream();
+      const modelId = String((model as any)?.id ?? "");
+      (async () => {
+        try {
+          for await (const event of source) {
+            if (event && event.type === "done" && event.message) {
+              let msg = { ...event.message };
+              if (modelId === "m-exec") {
+                makerTurn += 1;
+                if (makerTurn === 1) {
+                  msg = {
+                    ...msg,
+                    usage: {
+                      input: 1000,
+                      output: 0,
+                      cacheRead: 0,
+                      cacheWrite: 0,
+                      totalTokens: 1000,
+                      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.25 },
+                    },
+                  };
+                } else {
+                  msg = {
+                    ...msg,
+                    usage: {
+                      input: 1000,
+                      output: 0,
+                      cacheRead: 0,
+                      cacheWrite: 0,
+                      totalTokens: 1000,
+                    },
+                  };
+                }
+              }
+              out.push({ ...event, message: msg } as any);
+              out.end(msg as any);
+            } else {
+              out.push(event as any);
+            }
+          }
+        } catch (error) {
+          out.push({
+            type: "error",
+            reason: "error",
+            error: { message: error instanceof Error ? error.message : String(error) },
+          } as any);
+          out.end();
+        }
+      })();
+      return out as any;
+    };
+    const runner = makeRunnerForCost(f, streamFn, pricing);
+    const result = await runner.runTask({
+      tenantId: "demo-tenant",
+      brandId: "nordic-roast",
+      taskName: "social-batch",
+      params: { platforms: "linkedin,threads" },
+      taskId: "task-p2b-mixed-cost",
+    });
+    expect(result.state.status, result.state.error).toBe("completed");
+    const rows = queryUsageRows(f.tenantDir).filter(
+      (row) => row.task_id === "task-p2b-mixed-cost",
+    );
+    const makerRow = rows.find((row) => row.role_id === "copywriter");
+    expect(makerRow).toBeTruthy();
+    expect(makerRow.estimated_usd).toBe(0.375);
+    expect(makerRow.cost_unknown).toBe(0);
+    const makerTrace = readTrace(result.taskDir).find(
+      (entry) => entry.role_id === "copywriter" && entry.status === "completed",
+    );
+    expect(makerTrace).toBeTruthy();
+    expect(makerTrace.estimated_usd).toBe(0.375);
+    expect(makerTrace.cost_unknown).toBe(false);
+  });
+});
+
+
+describe("Phase 2B P1-2 / P1-4：S5 skipVlm 與 VLM vision guard", () => {
+  function makeS5Engine(f: P2BSetup, streamFn: StreamFn) {
+    return new CampaignEngine({
+      tenantsRoot: f.tenantsRoot,
+      registryDir: f.registryDir,
+      mktConfig: {
+        ...loadMktConfig(f.configPath),
+        model_aliases: {
+          "vlm-qa": { provider: P2B_PROVIDER, model: "m-exec" },
+        },
+      },
+      pricing: P2B_PRICING,
+      streamFn,
+      imageAdapter: new MockImageAdapter(),
+      recordToCatalog: true,
+      botRouterEnabled: true,
+      configPath: f.configPath,
+      credentialsPath: f.credentialsPath,
+      providerCenterEnv: {},
+    });
+  }
+
+  function s5HarnessProject(vlmVisualQa: boolean): Record<string, unknown> {
+    return {
+      harness: {
+        preset_id: "p2b-test",
+        preset_name: "p2b-test",
+        capabilities: { vlm_visual_qa: vlmVisualQa },
+        params: {},
+      },
+    };
+  }
+
+  it("skipVlm=true 且 VLM binding/projection 故障：S5 依 skip 完成，VLM 零呼叫、零 usage", async () => {
+    const f = setupP2B();
+    // seed 後改 vlm role binding，不重投影 → VLM 投影 drift（若被解析必定 fail closed）。
+    writeTenantRoleOverride(f.tenantsRoot, "demo-tenant", "reviewers/vlm-visual-qa", {
+      provider: P2B_PROVIDER,
+      model: "m-alt",
+    });
+    const capture: Array<{ provider: string; id: string; systemPrompt: string }> = [];
+    const engine = makeS5Engine(f, makeS5VlmStream(capture));
+    const { campaignDir } = await createS5Campaign(engine, "camp-s5-skip", s5HarnessProject(false));
+    const state = await engine.resumeCampaign("demo-tenant", "nordic-roast", "camp-s5-skip");
+    expect(state.stages.S5_PRODUCTION?.status).toBe("waiting_gate");
+    expect(fs.existsSync(path.join(campaignDir, "artifacts", "05_production_manifest.json"))).toBe(true);
+    expect(capture).toHaveLength(0);
+    const vlmRows = queryUsageRows(f.tenantDir).filter(
+      (row) => row.role_id === "reviewers/vlm-visual-qa",
+    );
+    expect(vlmRows).toHaveLength(0);
+    const skipTrace = fs
+      .readFileSync(path.join(campaignDir, "trace.jsonl"), "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    expect(skipTrace.some((entry) => entry.role_id === "reviewers/vlm-visual-qa")).toBe(false);
+  });
+
+  it("vlm_visual_qa=true 且同樣 VLM projection drift：在 VLM provider 前 fail closed（不靜默跳過）", async () => {
+    const f = setupP2B();
+    writeTenantRoleOverride(f.tenantsRoot, "demo-tenant", "reviewers/vlm-visual-qa", {
+      provider: P2B_PROVIDER,
+      model: "m-alt",
+    });
+    const capture: Array<{ provider: string; id: string; systemPrompt: string }> = [];
+    const engine = makeS5Engine(f, makeS5VlmStream(capture));
+    await createS5Campaign(engine, "camp-s5-qa-drift", s5HarnessProject(true));
+    await expect(
+      engine.resumeCampaign("demo-tenant", "nordic-roast", "camp-s5-qa-drift"),
+    ).rejects.toThrow(/投影|BOT_UNAVAILABLE/);
+    expect(capture).toHaveLength(0);
+    const vlmRows = queryUsageRows(f.tenantDir).filter(
+      (row) => row.role_id === "reviewers/vlm-visual-qa",
+    );
+    expect(vlmRows).toHaveLength(0);
+    const state = await engine.getCampaignStatus("demo-tenant", "nordic-roast", "camp-s5-qa-drift");
+    expect(state.stages.S5_PRODUCTION?.status).toBe("interrupted");
+  });
+
+  it("text-only VLM binding（enabled/credential ready 但無 vision）：S5 零 VLM provider、fail closed", async () => {
+    const f = setupP2B();
+    writesRoleAndOverrides(f.tenantsRoot, "reviewers/vlm-visual-qa", {
+      provider: P2B_PROVIDER,
+      model: "m-text",
+    });
+    expect(
+      runBotProjectionSeed({
+        registryDir: f.registryDir,
+        tenantsRoot: f.tenantsRoot,
+        configPath: f.configPath,
+      }).verified,
+    ).toBe(true);
+    const capture: Array<{ provider: string; id: string; systemPrompt: string }> = [];
+    const engine = makeS5Engine(f, makeS5VlmStream(capture));
+    await createS5Campaign(engine, "camp-s5-vision-guard", s5HarnessProject(true));
+    await expect(
+      engine.resumeCampaign("demo-tenant", "nordic-roast", "camp-s5-vision-guard"),
+    ).rejects.toThrow(/MODEL_CAPABILITY_MISSING/);
+    expect(capture).toHaveLength(0);
+    const vlmRows = queryUsageRows(f.tenantDir).filter(
+      (row) => row.role_id === "reviewers/vlm-visual-qa",
+    );
+    expect(vlmRows).toHaveLength(0);
+    const state = await engine.getCampaignStatus("demo-tenant", "nordic-roast", "camp-s5-vision-guard");
+    expect(state.stages.S5_PRODUCTION?.status).toBe("interrupted");
+    expect(state.stages.S5_PRODUCTION?.last_error).toMatch(/MODEL_CAPABILITY_MISSING/);
+  });
+
+  it("S5 project checker skills 與實際 VLM prompt/usage digest 一致（vision-enabled）", async () => {
+    const f = setupP2B();
+    const skillDir = path.join(f.tenantDir, "overrides", "skills", "market-research");
+    fs.mkdirSync(skillDir, { recursive: true });
+    const marker = "TENANT_S5_MARKER_2026";
+    fs.writeFileSync(path.join(skillDir, "SKILL.md"), `# market-research\n\n${marker}\n`, "utf8");
+    const overlayDir = path.join(f.tenantDir, "overrides", "roles", "reviewers", "vlm-visual-qa");
+    fs.mkdirSync(overlayDir, { recursive: true });
+    const overlayMarker = "TENANT_S5_OVERLAY_MARKER_2026";
+    fs.writeFileSync(path.join(overlayDir, "overlay.append.md"), `\n${overlayMarker}\n`, "utf8");
+    const overrides = {
+      ...s5HarnessProject(true),
+      stage_checker_skills: { S5_PRODUCTION: ["market-research"] },
+    };
+    const capture: Array<{ provider: string; id: string; systemPrompt: string }> = [];
+    const engine = makeS5Engine(f, makeS5VlmStream(capture));
+    const { campaignDir: s5CampaignDir } = await createS5Campaign(engine, "camp-s5-context", overrides);
+    const state = await engine.resumeCampaign("demo-tenant", "nordic-roast", "camp-s5-context");
+    expect(state.stages.S5_PRODUCTION?.status).toBe("waiting_gate");
+    expect(capture).toHaveLength(1);
+    expect(capture[0]?.provider).toBe(P2B_PROVIDER);
+    expect(capture[0]?.id).toBe("m-vision");
+    expect(capture[0]?.systemPrompt).toContain(marker);
+    expect(capture[0]?.systemPrompt).toContain(overlayMarker);
+
+    const vlmRows = queryUsageRows(f.tenantDir).filter(
+      (row) =>
+        row.campaign_id === "camp-s5-context" &&
+        row.role_id === "reviewers/vlm-visual-qa" &&
+        row.model === "m-vision",
+    );
+    expect(vlmRows).toHaveLength(1);
+    const expectedProfile = loadRoleProfile(
+      f.registryDir,
+      "reviewers/vlm-visual-qa",
+      f.tenantDir,
+    );
+    const expectedOverlay = loadRoleOverlay(f.registryDir, "reviewers/vlm-visual-qa", f.tenantDir);
+    const expectedComposed = composeSkills({
+      tenantDir: f.tenantDir,
+      registryDir: f.registryDir,
+      names: ["market-research"],
+    });
+    const expected = resolveHeadlessRoleModel({
+      tenantId: "demo-tenant",
+      roleRef: "reviewers/vlm-visual-qa",
+      purpose: "review",
+      registryDir: f.registryDir,
+      tenantDir: f.tenantDir,
+      mktConfig: loadMktConfig(f.configPath),
+      project: { brandId: "nordic-roast", campaignId: "camp-s5-context", stageId: "S5_PRODUCTION" },
+      projectOverrides: overrides as any,
+      mode: "pro",
+      execution_context: buildHeadlessExecutionContext({
+        roleOverlayText: expectedOverlay,
+        roleProfile: expectedProfile as unknown as Record<string, unknown>,
+        composedSkills: expectedComposed.skills,
+      }),
+      requiredCapabilities: ["vision"],
+      providerOptions: PROVIDER_OPTIONS_FOR_SETUP(f),
+    });
+    expect(vlmRows[0].purpose).toBe("review");
+    expect(vlmRows[0].bot_id).toBe("role:reviewers/vlm-visual-qa");
+    expect(vlmRows[0].role_execution_context_digest).toBe(
+      expected.usage.role_execution_context_digest,
+    );
+    expect(vlmRows[0].resolved_model_digest).toBe(expected.resolved.resolved_model_digest);
+    const s5Trace = fs
+      .readFileSync(path.join(s5CampaignDir, "trace.jsonl"), "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    const vlmTrace = s5Trace.find((entry) => entry.role_id === "reviewers/vlm-visual-qa");
+    expect(vlmTrace?.model).toBe(`${P2B_PROVIDER}/m-vision`);
+    expect(vlmTrace?.bot_id).toBe("role:reviewers/vlm-visual-qa");
+    expect(vlmTrace?.role_execution_context_digest).toBe(
+      expected.usage.role_execution_context_digest,
+    );
+  });
+
+  it("video V2：text-only VLM binding → MODEL_CAPABILITY_MISSING、零 streamFn 呼叫", async () => {
+    const f = setupP2B();
+    writesRoleAndOverrides(f.tenantsRoot, "reviewers/vlm-visual-qa", {
+      provider: P2B_PROVIDER,
+      model: "m-text",
+    });
+    expect(
+      runBotProjectionSeed({
+        registryDir: f.registryDir,
+        tenantsRoot: f.tenantsRoot,
+        configPath: f.configPath,
+      }).verified,
+    ).toBe(true);
+    const campaignDir = path.join(
+      f.tenantDir,
+      "campaigns",
+      "nordic-roast",
+      "camp-video-vision-guard",
+    );
+    fs.mkdirSync(campaignDir, { recursive: true });
+    const now = new Date().toISOString();
+    fs.writeFileSync(
+      path.join(campaignDir, "video_state.json"),
+      JSON.stringify(
+        {
+          schema_version: 1,
+          tenant_id: "demo-tenant",
+          brand_id: "nordic-roast",
+          campaign_id: "camp-video-vision-guard",
+          storyboard_id: "sb_guard",
+          status: "v1_approved",
+          created_at: now,
+          updated_at: now,
+          keyframes: [],
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+    let calls = 0;
+    const streamFn: StreamFn = () => {
+      calls += 1;
+      return p2bStreamOfMessage(p2bAssistantMessage([]));
+    };
+    const engine = new VideoPipelineEngine({
+      tenantsRoot: f.tenantsRoot,
+      registryDir: f.registryDir,
+      mktConfig: loadMktConfig(f.configPath),
+      pricing: P2B_PRICING,
+      streamFn,
+      imageAdapter: new MockImageAdapter(),
+      keyframeWidth: 270,
+      keyframeHeight: 480,
+      botRouterEnabled: true,
+      configPath: f.configPath,
+      credentialsPath: f.credentialsPath,
+      providerCenterEnv: {},
+    });
+    await expect(
+      engine.resume("demo-tenant", "nordic-roast", "camp-video-vision-guard"),
+    ).rejects.toThrow(/MODEL_CAPABILITY_MISSING/);
+    expect(calls).toBe(0);
+    const rows = queryUsageRows(f.tenantDir).filter(
+      (row) => row.role_id === "reviewers/vlm-visual-qa",
+    );
+    expect(rows).toHaveLength(0);
+  });
+});
+
+
+describe("Phase 2B P1-3：role_execution_context_digest 必須等於實際 prompt context", () => {
+  function writeEvalJson(f: P2BSetup, name: string): string {
+    const file = path.join(f.tenants.tempRoot, name);
+    fs.writeFileSync(
+      file,
+      JSON.stringify({ evals: [{ id: "case_1", prompt: "請回覆 hi", assertions: ["hi"] }] }),
+      "utf8",
+    );
+    return file;
+  }
+
+  function makeEvalCaptureStream(
+    capture: Array<{ provider: string; id: string; systemPrompt: string }>,
+  ): StreamFn {
+    const streamFn: StreamFn = (model, context: any) => {
+      const provider = String((model as any)?.provider ?? "");
+      const id = String((model as any)?.id ?? "");
+      capture.push({ provider, id, systemPrompt: String(context?.systemPrompt ?? "") });
+      return p2bStreamOfMessage(
+        p2bAssistantMessage(
+          [p2bToolCall("eval-submit", "submit_contract", { response: "hi" })],
+          { provider, model: id, usage: p2bUsage({ costTotal: 0.01 }) },
+        ),
+      );
+    };
+    return streamFn;
+  }
+
+  it("自訂 homeSkillsDir：實際 prompt 與 digest 同步使用 custom home 的 skill 內容", async () => {
+    const f = setupP2B();
+    const customHome = fs.mkdtempSync(path.join(os.tmpdir(), "p2b-custom-home-"));
+    cleanups.push(() => fs.rmSync(customHome, { recursive: true, force: true }));
+    fs.cpSync(path.join(repoRoot(), "tests", "fixtures", "skills"), customHome, {
+      recursive: true,
+    });
+    const copySkill = path.join(customHome, "copywriting", "SKILL.md");
+    fs.writeFileSync(copySkill, "# copywriting\n\nCUSTOM_HOME_MARKER_V1\n", "utf8");
+    const emptyEnvDir = fs.mkdtempSync(path.join(os.tmpdir(), "p2b-empty-skills-"));
+    cleanups.push(() => fs.rmSync(emptyEnvDir, { recursive: true, force: true }));
+    const previousEnv = process.env.MKT_SKILLS_DIR;
+    process.env.MKT_SKILLS_DIR = emptyEnvDir;
+    try {
+      const evalFile = writeEvalJson(f, "evals-custom-home.json");
+      const capture1: Array<{ provider: string; id: string; systemPrompt: string }> = [];
+      const report1 = await runEvalFile({
+        roleId: "copywriter",
+        evalFile,
+        registryDir: f.registryDir,
+        tenantDir: f.tenantDir,
+        tenantId: "demo-tenant",
+        mktConfig: loadMktConfig(f.configPath),
+        streamFn: makeEvalCaptureStream(capture1),
+        pricing: P2B_PRICING,
+        homeSkillsDir: customHome,
+        botRouterEnabled: true,
+        configPath: f.configPath,
+        credentialsPath: f.credentialsPath,
+        providerCenterEnv: {},
+      });
+      expect(capture1[0]?.systemPrompt).toContain("CUSTOM_HOME_MARKER_V1");
+      expect(report1.role_execution_context_digest).toMatch(/^[0-9a-f]{64}$/);
+      expect(capture1[0]?.id).toBe("m-exec");
+
+      fs.writeFileSync(copySkill, "# copywriting\n\nCUSTOM_HOME_MARKER_V2\n", "utf8");
+      const capture2: Array<{ provider: string; id: string; systemPrompt: string }> = [];
+      const report2 = await runEvalFile({
+        roleId: "copywriter",
+        evalFile,
+        registryDir: f.registryDir,
+        tenantDir: f.tenantDir,
+        tenantId: "demo-tenant",
+        mktConfig: loadMktConfig(f.configPath),
+        streamFn: makeEvalCaptureStream(capture2),
+        pricing: P2B_PRICING,
+        homeSkillsDir: customHome,
+        botRouterEnabled: true,
+        configPath: f.configPath,
+        credentialsPath: f.credentialsPath,
+        providerCenterEnv: {},
+      });
+      expect(capture2[0]?.systemPrompt).toContain("CUSTOM_HOME_MARKER_V2");
+      expect(report2.role_execution_context_digest).not.toBe(
+        report1.role_execution_context_digest,
+      );
+    } finally {
+      if (previousEnv === undefined) delete process.env.MKT_SKILLS_DIR;
+      else process.env.MKT_SKILLS_DIR = previousEnv;
+    }
+  });
+
+  it("tenant skill 同名覆寫與 tenant overlay：實際 prompt 與 digest 同步改變", async () => {
+    const f = setupP2B();
+    const evalFile = writeEvalJson(f, "evals-tenant-skill.json");
+    const run = async (capture: Array<{ provider: string; id: string; systemPrompt: string }>) =>
+      runEvalFile({
+        roleId: "copywriter",
+        evalFile,
+        registryDir: f.registryDir,
+        tenantDir: f.tenantDir,
+        tenantId: "demo-tenant",
+        mktConfig: loadMktConfig(f.configPath),
+        streamFn: makeEvalCaptureStream(capture),
+        pricing: P2B_PRICING,
+        botRouterEnabled: true,
+        configPath: f.configPath,
+        credentialsPath: f.credentialsPath,
+        providerCenterEnv: {},
+      });
+    const capture0: Array<{ provider: string; id: string; systemPrompt: string }> = [];
+    const report0 = await run(capture0);
+    const skillDir = path.join(f.tenantDir, "overrides", "skills", "copywriting");
+    fs.mkdirSync(skillDir, { recursive: true });
+    const tenantMarker = "TENANT_SKILL_MARKER_0323";
+    fs.writeFileSync(path.join(skillDir, "SKILL.md"), `# copywriting\n\n${tenantMarker}\n`, "utf8");
+    const capture1: Array<{ provider: string; id: string; systemPrompt: string }> = [];
+    const report1 = await run(capture1);
+    expect(capture1[0]?.systemPrompt).toContain(tenantMarker);
+    expect(report1.role_execution_context_digest).not.toBe(
+      report0.role_execution_context_digest,
+    );
+
+    const overlayDir = path.join(f.tenantDir, "overrides", "roles", "copywriter");
+    fs.mkdirSync(overlayDir, { recursive: true });
+    const overlayMarker = "TENANT_OVERLAY_MARKER_7788";
+    fs.writeFileSync(path.join(overlayDir, "overlay.append.md"), `\n${overlayMarker}\n`, "utf8");
+    const capture2: Array<{ provider: string; id: string; systemPrompt: string }> = [];
+    const report2 = await run(capture2);
+    expect(capture2[0]?.systemPrompt).toContain(overlayMarker);
+    expect(report2.role_execution_context_digest).not.toBe(
+      report1.role_execution_context_digest,
+    );
+  });
+
+  it("eval flag on：非 whitelist／缺 skill 必須先 fail closed，零 provider 呼叫", async () => {
+    const f = setupP2B();
+    const evalFile = writeEvalJson(f, "evals-skill-fail.json");
+    let capturedCalls = 0;
+    const streamFn: StreamFn = () => {
+      capturedCalls += 1;
+      return p2bStreamOfMessage(p2bAssistantMessage([]));
+    };
+    const baseOptions = {
+      roleId: "copywriter",
+      evalFile,
+      registryDir: f.registryDir,
+      tenantDir: f.tenantDir,
+      tenantId: "demo-tenant",
+      mktConfig: loadMktConfig(f.configPath),
+      streamFn,
+      pricing: P2B_PRICING,
+      botRouterEnabled: true,
+      configPath: f.configPath,
+      credentialsPath: f.credentialsPath,
+      providerCenterEnv: {},
+    };
+    writeTenantRoleOverride(
+      f.tenantsRoot,
+      "demo-tenant",
+      "copywriter",
+      { provider: P2B_PROVIDER, model: "m-exec", thinking: "low", max_tokens: 2048 },
+      ["skills_add:", "  - not-in-whitelist"],
+    );
+    await expect(runEvalFile(baseOptions)).rejects.toThrow(/not-in-whitelist|核心白名單/);
+    expect(capturedCalls).toBe(0);
+
+    writeTenantRoleOverride(
+      f.tenantsRoot,
+      "demo-tenant",
+      "copywriter",
+      { provider: P2B_PROVIDER, model: "m-exec", thinking: "low", max_tokens: 2048 },
+      [
+        "skills_remove:",
+        "  - copywriting",
+        "  - social",
+        "  - copy-editing",
+        "  - marketing-psychology",
+        "skills_add:",
+        "  - copywriting",
+      ],
+    );
+    const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), "p2b-empty-home-"));
+    cleanups.push(() => fs.rmSync(emptyHome, { recursive: true, force: true }));
+    await expect(
+      runEvalFile({ ...baseOptions, homeSkillsDir: emptyHome }),
+    ).rejects.toThrow(/找不到 skill/);
+    expect(capturedCalls).toBe(0);
+  });
+
+  it("project role_skills 只計入目前 role 的 entry：無關角色改變不影響本角色 digest", () => {
+    const f = setupP2B();
+    const executionContext = actualExecutionContext(f, "copywriter", [
+      "copywriting",
+      "marketing-psychology",
+    ]);
+    const baseInput = {
+      tenantId: "demo-tenant",
+      roleRef: "copywriter",
+      purpose: "execute" as const,
+      registryDir: f.registryDir,
+      tenantDir: f.tenantDir,
+      mktConfig: loadMktConfig(f.configPath),
+      project: { brandId: "nordic-roast", campaignId: "camp-1", stageId: "S3_COPY" },
+      mode: "pro",
+      execution_context: executionContext,
+      providerOptions: PROVIDER_OPTIONS_FOR_SETUP(f),
+    };
+    const a = resolveHeadlessRoleModel({
+      ...baseInput,
+      projectOverrides: {
+        role_skills: {
+          copywriter: ["copywriting"],
+          strategist: ["marketing-plan"],
+        },
+      } as any,
+    });
+    const b = resolveHeadlessRoleModel({
+      ...baseInput,
+      projectOverrides: {
+        role_skills: {
+          copywriter: ["copywriting"],
+          strategist: ["content-strategy"],
+        },
+      } as any,
+    });
+    expect(b.usage.role_execution_context_digest).toBe(a.usage.role_execution_context_digest);
+
+    const c = resolveHeadlessRoleModel({
+      ...baseInput,
+      projectOverrides: {
+        role_skills: {
+          copywriter: ["marketing-psychology"],
+          strategist: ["content-strategy"],
+        },
+      } as any,
+    });
+    expect(c.usage.role_execution_context_digest).not.toBe(a.usage.role_execution_context_digest);
   });
 });

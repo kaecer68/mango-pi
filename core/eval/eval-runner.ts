@@ -7,6 +7,7 @@ import { loadMktConfig, defaultMangoPiDir, type MktConfig } from "../runtime/age
 import { resolveBindingThinking, resolveRoleModelBinding } from "../runtime/model-binding";
 import {
   HeadlessBotModelError,
+  buildHeadlessExecutionContext,
   headlessProviderOptions,
   isHeadlessBotRouterEnabled,
   resolveHeadlessRoleModel,
@@ -269,10 +270,13 @@ export async function runEvalFile(options: EvalRunnerOptions): Promise<EvalRepor
     ...(options.modelCatalogCachePath ? { modelCatalogCachePath: options.modelCatalogCachePath } : {}),
     ...(options.providerCenterEnv ? { providerCenterEnv: options.providerCenterEnv } : {}),
   };
+  const headlessMode = isHeadlessBotRouterEnabled(botRouterConfig);
   let model = options.model;
   let thinking: ReturnType<typeof resolveBindingThinking> = "off";
   let headlessInfo: HeadlessResolvedRoleModel | null = null;
-  if (isHeadlessBotRouterEnabled(botRouterConfig)) {
+  let roleOverlay = `# Role Overlay — Eval Role\n\n角色：${options.roleId}\n請專業地完成評測題目。`;
+  let skillMethodology = "（未掛載 skill）";
+  if (headlessMode) {
     // Phase 2B（flag on）：eval 以角色身分執行 → 同一個 bot resolver（execute/review），
     // 不讀全域 alias；projection drift／pending_rebuild／無效 override 一律 fail closed。
     const tenantDir = options.tenantDir;
@@ -290,6 +294,20 @@ export async function runEvalFile(options: EvalRunnerOptions): Promise<EvalRepor
     }
     const profileForModel = loadRoleProfile(registryDir, options.roleId, tenantDir);
     const skills = profileForModel.skills?.length ? profileForModel.skills : [];
+    const overlayForModel = loadRoleOverlay(registryDir, options.roleId, tenantDir);
+    // flag on 必須先成功 compose（缺 skill／非 whitelist 不得吞掉）；實際 prompt 與 digest 用同一份。
+    const composedSkills = composeSkills({
+      tenantDir,
+      registryDir,
+      homeSkillsDir: options.homeSkillsDir,
+      names: skills,
+    });
+    const executionContext = buildHeadlessExecutionContext({
+      roleOverlayText: overlayForModel,
+      roleProfile: profileForModel as unknown as Record<string, unknown>,
+      composedSkills: composedSkills.skills,
+      homeSkillsDir: options.homeSkillsDir,
+    });
     const resolved = resolveHeadlessRoleModel({
       tenantId,
       roleRef: options.roleId,
@@ -297,12 +315,14 @@ export async function runEvalFile(options: EvalRunnerOptions): Promise<EvalRepor
       registryDir,
       tenantDir,
       mktConfig,
-      skills,
+      execution_context: executionContext,
       providerOptions: headlessProviderOptions(botRouterConfig),
     });
     headlessInfo = resolved;
     model = resolved.model;
     thinking = resolved.thinking;
+    roleOverlay = overlayForModel;
+    skillMethodology = composedSkills.combinedContent || "（未掛載 skill）";
   } else if (!model) {
     // eval 以角色身分執行：一律走角色自己的明確 model_binding（SSOT §9.2）。
     const profile = loadRoleProfile(registryDir, options.roleId, options.tenantDir);
@@ -317,29 +337,27 @@ export async function runEvalFile(options: EvalRunnerOptions): Promise<EvalRepor
   }
   const { evalFile } = loadEvalFile(options.evalFile);
 
-  const evalTenantDir = isHeadlessBotRouterEnabled(botRouterConfig)
-    ? options.tenantDir
-    : undefined;
-  let roleOverlay = `# Role Overlay — Eval Role\n\n角色：${options.roleId}\n請專業地完成評測題目。`;
-  try {
-    roleOverlay = loadRoleOverlay(registryDir, options.roleId, evalTenantDir);
-  } catch {
-    // fallback overlay
-  }
-  let skillMethodology = "（未掛載 skill）";
-  try {
-    const profile = loadRoleProfile(registryDir, options.roleId, evalTenantDir);
-    const names = profile.skills?.length ? profile.skills : [];
-    if (names.length > 0) {
-      const composed = composeSkills({
-        registryDir,
-        homeSkillsDir: options.homeSkillsDir,
-        names,
-      });
-      skillMethodology = composed.combinedContent;
+  if (!headlessMode) {
+    // flag off：完全維持既有行為（舊 role profile／overlay／skill fallback）。
+    try {
+      roleOverlay = loadRoleOverlay(registryDir, options.roleId);
+    } catch {
+      // fallback overlay
     }
-  } catch {
-    // keep fallback
+    try {
+      const profile = loadRoleProfile(registryDir, options.roleId);
+      const names = profile.skills?.length ? profile.skills : [];
+      if (names.length > 0) {
+        const composed = composeSkills({
+          registryDir,
+          homeSkillsDir: options.homeSkillsDir,
+          names,
+        });
+        skillMethodology = composed.combinedContent;
+      }
+    } catch {
+      // keep fallback
+    }
   }
 
   const results: EvalCaseResult[] = [];

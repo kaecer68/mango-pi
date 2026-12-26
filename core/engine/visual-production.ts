@@ -16,6 +16,8 @@ import {
 } from "../runtime/durable-checkpoint";
 import type { PricingTable, CircuitBreakerConfig } from "../runtime/circuit-breaker";
 import {
+  HeadlessBotModelError,
+  headlessTraceCostFields,
   headlessTraceFields,
   headlessUsageFields,
   type HeadlessResolvedRoleModel,
@@ -62,6 +64,12 @@ export interface VisualProductionOptions {
   model: Model<any>;
   /** Phase 2B（flag on）：reviewers/vlm-visual-qa 的 ResolvedBotModel(review)；未提供時沿用 model（虛擬 executor legacy）。 */
   vlmRoleModel?: HeadlessResolvedRoleModel;
+  /** Phase 2B（flag on）：與 model resolver 使用同一份 effective VLM context（overlay/skills 已 compose）。 */
+  vlmContext?: {
+    roleOverlay: string;
+    skillMethodology: string;
+    skillHashes: Record<string, string>;
+  };
   streamFn?: StreamFn;
   pricing?: PricingTable;
   breakerConfig?: CircuitBreakerConfig;
@@ -397,6 +405,7 @@ async function runVlmQa(
       input_tokens: checkerResult.run.circuit.inputTokens,
       output_tokens: checkerResult.run.circuit.outputTokens,
       estimated_usd: checkerResult.run.circuit.estimatedUsd,
+      ...headlessTraceCostFields(vlmRole, checkerResult.run, options.pricing),
       status:
         checkerResult.status === "completed"
           ? `checker_${checkerResult.verdict ?? "UNKNOWN"}`
@@ -708,6 +717,18 @@ function buildItemManifest(params: {
 export async function runVisualProduction(
   options: VisualProductionOptions,
 ): Promise<{ manifest: ProductionManifest; tracePath: string }> {
+  if (
+    options.vlmRoleModel &&
+    !options.vlmRoleModel.resolved.capabilities.includes("vision")
+  ) {
+    throw new HeadlessBotModelError({
+      code: "MODEL_CAPABILITY_MISSING",
+      detailCode: "missing:vision",
+      purpose: "review",
+      sourceRef: options.vlmRoleModel.resolved.source_ref,
+      message: `VLM QA 模型 ${options.vlmRoleModel.resolved.provider}/${options.vlmRoleModel.resolved.model} 缺少必要能力 vision（fail closed，未呼叫模型）。`,
+    });
+  }
   const campaignDir = path.resolve(options.campaignDir);
   const outputDir = path.join(campaignDir, "artifacts", "visual");
   fs.mkdirSync(outputDir, { recursive: true });
@@ -720,14 +741,27 @@ export async function runVisualProduction(
   }
   const tracePath = path.join(campaignDir, "trace.jsonl");
   try {
-    const roleProfile = loadRoleProfile(options.registryDir, "reviewers/vlm-visual-qa");
-    const skills = roleProfile.skills?.length ? roleProfile.skills : ["image"];
-    const composed = composeSkills({
-      tenantDir,
-      registryDir: options.registryDir,
-      homeSkillsDir: options.homeSkillsDir,
-      names: skills,
-    });
+    let vlmRoleOverlay: string;
+    let vlmSkillMethodology: string;
+    let vlmSkillHashes: Record<string, string>;
+    if (options.vlmContext) {
+      // flag on：state-machine 已用同一份 effective context 做 digest 與 prompt，不在此重猜。
+      vlmRoleOverlay = options.vlmContext.roleOverlay;
+      vlmSkillMethodology = options.vlmContext.skillMethodology;
+      vlmSkillHashes = options.vlmContext.skillHashes;
+    } else {
+      const roleProfile = loadRoleProfile(options.registryDir, "reviewers/vlm-visual-qa");
+      const skills = roleProfile.skills?.length ? roleProfile.skills : ["image"];
+      const composed = composeSkills({
+        tenantDir,
+        registryDir: options.registryDir,
+        homeSkillsDir: options.homeSkillsDir,
+        names: skills,
+      });
+      vlmRoleOverlay = loadRoleOverlay(options.registryDir, "reviewers/vlm-visual-qa");
+      vlmSkillMethodology = composed.combinedContent;
+      vlmSkillHashes = composed.hashes;
+    }
     const runtime: VisualProductionRuntime = {
       db,
       sandbox: new SandboxFs(campaignDir),
@@ -738,9 +772,9 @@ export async function runVisualProduction(
       outputDir,
       totalMediaUnits: 0,
       totalCostUsd: 0,
-      vlmRoleOverlay: loadRoleOverlay(options.registryDir, "reviewers/vlm-visual-qa"),
-      vlmSkillMethodology: composed.combinedContent,
-      vlmSkillHashes: composed.hashes,
+      vlmRoleOverlay,
+      vlmSkillMethodology,
+      vlmSkillHashes,
       vlmSchema: loadSchemaFile(options.registryDir, "visual_qa_verdict.schema.json"),
     };
 

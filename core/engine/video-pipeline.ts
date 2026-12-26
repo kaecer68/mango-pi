@@ -13,7 +13,9 @@ import {
 } from "../runtime/agent-factory";
 import { resolveBinding, resolveRoleModelBinding } from "../runtime/model-binding";
 import {
+  buildHeadlessExecutionContext,
   headlessProviderOptions,
+  headlessTraceCostFields,
   headlessTraceFields,
   headlessUsageFields,
   isHeadlessBotRouterEnabled,
@@ -21,6 +23,7 @@ import {
   resolveHeadlessRoleModel,
   type EngineResolvedRoleModel,
   type HeadlessBotRouterConfig,
+  type HeadlessExecutionContext,
 } from "../runtime/bot-headless";
 import { composeSkills } from "../runtime/skill-composer";
 import { loadPricingTable, type PricingTable, type CircuitBreakerConfig } from "../runtime/circuit-breaker";
@@ -189,8 +192,9 @@ export class VideoPipelineEngine {
       brandId?: string;
       campaignId?: string;
       stageId?: string;
-      skills?: readonly string[];
-    } = {},
+      executionContext: HeadlessExecutionContext;
+      requiredCapabilities?: readonly string[];
+    },
   ): EngineResolvedRoleModel {
     if (this.isHeadlessBotEnabled()) {
       const purpose = roleRef.startsWith("reviewers/") ? "review" : "execute";
@@ -210,7 +214,10 @@ export class VideoPipelineEngine {
               },
             }
           : {}),
-        ...(context.skills ? { skills: context.skills } : {}),
+        execution_context: context.executionContext,
+        ...(context.requiredCapabilities
+          ? { requiredCapabilities: context.requiredCapabilities }
+          : {}),
         providerOptions: headlessProviderOptions(this.botRouterConfig),
       });
     }
@@ -262,19 +269,33 @@ export class VideoPipelineEngine {
     };
   }
 
-  private composeRoleSkills(roleRef: string, overrideSkills: string[] | undefined, tenantId: string) {
-    const profile = loadRoleProfile(
-      this.registryDir,
-      roleRef,
-      this.isHeadlessBotEnabled() ? this.workspace.tenantDir(tenantId) : undefined,
-    );
-    const names = overrideSkills?.length ? overrideSkills : profile.skills ?? [];
-    return composeSkills({
-      tenantDir: this.workspace.tenantDir(tenantId),
+  /**
+   * 建立一次實際使用的角色 prompt context（profile/overlay/composed skills）。
+   * flag on 時 resolver digest 與實際 prompt 共用同一份 executionContext。
+   */
+  private buildRoleContext(
+    roleRef: string,
+    overrideSkills: string[] | undefined,
+    tenantId: string,
+  ) {
+    const headless = this.isHeadlessBotEnabled();
+    const tenantDir = this.workspace.tenantDir(tenantId);
+    const profile = loadRoleProfile(this.registryDir, roleRef, headless ? tenantDir : undefined);
+    const skills = overrideSkills?.length ? overrideSkills : profile.skills ?? [];
+    const composed = composeSkills({
+      tenantDir,
       registryDir: this.registryDir,
       homeSkillsDir: this.homeSkillsDir,
-      names,
+      names: skills,
     });
+    const overlay = loadRoleOverlay(this.registryDir, roleRef, headless ? tenantDir : undefined);
+    const executionContext = buildHeadlessExecutionContext({
+      roleOverlayText: overlay,
+      roleProfile: profile as unknown as Record<string, unknown>,
+      composedSkills: composed.skills,
+      homeSkillsDir: this.homeSkillsDir,
+    });
+    return { skills, profile, composed, overlay, executionContext };
   }
 
   async start(options: StartVideoOptions): Promise<VideoState> {
@@ -355,22 +376,18 @@ export class VideoPipelineEngine {
     const rules = this.workspace.loadGateRules(state.tenant_id, state.brand_id);
     const brandNonNegotiables = buildBrandNonNegotiables(brand, rules);
     const schema = loadSchemaFile(this.registryDir, "video_narrative.schema.json");
-    const tenantDir = this.workspace.tenantDir(state.tenant_id);
-    const overlayTenantDir = this.isHeadlessBotEnabled() ? tenantDir : undefined;
-    const roleOverlay = loadRoleOverlay(this.registryDir, "video-director", overlayTenantDir);
-    const composed = this.composeRoleSkills("video-director", ["video"], state.tenant_id);
-    const checkerOverlay = loadRoleOverlay(
-      this.registryDir,
-      "reviewers/brief-auditor",
-      overlayTenantDir,
-    );
-    const checkerSkills = this.composeRoleSkills("reviewers/brief-auditor", ["image"], state.tenant_id);
+    const directorCtx = this.buildRoleContext("video-director", ["video"], state.tenant_id);
+    const briefAuditorCtx = this.buildRoleContext("reviewers/brief-auditor", ["image"], state.tenant_id);
+    const roleOverlay = directorCtx.overlay;
+    const composed = directorCtx.composed;
+    const checkerOverlay = briefAuditorCtx.overlay;
+    const checkerSkills = briefAuditorCtx.composed;
     const reviewSchema = loadSchemaFile(this.registryDir, "review_verdict.schema.json");
     const makerModelInfo = this.resolveRoleModel("video-director", state.tenant_id, {
       brandId: state.brand_id,
       campaignId: state.campaign_id,
       stageId: "VIDEO_GATE_V1",
-      skills: ["video"],
+      executionContext: directorCtx.executionContext,
     });
     const breakerConfig: CircuitBreakerConfig = {
       maxTurns: tenant.default_budget?.max_turns ?? 8,
@@ -446,6 +463,7 @@ export class VideoPipelineEngine {
         input_tokens: run.circuit.inputTokens,
         output_tokens: run.circuit.outputTokens,
         estimated_usd: run.circuit.estimatedUsd,
+        ...headlessTraceCostFields(makerModelInfo, run, this.pricing),
         status: run.status,
         output_hashes: {},
         warnings: [],
@@ -465,7 +483,7 @@ export class VideoPipelineEngine {
         brandId: state.brand_id,
         campaignId: state.campaign_id,
         stageId: "VIDEO_GATE_V1",
-        skills: ["image"],
+        executionContext: briefAuditorCtx.executionContext,
       });
       const checker = await runCheckerGate({
         sandbox,
@@ -509,6 +527,7 @@ export class VideoPipelineEngine {
         input_tokens: checker.run.circuit.inputTokens,
         output_tokens: checker.run.circuit.outputTokens,
         estimated_usd: checker.run.circuit.estimatedUsd,
+        ...headlessTraceCostFields(checkerModelInfo, checker.run, this.pricing),
         status: checker.status === "completed" ? `checker_${checker.verdict}` : checker.status,
         output_hashes: {},
         warnings: [],
@@ -546,41 +565,35 @@ export class VideoPipelineEngine {
     const rules = this.workspace.loadGateRules(state.tenant_id, state.brand_id);
     const brandNonNegotiables = buildBrandNonNegotiables(brand, rules);
     const schema = loadSchemaFile(this.registryDir, "video_storyboard.schema.json");
-    const tenantDir = this.workspace.tenantDir(state.tenant_id);
-    const overlayTenantDir = this.isHeadlessBotEnabled() ? tenantDir : undefined;
-    const roleOverlay = loadRoleOverlay(this.registryDir, "video-director", overlayTenantDir);
-    const composed = this.composeRoleSkills("video-director", ["video"], state.tenant_id);
-    const checkerOverlay = loadRoleOverlay(
-      this.registryDir,
-      "reviewers/brief-auditor",
-      overlayTenantDir,
-    );
-    const checkerSkills = this.composeRoleSkills("reviewers/brief-auditor", ["image"], state.tenant_id);
-    const vlmOverlay = loadRoleOverlay(
-      this.registryDir,
-      "reviewers/vlm-visual-qa",
-      overlayTenantDir,
-    );
-    const vlmSkills = this.composeRoleSkills("reviewers/vlm-visual-qa", ["image"], state.tenant_id);
+    const directorCtx = this.buildRoleContext("video-director", ["video"], state.tenant_id);
+    const briefAuditorCtx = this.buildRoleContext("reviewers/brief-auditor", ["image"], state.tenant_id);
+    const vlmCtx = this.buildRoleContext("reviewers/vlm-visual-qa", ["image"], state.tenant_id);
+    const roleOverlay = directorCtx.overlay;
+    const composed = directorCtx.composed;
+    const checkerOverlay = briefAuditorCtx.overlay;
+    const checkerSkills = briefAuditorCtx.composed;
+    const vlmOverlay = vlmCtx.overlay;
+    const vlmSkills = vlmCtx.composed;
     const reviewSchema = loadSchemaFile(this.registryDir, "review_verdict.schema.json");
     const qaSchema = loadSchemaFile(this.registryDir, "visual_qa_verdict.schema.json");
     const makerModelInfo = this.resolveRoleModel("video-director", state.tenant_id, {
       brandId: state.brand_id,
       campaignId: state.campaign_id,
       stageId: "VIDEO_GATE_V2",
-      skills: ["video"],
+      executionContext: directorCtx.executionContext,
     });
     const checkerModelInfo = this.resolveRoleModel("reviewers/brief-auditor", state.tenant_id, {
       brandId: state.brand_id,
       campaignId: state.campaign_id,
       stageId: "VIDEO_GATE_V2",
-      skills: ["image"],
+      executionContext: briefAuditorCtx.executionContext,
     });
     const vlmModelInfo = this.resolveRoleModel("reviewers/vlm-visual-qa", state.tenant_id, {
       brandId: state.brand_id,
       campaignId: state.campaign_id,
       stageId: "VIDEO_GATE_V2",
-      skills: ["image"],
+      executionContext: vlmCtx.executionContext,
+      requiredCapabilities: ["vision"],
     });
     const breakerConfig: CircuitBreakerConfig = {
       maxTurns: tenant.default_budget?.max_turns ?? 8,
@@ -659,6 +672,7 @@ export class VideoPipelineEngine {
       input_tokens: run.circuit.inputTokens,
       output_tokens: run.circuit.outputTokens,
       estimated_usd: run.circuit.estimatedUsd,
+      ...headlessTraceCostFields(makerModelInfo, run, this.pricing),
       status: run.status,
       output_hashes: {},
       warnings: [],
@@ -717,6 +731,7 @@ export class VideoPipelineEngine {
       input_tokens: checker.run.circuit.inputTokens,
       output_tokens: checker.run.circuit.outputTokens,
       estimated_usd: checker.run.circuit.estimatedUsd,
+      ...headlessTraceCostFields(checkerModelInfo, checker.run, this.pricing),
       status: checker.status === "completed" ? `checker_${checker.verdict}` : checker.status,
       output_hashes: {},
       warnings: [],
@@ -831,6 +846,7 @@ export class VideoPipelineEngine {
           input_tokens: qa.run.circuit.inputTokens,
           output_tokens: qa.run.circuit.outputTokens,
           estimated_usd: qa.run.circuit.estimatedUsd,
+          ...headlessTraceCostFields(vlmModelInfo, qa.run, this.pricing),
           status: qa.status === "completed" ? `checker_${qa.verdict}` : qa.status,
           output_hashes: {},
           warnings: [],

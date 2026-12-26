@@ -412,6 +412,8 @@ export interface RoleRunResult {
   messages: AgentMessage[];
   error?: string;
   haltedReason?: CircuitBreakerReason;
+  /** provider turn 已開始但未取得完成回應（例如 provider throw）→ 該次成本不可視為已知。 */
+  incompleteProviderTurn?: boolean;
 }
 
 function mapHaltReason(reason: CircuitBreakerReason): RoleRunStatus {
@@ -445,6 +447,8 @@ export async function runIsolatedRole(options: RunIsolatedRoleOptions): Promise<
   let listenerError: string | undefined;
   let externalAborted = false;
   let turnCounter = 0;
+  let providerTurnsStarted = 0;
+  let providerTurnsCompleted = 0;
 
   const safeEmit = (ev: RoleExecutionEvent) => {
     try {
@@ -500,6 +504,7 @@ export async function runIsolatedRole(options: RunIsolatedRoleOptions): Promise<
     try {
       if (event.type === "turn_start") {
         turnCounter += 1;
+        providerTurnsStarted += 1;
         safeEmit({
           type: "turn_start",
           roleId: options.roleId,
@@ -533,6 +538,7 @@ export async function runIsolatedRole(options: RunIsolatedRoleOptions): Promise<
         });
       } else if (event.type === "turn_end") {
         if (event.message.role === "assistant") {
+          providerTurnsCompleted += 1;
           const message = event.message;
           breaker.recordTurn(message.usage, message.provider, message.model, options.roleId);
           const summary = breaker.getSummary();
@@ -610,6 +616,7 @@ export async function runIsolatedRole(options: RunIsolatedRoleOptions): Promise<
   }
 
   const summary = breaker.getSummary();
+  const incompleteProviderTurn = providerTurnsStarted > providerTurnsCompleted;
   return {
     status,
     roleId: options.roleId,
@@ -618,6 +625,7 @@ export async function runIsolatedRole(options: RunIsolatedRoleOptions): Promise<
     turns: summary.turns,
     messages: [...agent.state.messages],
     ...(haltedReason ? { haltedReason } : {}),
+    ...(incompleteProviderTurn ? { incompleteProviderTurn: true } : {}),
     ...(caughtError || listenerError || agent.state.errorMessage
       ? { error: caughtError ?? listenerError ?? agent.state.errorMessage }
       : {}),

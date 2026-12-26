@@ -13,7 +13,9 @@ import {
 } from "../runtime/agent-factory";
 import { resolveBinding, resolveRoleModelBinding } from "../runtime/model-binding";
 import {
+  buildHeadlessExecutionContext,
   headlessProviderOptions,
+  headlessTraceCostFields,
   headlessTraceFields,
   headlessUsageFields,
   isHeadlessBotRouterEnabled,
@@ -21,6 +23,7 @@ import {
   resolveHeadlessRoleModel,
   type EngineResolvedRoleModel,
   type HeadlessBotRouterConfig,
+  type HeadlessExecutionContext,
 } from "../runtime/bot-headless";
 import { composeSkills } from "../runtime/skill-composer";
 import { loadPricingTable, type PricingTable } from "../runtime/circuit-breaker";
@@ -196,7 +199,7 @@ export class TaskRunner {
     tenantDir: string;
     roleRef: string;
     purpose: "execute" | "review";
-    skills: readonly string[];
+    executionContext: HeadlessExecutionContext;
   }): EngineResolvedRoleModel {
     return resolveHeadlessRoleModel({
       tenantId: params.tenantId,
@@ -206,7 +209,7 @@ export class TaskRunner {
       tenantDir: params.tenantDir,
       mktConfig: this.mktConfig,
       projectOverrides: null,
-      skills: params.skills,
+      execution_context: params.executionContext,
       providerOptions: headlessProviderOptions(this.botRouterConfig),
     });
   }
@@ -356,13 +359,19 @@ export class TaskRunner {
       homeSkillsDir: this.homeSkillsDir,
       names: skillsToLoad,
     });
+    const makerExecutionContext = buildHeadlessExecutionContext({
+      roleOverlayText: roleOverlay,
+      roleProfile: roleProfile as unknown as Record<string, unknown>,
+      composedSkills: composed.skills,
+      homeSkillsDir: this.homeSkillsDir,
+    });
     const makerModel: EngineResolvedRoleModel = headlessMode
       ? this.resolveHeadlessTaskRoleModel({
           tenantId: options.tenantId,
           tenantDir,
           roleRef: taskDef.role,
           purpose: "execute",
-          skills: skillsToLoad,
+          executionContext: makerExecutionContext,
         })
       : this.resolveTaskModel(taskDef, tenantDir);
     const breakerConfig = {
@@ -459,6 +468,7 @@ export class TaskRunner {
           input_tokens: run.circuit.inputTokens,
           output_tokens: run.circuit.outputTokens,
           estimated_usd: run.circuit.estimatedUsd,
+          ...headlessTraceCostFields(makerModel, run, this.pricing),
           status: run.status,
           output_hashes: {},
           warnings: sandbox.warnings.slice(warnStart),
@@ -486,6 +496,7 @@ export class TaskRunner {
         input_tokens: run.circuit.inputTokens,
         output_tokens: run.circuit.outputTokens,
         estimated_usd: run.circuit.estimatedUsd,
+        ...headlessTraceCostFields(makerModel, run, this.pricing),
         status: run.status,
         output_hashes: lastOutputHashes,
         warnings: sandbox.warnings.slice(warnStart),
@@ -560,6 +571,12 @@ export class TaskRunner {
           taskDef.checker_role,
           headlessChecker ? tenantDir : undefined,
         );
+        const checkerExecutionContext = buildHeadlessExecutionContext({
+          roleOverlayText: checkerOverlay,
+          roleProfile: checkerProfile as unknown as Record<string, unknown>,
+          composedSkills: checkerComposed.skills,
+          homeSkillsDir: this.homeSkillsDir,
+        });
         // Phase 2B（flag on）：checker 以 review purpose 單獨解析（不得沿用 maker 模型）；
         // flag off：保留既有行為（Phase 2B 前 checker 沿用 maker model），確保可回滾。
         const checkerModel: EngineResolvedRoleModel = headlessChecker
@@ -568,7 +585,7 @@ export class TaskRunner {
               tenantDir,
               roleRef: taskDef.checker_role,
               purpose: "review",
-              skills: checkerSkills,
+              executionContext: checkerExecutionContext,
             })
           : makerModel;
         const reviewSchema = loadSchemaFile(this.registryDir, "review_verdict.schema.json");
@@ -633,6 +650,7 @@ export class TaskRunner {
           input_tokens: checkerResult.run.circuit.inputTokens,
           output_tokens: checkerResult.run.circuit.outputTokens,
           estimated_usd: checkerResult.run.circuit.estimatedUsd,
+          ...headlessTraceCostFields(checkerModel, checkerResult.run, this.pricing),
           status:
             checkerResult.status === "completed"
               ? `checker_${checkerResult.verdict}`
