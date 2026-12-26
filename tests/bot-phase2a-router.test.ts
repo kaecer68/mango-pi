@@ -32,6 +32,7 @@ import { isBotRouterEnabled, isBotRouterEnvEnabled, BOT_ROUTER_ENV_FLAG } from "
 import { BOT_UNCONDITIONAL_RULE_IDS } from "../core/runtime/assistant-harness-router";
 import {
   json,
+  makeTempConfig,
   makeTempRegistryCopy,
   makeTempTenants,
   writeTenantBotOverride,
@@ -2357,6 +2358,9 @@ describe("Phase 2A P1-7：已知成本保留與多輪例外 usage", () => {
 
   const unitResponder = (completeImpl: CompleteFn) =>
     createHarnessResponder({
+      configPath: makeTempConfig(cleanups, {
+        assistant_model: { provider: "custom-openai", model: "m-chat" },
+      }),
       credentialsPath: path.join(os.tmpdir(), "p2a-unit-no-creds.yaml"),
       env: { CUSTOM_OPENAI_API_KEY: "sk-fake" },
       resolveModelImpl: () => ({ ...MODEL_STUB, provider: "custom-openai" }),
