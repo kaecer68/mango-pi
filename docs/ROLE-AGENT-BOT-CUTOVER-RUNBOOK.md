@@ -199,6 +199,11 @@ npx tsx scripts/bot-cutover.ts apply \
   - legacy DTO 值與 cutover 前一致（除 additive／authority_source）；`MANGO_BOT_ROUTER=0` 重啟後仍讀 bot store，**不得**讀回舊 config `assistant_model` 或舊 role YAML。
 - [ ] 舊 pending／舊路徑 chat／apply 在 cutover 後仍 409 `LEGACY_CUTOFF`；新 bot-aware 寫入走 bot store（Team／model-slots／orchestrator／proposal），不雙寫舊 YAML／config。
 - [ ] Asset jobs：所有原非終態 job 維持 `needs_reconcile`，無自動續跑、零未確認 adapter 呼叫；恢復需 `resumeAssetJobAfterCutoverReconcile` 以當前 route／digest／cost／確認重驗；`generating` 中斷需人工對帳或另建 job。
+- [ ] **模型可用性（真實事故後補）**：
+  - 查詢 `GET /api/bots/workspace-assistant?tenant=<tenant>` 必須 `models.chat.available: true`（不是 `MODEL_DISABLED`／`BOT_MODEL_NOT_CONFIGURED`），`credential_ready` 狀態符合預期。
+  - 查詢 `GET /api/harness/v2/context?tenant=<tenant>&page=/&brand=<brand>` 與 `/setup` 必須回 200，不得回 409 `MODEL_DISABLED`。
+  - 檢查 `GET /api/setup/providers` 的 `enabled_llm_models` 是否包含所有實際使用的 bot binding（至少 workspace-assistant）；舊 legacy assistant_model 路徑不檢查 enabled 清單，cutover 後才由 bot resolver 強制。
+  - 若缺少 provider／visible model：以供應商中心設定（`PUT /api/setup/providers/:id`）明確加入並啟用；記錄設定變更，不要為此自動 reverse。`scripts/bot-cutover.ts check` 現已以 `WORKSPACE_ASSISTANT_MODEL_DISABLED` 阻擋未啟用的 workspace-assistant 模型。
 - [ ] 無 in-flight 付費／未知成本；`usage_ledger` 觀測正常；provider／模型設定與 enabled model 政策一致（禁用模型寫入回 `MODEL_DISABLED`）。
 - [ ] 通知 owner／approver；保存所有輸出與時間戳（遮蔽敏感資訊）。
 - [ ] 未經批准不得反向遷移；未完成以上檢查不得宣告 cutover 完成。
@@ -311,7 +316,7 @@ MANGO_BOT_CUTOVER_CONFIRM=1 npx tsx scripts/bot-cutover.ts reverse \
 
 ---
 
-## 9. 執行實績（2026-12-26）
+## 11. 執行實績（2026-12-26）
 
 - Tenant：`self-portfolio`（`/Users/kaecer/workspace-1/mango-pi-clients`）
 - 前置：已備份 clients 至 `/tmp/mango-mpi-clients-backup-*`；real derived projection seed `tenant_written=2, verified=true`；preflight `check ok:true`（15 bots、0 in-flight、0 needs_reconcile、0 legacy pending）。
@@ -325,3 +330,5 @@ MANGO_BOT_CUTOVER_CONFIRM=1 npx tsx scripts/bot-cutover.ts reverse \
 - 稽核：`/Users/kaecer/workspace-1/mango-pi-clients/.bot-cutover/audit.jsonl`
 - 驗證：`status` mode=`cutover`、valid=`true`；以候選程式碼重啟 UI server（127.0.0.1:4310），`GET /api/bots?tenant=self-portfolio` 回 15 bots；未呼叫 provider。
 - reverse：**尚未執行**（僅保留 explicit reverse 能力）。
+- **執行後審查發現並已糾正（2026-12-26）**：cutover 後第一次驗證只看 `/api/bots` 清單，沒有檢查 bot model availability；實際 `/api/harness/v2/context?page=/setup` 與 workspace-assistant 回 `MODEL_DISABLED`，因 `mkt.config.local.yaml` 沒有 provider center `providers` 設定（legacy assistant_model 路徑不檢查 enabled 清單）。已透過供應商中心 API 啟用 `minimax-cn/MiniMax-M2.7`、`openai/gpt-4.1`、`deepseek/deepseek-v4-flash`（設定備份 `/tmp/mkt.config.local.yaml.bak-*`），驗證 workspace-assistant `models.chat.available=true`、`/api/harness/v2/context` 首頁／setup 200。其他角色 bot 仍指向未配置的 anthropic/google provider（無憑證），屬既存配置缺口，已在後續項目追蹤；`scripts/bot-cutover.ts check` 已新增 `WORKSPACE_ASSISTANT_MODEL_DISABLED` gate。
+- 過程檢討：real projection seed 在舊 UI server 仍運行時執行；之後才停止 server 做 cutoff。事後驗證一致，但正式 runbook 應先完成 maintenance stop 再對 tenant 做任何寫入（含 seed）；下次依此順序。

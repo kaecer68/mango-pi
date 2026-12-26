@@ -24,7 +24,7 @@ import type { ModelBinding } from "../../shared/types";
 import { sha256Text } from "./yaml-guard";
 import { CatalogDb } from "../db/catalog-db";
 import { insertBotAuditLog } from "../db/bot-db";
-import { updateModelSlots } from "./model-catalog";
+import { buildProviderCenterSnapshot, updateModelSlots } from "./model-catalog";
 import { loadBotRegistry, BotRegistryFatalError } from "./bot-registry";
 import {
   verifyRoleBotProjection,
@@ -347,6 +347,38 @@ function checkTenantProjection(params: {
           bot_id: bot.id,
           message: error instanceof Error ? error.message : String(error),
         });
+      }
+    }
+    // Cutover 後 bot resolver 必須在 provider center 的已啟用模型清單找到 binding；
+    // 舊 legacy 路徑不檢查 enabled 清單，若 cutover 前未驗證，會讓 workspace-assistant
+    // 在 cutover 後突然變成 MODEL_DISABLED。至少把這個不可用狀態擋在 gate。
+    if (bot.kind === "workspace-assistant") {
+      const binding = bot.config.purpose_overrides.chat ?? bot.config.model_binding;
+      if (binding) {
+        try {
+          const snapshot = buildProviderCenterSnapshot({
+            ...(params.configPath ? { configPath: params.configPath } : {}),
+          });
+          const enabled = snapshot.enabled_llm_models.some(
+            (item) => item.provider === binding.provider && item.model === binding.model,
+          );
+          if (!enabled) {
+            blockers.push({
+              code: "WORKSPACE_ASSISTANT_MODEL_DISABLED",
+              tenant,
+              bot_id: bot.id,
+              message: `workspace-assistant 模型 ${binding.provider}/${binding.model} 不在供應商中心已啟用清單；cutover 後 chat 會回 MODEL_DISABLED。請先加入供應商並啟用該模型。`,
+              detail: { provider: binding.provider, model: binding.model },
+            });
+          }
+        } catch (error) {
+          blockers.push({
+            code: "PROVIDER_CENTER_UNAVAILABLE",
+            tenant,
+            bot_id: bot.id,
+            message: `無法讀取供應商中心模型清單（fail closed）：${error instanceof Error ? error.message : String(error)}`,
+          });
+        }
       }
     }
   }

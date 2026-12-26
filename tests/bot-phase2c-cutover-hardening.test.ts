@@ -2669,3 +2669,22 @@ describe("Phase 2C H9：多 process／多 app instance cutoff→drain 一致性"
     expect(appliedEvents[0]!.cutover_id).toBe(state.state?.cutover_id);
   }, 60000);
 });
+
+describe("Phase 2C readiness：workspace-assistant 模型必須在供應商中心已啟用清單", () => {
+  it("模型未啟用時 check 必須回 WORKSPACE_ASSISTANT_MODEL_DISABLED（避免 cutover 後 chat 變 unavailable）", () => {
+    const f = setup();
+    const raw = fs.readFileSync(f.configPath, "utf8");
+    const stripped = raw.replace(/\nproviders:[\s\S]*?(?=\nassistant_model:)/, "\n");
+    expect(stripped).not.toContain("providers:");
+    fs.writeFileSync(f.configPath, stripped, "utf8");
+    const check = checkBotCutoverReadiness({
+      registryDir: f.registryDir,
+      tenantsRoot: f.tenantsRoot,
+      configPath: f.configPath,
+    });
+    expect(check.ok).toBe(false);
+    expect(
+      check.blockers.some((b) => b.code === "WORKSPACE_ASSISTANT_MODEL_DISABLED" && b.tenant === "demo-tenant"),
+    ).toBe(true);
+  });
+});
