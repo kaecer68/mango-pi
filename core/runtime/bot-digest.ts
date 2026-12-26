@@ -20,7 +20,9 @@ import {
   ASSISTANT_LAYER2_RULE_IDS,
   ASSISTANT_PROMPT_MODULE_IDS,
   ASSISTANT_PROMPT_MODULE_TEXT,
+  BOT_UNCONDITIONAL_RULE_IDS,
 } from "./assistant-harness-router";
+export { BOT_UNCONDITIONAL_RULE_IDS } from "./assistant-harness-router";
 import { sha256Text } from "./yaml-guard";
 import { loadEffectiveRoleOverlay, loadEffectiveRoleProfile } from "../engine/override-resolver";
 import { resolveEffectiveHarness } from "./harness-assembler";
@@ -31,15 +33,6 @@ export const PROJECT_CONFIG_DIGEST_VERSION = "project-model-config-v1" as const;
 export const BOT_RESOLVED_MODEL_DIGEST_VERSION = "bot-resolved-model-v2" as const;
 export const ROLE_EXEC_CONTEXT_DIGEST_VERSION = "role-exec-context-v1" as const;
 export const POLICY_DIGEST_VERSION = "policy-v1" as const;
-
-export const BOT_UNCONDITIONAL_RULE_IDS = [
-  "bot_capability_ceiling",
-  "bot_model_capability_guard",
-  "a2a_handoff_scope_guard",
-  "orchestrator_no_mutation",
-  "bot_budget_guard",
-  "checker_readonly",
-] as const;
 
 export interface NormalizedBinding {
   provider: string;

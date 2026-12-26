@@ -1831,6 +1831,10 @@ export interface HarnessRoleExecutionModel {
   /** 解析後顯示名（provider/model）；無法解析時 null。 */
   resolved: string | null;
   source: "role_binding" | "stage_alias" | "pipeline_alias" | "config_alias" | "none";
+  /** Phase 2A（MANGO_BOT_ROUTER=1）additive：實際生效的 bot 模型來源。 */
+  model_source?: string;
+  /** Phase 2A additive：解析此執行模型所屬的 bot id。 */
+  bot_id?: string;
 }
 
 /** AI 工作區助理模型檢視（獨立全域 binding；不得用角色模型代替）。 */
@@ -1844,6 +1848,11 @@ export interface HarnessAssistantModelView {
   capabilities: ProviderModelCapability[];
   /** 未設定／金鑰未就緒時的繁中原因。 */
   missing_reason?: string;
+  /** Phase 2A（MANGO_BOT_ROUTER=1）additive：同一 ResolvedBotModel(chat) 的識別與 digest。 */
+  bot_id?: string;
+  purpose?: "chat";
+  model_source?: string;
+  resolved_model_digest?: string;
 }
 
 export interface HarnessSnapshotV2 {
@@ -1871,6 +1880,28 @@ export interface HarnessSnapshotV2 {
   quick_prompts: string[];
 }
 
+/**
+ * Phase 2A（MANGO_BOT_ROUTER=1）additive：實際提供服務的 bot 與其 digests。
+ * 只在 flag 開啟時出現；舊 client 可忽略。scopeVersion 仍是 2（API DTO 版本與內部
+ * fingerprint domain 分開版本化）。
+ */
+export interface HarnessV2BotView {
+  id: string;
+  kind: "role" | "orchestrator" | "workspace-assistant";
+  role_ref: string | null;
+  actor_class: "legacy_workspace" | "role" | "orchestrator" | "workspace-assistant";
+  effective_bot_digest: string;
+  resolved_model_digest: {
+    chat: string;
+    execute: string | null;
+    review: string | null;
+    a2a_summary: string;
+  };
+  project_config_digest: string;
+  role_execution_context_digest: string;
+  policy_digest: string;
+}
+
 export interface HarnessV2ContextResponse {
   ok: true;
   scope: HarnessScopeV2;
@@ -1880,6 +1911,10 @@ export interface HarnessV2ContextResponse {
   /** stale detector（非授權）：由 scopeKey + 資料指紋雜湊而得。 */
   contextKey: string;
   responderMode: "model" | "offline_rules";
+  /** Phase 2A additive（flag on）：實際 bot 與 digests。 */
+  bot?: HarnessV2BotView;
+  /** Phase 2A additive（flag on）：bot-aware 內部 scopeKey（v3 domain；非對外 scopeVersion）。 */
+  internal_scope_key?: string;
 }
 
 export interface HarnessV2ChatRequest {
@@ -1914,6 +1949,12 @@ export interface HarnessV2ChatResponse {
   proposal?: HarnessProposalV2;
   /** 模型失敗或離線規則降級時的繁中說明。 */
   error?: string;
+  /** Phase 2A additive（flag on）：實際 bot 與 digests。 */
+  bot?: HarnessV2BotView;
+  /** Phase 2A additive（flag on）：bot-aware 內部 scopeKey（v3 domain）。 */
+  internal_scope_key?: string;
+  /** Phase 2A additive（flag on）：此次模型呼叫的 usage 是否已寫入 usage_ledger（bot 歸屬）。 */
+  usage_recorded?: boolean;
 }
 
 export interface HarnessV2ApplyRequest {

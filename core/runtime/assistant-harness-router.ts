@@ -23,6 +23,7 @@ import {
   type HarnessToolId,
   type ResolvedHarnessScope,
 } from "../../shared/harness-scope";
+import type { BotPurpose } from "../../shared/bot-types";
 
 export const ASSISTANT_HARNESS_SCHEMA_VERSION = 1 as const;
 
@@ -85,6 +86,52 @@ const ASSISTANT_RULE_VERSIONS: Record<AssistantLayer2RuleId, number> = {
   pi_base_gate: 1,
   checker_readonly: 1,
 };
+
+/**
+ * proposal §5.3：bot 路徑無條件規則（固定順序、deny 優先；profile 漏列也不能失去保護）。
+ * 只在 bot-aware route（flag MANGO_BOT_ROUTER=1）套用；legacy_workspace 舊頁面維持舊矩陣。
+ */
+export const BOT_UNCONDITIONAL_RULE_IDS = [
+  "bot_capability_ceiling",
+  "bot_model_capability_guard",
+  "a2a_handoff_scope_guard",
+  "orchestrator_no_mutation",
+  "bot_budget_guard",
+  "checker_readonly",
+] as const;
+export type BotUnconditionalRuleId = (typeof BOT_UNCONDITIONAL_RULE_IDS)[number];
+
+/** 內部 fingerprint domain version（與對外 API DTO scopeVersion 分開版本化，proposal §9.2／§12.1）。 */
+export const BOT_HARNESS_ROUTE_FINGERPRINT_VERSION = "bot-harness-route-v1" as const;
+
+export type BotRouterActorClass = "legacy_workspace" | "role" | "orchestrator" | "workspace-assistant";
+
+/**
+ * bot-aware Router 的已解析事實（server 由 resolveBotModel / digest resolver 取得後傳入；
+ * Router 不自行讀設定檔）。所有 digest 都是「已解析後」的值。
+ */
+export interface AssistantRouterBotContext {
+  id: string;
+  kind: "role" | "orchestrator" | "workspace-assistant";
+  actor_class: BotRouterActorClass;
+  role_ref: string | null;
+  effective_bot_digest: string;
+  /** §9.2：resolved_model_digest.{chat,execute,review,a2a_summary}；unavailable 以 reason_code + digest token 納入。 */
+  resolved_model_digest: Record<BotPurpose, string | null>;
+  project_config_digest: string;
+  role_execution_context_digest: string;
+  policy_digest: string;
+  /** bot 定義的 profiles（Layer 1 必須 ⊆ 此集合；legacy_workspace 不套用）。 */
+  profiles: readonly string[];
+  capabilities: { tools: readonly string[]; proposal_kinds: readonly string[] };
+  /** ResolvedBotModel(chat).capabilities；決定 vision gate。 */
+  chat_model_capabilities: readonly string[];
+  chat_model_available: boolean;
+  /** bot.budget.max_cost_usd_per_day 當日已達上限（D11 best-effort 呼叫前檢查）。 */
+  budget_exhausted: boolean;
+  /** bot-aware 內部 scopeKey（v3 domain）；只用於 fingerprint，不作對外 DTO。 */
+  internal_scope_key: string;
+}
 
 const HARNESS_PAGE_KEYS: readonly HarnessPageKey[] = [
   "home",
@@ -244,6 +291,12 @@ export interface ResolveAssistantHarnessRouteInput {
   registry: AssistantHarnessRegistry;
   requestedProfileId?: string | null;
   context?: AssistantRouterContext;
+  /**
+   * Phase 2A bot-aware read path（flag MANGO_BOT_ROUTER=1）：提供時使用
+   * bot-harness-route-v1 fingerprint domain，並套用 profile ⊆ bot.profiles 與 bot 無條件規則。
+   * actor_class=legacy_workspace 映射保留舊 v2 Router 能力矩陣（只加入 bot digests）。
+   */
+  bot?: AssistantRouterBotContext | null;
 }
 
 export interface AssistantRouteWarning {
@@ -278,6 +331,29 @@ export interface AssistantResolvedRoute {
   warnings: AssistantRouteWarning[];
   denied: AssistantRouteDenied[];
   fingerprint: string;
+  /** 內部 fingerprint domain version（flag off：assistant-harness-route-v1；bot-aware：bot-harness-route-v1）。 */
+  fingerprint_domain: "assistant-harness-route-v1" | typeof BOT_HARNESS_ROUTE_FINGERPRINT_VERSION;
+  /** bot-aware 路徑（flag on）additive：已解析 bot digests（供稽核與測試斷言）。 */
+  bot_digests?: {
+    id: string;
+    kind: "role" | "orchestrator" | "workspace-assistant";
+    actor_class: BotRouterActorClass;
+    role_ref: string | null;
+    effective_bot_digest: string;
+    resolved_model_digest: {
+      chat: string | null;
+      execute: string | null;
+      review: string | null;
+      a2a_summary: string | null;
+    };
+    project_config_digest: string;
+    role_execution_context_digest: string;
+    policy_digest: string;
+    profile_id: string;
+    profile_revision: number;
+    internal_scope_key: string;
+    capabilities_digest: string;
+  };
 }
 
 function parseToolsFile(raw: unknown): AssistantToolManifest[] {
@@ -776,11 +852,186 @@ function applyLayer2Rule(
   }
 }
 
+interface BotRuleContext {
+  assistant_vision: boolean;
+  adapter_operations: Set<string>;
+  pi_base_gates: { image_generation: boolean; vlm_visual_qa: boolean; step_budget_guard: boolean };
+}
+
+const BOT_RULE_VERSIONS: Record<BotUnconditionalRuleId, number> = {
+  bot_capability_ceiling: 1,
+  bot_model_capability_guard: 1,
+  a2a_handoff_scope_guard: 1,
+  orchestrator_no_mutation: 1,
+  bot_budget_guard: 1,
+  checker_readonly: 1,
+};
+
+/**
+ * proposal §5.3：bot 無條件規則（固定順序、deny 優先）。
+ * profile 宣告的 layer2_rules 只能再加規則，不能關掉這六條。
+ */
+function applyBotUnconditionalRule(
+  ruleId: BotUnconditionalRuleId,
+  state: Layer2State,
+  scope: ResolvedHarnessScope,
+  bot: AssistantRouterBotContext,
+  context: BotRuleContext,
+  profile: AssistantHarnessProfile,
+): void {
+  switch (ruleId) {
+    case "bot_capability_ceiling": {
+      const allowedTools = new Set(bot.capabilities.tools);
+      const allowedProposals = new Set(bot.capabilities.proposal_kinds);
+      const keptTools: HarnessToolId[] = [];
+      for (const tool of state.tools) {
+        if (allowedTools.has(tool)) keptTools.push(tool);
+        else state.denied.push({ capability: tool, reason: "bot_capability_ceiling" });
+      }
+      state.tools.splice(0, state.tools.length, ...keptTools);
+      const keptProposals: HarnessProposalKind[] = [];
+      for (const kind of state.proposals) {
+        if (allowedProposals.has(kind)) keptProposals.push(kind);
+        else state.denied.push({ capability: kind, reason: "bot_capability_ceiling" });
+      }
+      state.proposals.splice(0, state.proposals.length, ...keptProposals);
+      state.explain.push({
+        layer: "bot",
+        rule_id: ruleId,
+        result: `tools=${[...bot.capabilities.tools].sort().join(",") || "-"};proposals=${[...bot.capabilities.proposal_kinds].sort().join(",") || "-"}`,
+        input_digest: digestOf({
+          bot_id: bot.id,
+          effective_bot_digest: bot.effective_bot_digest,
+          tools: [...bot.capabilities.tools].sort(),
+          proposal_kinds: [...bot.capabilities.proposal_kinds].sort(),
+        }),
+      });
+      return;
+    }
+    case "bot_model_capability_guard": {
+      const vision =
+        bot.chat_model_available && bot.chat_model_capabilities.includes("vision");
+      if (!vision) {
+        removeCapability(
+          state.tools,
+          "analyze_visual",
+          state.denied,
+          state.warnings,
+          "bot_model_capability_missing:vision",
+          bot.chat_model_available
+            ? `bot「${bot.id}」的 chat 模型沒有 vision 能力，無法看圖分析。`
+            : `bot「${bot.id}」的 chat 模型目前不可用（沒有 vision 能力），無法看圖分析。`,
+        );
+      }
+      state.explain.push({
+        layer: "bot",
+        rule_id: ruleId,
+        result: vision ? "vision_available" : "vision_missing",
+        input_digest: digestOf({
+          chat_model_available: bot.chat_model_available,
+          capabilities: [...bot.chat_model_capabilities].sort(),
+        }),
+      });
+      return;
+    }
+    case "a2a_handoff_scope_guard": {
+      // Phase 2A 沒有任何 A2A inbound 路徑；recipient 不可能沿用 sender route。
+      // rule 仍固定出現於 explain（Phase 3 才會接上 inbound 檢查）。
+      state.explain.push({
+        layer: "bot",
+        rule_id: ruleId,
+        result: "no_a2a_inbound",
+        input_digest: digestOf({
+          actor_class: bot.actor_class,
+          role_ref: bot.role_ref,
+          bot_id: bot.id,
+        }),
+      });
+      return;
+    }
+    case "orchestrator_no_mutation": {
+      const isOrchestrator = bot.actor_class === "orchestrator";
+      if (isOrchestrator && state.proposals.length > 0) {
+        const removed = [...state.proposals];
+        state.proposals.splice(0, state.proposals.length);
+        for (const kind of removed) {
+          state.denied.push({ capability: kind, reason: "orchestrator_no_mutation" });
+        }
+      }
+      state.explain.push({
+        layer: "bot",
+        rule_id: ruleId,
+        result: isOrchestrator ? "mutation_cleared" : "no_op",
+        input_digest: digestOf({ actor_class: bot.actor_class, bot_id: bot.id }),
+      });
+      return;
+    }
+    case "bot_budget_guard": {
+      if (bot.budget_exhausted) {
+        for (const kind of HARNESS_ASSET_PROPOSAL_KINDS) {
+          removeCapability(
+            state.proposals,
+            kind,
+            state.denied,
+            state.warnings,
+            "bot_budget_exhausted",
+            `bot「${bot.id}」今日成本已達上限，已移除付費生成提案。`,
+          );
+        }
+      }
+      state.explain.push({
+        layer: "bot",
+        rule_id: ruleId,
+        result: bot.budget_exhausted ? "budget_exhausted" : "budget_ok",
+        input_digest: digestOf({ budget_exhausted: bot.budget_exhausted, bot_id: bot.id }),
+      });
+      return;
+    }
+    case "checker_readonly": {
+      const checker = Boolean(
+        scope.roleId?.startsWith("reviewers/") || scope.actorType === "virtual",
+      );
+      if (checker) {
+        for (const kind of HARNESS_ASSET_PROPOSAL_KINDS) {
+          removeCapability(
+            state.proposals,
+            kind,
+            state.denied,
+            state.warnings,
+            "checker_or_virtual_no_asset_mutation",
+          );
+        }
+      }
+      state.explain.push({
+        layer: "bot",
+        rule_id: ruleId,
+        result: checker ? "mutation_blocked" : "no_op",
+        input_digest: digestOf({ roleId: scope.roleId, actorType: scope.actorType }),
+      });
+      return;
+    }
+    default: {
+      const neverRule: never = ruleId;
+      throw new AssistantHarnessRouterError(
+        "ROUTER_RULE_UNKNOWN",
+        `bot 無條件規則未知：${String(neverRule)}`,
+      );
+    }
+  }
+}
+
 export function resolveAssistantHarnessRoute(
   input: ResolveAssistantHarnessRouteInput,
 ): AssistantResolvedRoute {
   const { scope, registry } = input;
-  const available = availableAssistantProfiles(scope, registry);
+  const bot = input.bot ?? null;
+  // legacy_workspace 是舊 /api/harness/v2/* 的相容映射：保留舊 v2 能力矩陣，不套 bot ceiling
+  // 或 profile 限制（proposal §5.1(6)、§13 H12）；只加入 bot digests 與 chat 模型解析。
+  const botEnforced = Boolean(bot && bot.actor_class !== "legacy_workspace");
+  const allAvailable = availableAssistantProfiles(scope, registry);
+  const available = botEnforced
+    ? allAvailable.filter((item) => bot!.profiles.includes(item.id))
+    : allAvailable;
   let profile: AssistantHarnessProfile | undefined;
   let source: "auto" | "user_selected" = "auto";
   const requestedProfileId = input.requestedProfileId?.trim() || null;
@@ -797,6 +1048,12 @@ export function resolveAssistantHarnessRoute(
       throw new AssistantHarnessRouterError(
         "PROFILE_NOT_ALLOWED",
         `Harness Profile ${requestedProfileId} 不適用於目前工作範圍`,
+      );
+    }
+    if (botEnforced && !bot!.profiles.includes(profile.id)) {
+      throw new AssistantHarnessRouterError(
+        "PROFILE_NOT_ALLOWED",
+        `Harness Profile ${requestedProfileId} 不在 bot「${bot!.id}」允許的 profiles 內`,
       );
     }
   } else {
@@ -858,19 +1115,22 @@ export function resolveAssistantHarnessRoute(
     denied,
     explain,
   };
+  const ruleContext = {
+    assistant_vision: assistantVision,
+    adapter_operations: adapterOperations,
+    pi_base_gates: piBaseGates,
+  };
   for (const ruleId of profile.layer2_rules) {
-    applyLayer2Rule(ruleId, state, scope, profile, {
-      assistant_vision: assistantVision,
-      adapter_operations: adapterOperations,
-      pi_base_gates: piBaseGates,
-    });
+    // bot 路徑的 checker_readonly 由無條件規則固定順序套用（避免重複 explain）。
+    if (botEnforced && ruleId === "checker_readonly") continue;
+    applyLayer2Rule(ruleId, state, scope, profile, ruleContext);
   }
-  if (!profile.layer2_rules.includes("checker_readonly")) {
-    applyLayer2Rule("checker_readonly", state, scope, profile, {
-      assistant_vision: assistantVision,
-      adapter_operations: adapterOperations,
-      pi_base_gates: piBaseGates,
-    });
+  if (botEnforced) {
+    for (const ruleId of BOT_UNCONDITIONAL_RULE_IDS) {
+      applyBotUnconditionalRule(ruleId, state, scope, bot!, ruleContext, profile);
+    }
+  } else if (!profile.layer2_rules.includes("checker_readonly")) {
+    applyLayer2Rule("checker_readonly", state, scope, profile, ruleContext);
   }
 
   const finalTools = [...state.tools];
@@ -884,44 +1144,89 @@ export function resolveAssistantHarnessRoute(
     adapter_id: context.adapter_id ?? null,
     extra_facts_digest: context.extra_facts_digest ?? null,
   };
-  const fingerprintMaterial = {
-    version: "assistant-harness-route-v1",
-    registry_revision: registry.registry_revision,
-    scope: {
-      scopeKey: scope.scopeKey,
-      tenant: scope.tenant,
-      brand: scope.brand,
-      page: scope.page,
-      campaignId: scope.campaignId,
-      stageId: scope.stageId,
-      roleId: scope.roleId,
-      actorType: scope.actorType,
-      mode: scope.mode,
-      workflowId: scope.workflowId,
-      sourceScope: scope.sourceScope,
-      writeTarget: scope.writeTarget ?? null,
-      allowedTools: [...scope.allowedTools].sort(),
-      allowedProposalKinds: [...scope.allowedProposalKinds].sort(),
-    },
-    profile: {
-      id: profile.id,
-      revision: profile.profile_revision,
-      priority: profile.priority,
-      layer2_rules: profile.layer2_rules,
-      rule_versions: Object.fromEntries(
-        profile.layer2_rules.map((ruleId) => [ruleId, ASSISTANT_RULE_VERSIONS[ruleId]]),
-      ),
-    },
-    effective: {
-      modules: profile.modules,
-      skills: profile.skills,
-      prompt_modules: profile.prompt_modules,
-      tools: finalTools,
-      proposal_kinds: finalProposals,
-      constraints: profile.constraints,
-    },
-    context: contextDigest,
+  const scopeSection = {
+    scopeKey: scope.scopeKey,
+    tenant: scope.tenant,
+    brand: scope.brand,
+    page: scope.page,
+    campaignId: scope.campaignId,
+    stageId: scope.stageId,
+    roleId: scope.roleId,
+    actorType: scope.actorType,
+    mode: scope.mode,
+    workflowId: scope.workflowId,
+    sourceScope: scope.sourceScope,
+    writeTarget: scope.writeTarget ?? null,
+    allowedTools: [...scope.allowedTools].sort(),
+    allowedProposalKinds: [...scope.allowedProposalKinds].sort(),
   };
+  const ruleVersions: Record<string, number> = Object.fromEntries(
+    profile.layer2_rules.map((ruleId) => [ruleId, ASSISTANT_RULE_VERSIONS[ruleId]]),
+  );
+  if (botEnforced) {
+    for (const ruleId of BOT_UNCONDITIONAL_RULE_IDS) ruleVersions[ruleId] = BOT_RULE_VERSIONS[ruleId];
+  }
+  const profileSection = {
+    id: profile.id,
+    revision: profile.profile_revision,
+    priority: profile.priority,
+    layer2_rules: profile.layer2_rules,
+    rule_versions: ruleVersions,
+  };
+  const effectiveSection = {
+    modules: profile.modules,
+    skills: profile.skills,
+    prompt_modules: profile.prompt_modules,
+    tools: finalTools,
+    proposal_kinds: finalProposals,
+    constraints: profile.constraints,
+  };
+  const botDigests = bot
+    ? {
+        id: bot.id,
+        kind: bot.kind,
+        actor_class: bot.actor_class,
+        role_ref: bot.role_ref,
+        effective_bot_digest: bot.effective_bot_digest,
+        resolved_model_digest: {
+          chat: bot.resolved_model_digest.chat,
+          execute: bot.resolved_model_digest.execute,
+          review: bot.resolved_model_digest.review,
+          a2a_summary: bot.resolved_model_digest.a2a_summary,
+        },
+        project_config_digest: bot.project_config_digest,
+        role_execution_context_digest: bot.role_execution_context_digest,
+        policy_digest: bot.policy_digest,
+        profile_id: profile.id,
+        profile_revision: profile.profile_revision,
+        internal_scope_key: bot.internal_scope_key,
+        capabilities_digest: sha256(
+          canonicalJson({
+            tools: [...new Set(finalTools)].sort(),
+            proposal_kinds: [...new Set(finalProposals)].sort(),
+          }),
+        ),
+      }
+    : null;
+  const fingerprintDomain = bot ? BOT_HARNESS_ROUTE_FINGERPRINT_VERSION : "assistant-harness-route-v1";
+  const fingerprintMaterial = bot
+    ? {
+        version: fingerprintDomain,
+        registry_revision: registry.registry_revision,
+        scope: scopeSection,
+        profile: profileSection,
+        effective: effectiveSection,
+        context: contextDigest,
+        bot: botDigests,
+      }
+    : {
+        version: fingerprintDomain,
+        registry_revision: registry.registry_revision,
+        scope: scopeSection,
+        profile: profileSection,
+        effective: effectiveSection,
+        context: contextDigest,
+      };
   const fingerprint = sha256(canonicalJson(fingerprintMaterial));
   const routeId = `route:${profile.id}:${fingerprint.slice(0, 12)}`;
   const layers: AssistantResolvedRoute["layers"] = ["scope", "profile", "context"];
@@ -948,5 +1253,7 @@ export function resolveAssistantHarnessRoute(
     warnings: state.warnings,
     denied: state.denied,
     fingerprint,
+    fingerprint_domain: fingerprintDomain,
+    ...(botDigests ? { bot_digests: botDigests } : {}),
   };
 }

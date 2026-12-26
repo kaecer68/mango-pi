@@ -1133,6 +1133,20 @@ export class CatalogDb {
     );
   }
 
+  /**
+   * Phase 2A bot_budget_guard（D11 best-effort）：某 bot 自 sinceIso 起的已知成本合計（USD）。
+   * 未知成本（estimated_usd IS NULL）不計入，不會被當成 0；不寫任何資料。
+   */
+  sumBotEstimatedCostUsdSince(filter: { botId: string; sinceIso: string }): number {
+    const row = this.db
+      .prepare(
+        "SELECT COALESCE(SUM(estimated_usd), 0) AS total FROM usage_ledger WHERE bot_id = ? AND timestamp >= ? AND estimated_usd IS NOT NULL",
+      )
+      .get(filter.botId, filter.sinceIso) as { total?: number | null } | undefined;
+    const total = row?.total;
+    return typeof total === "number" && Number.isFinite(total) ? total : 0;
+  }
+
   getAssetById(id: number): AssetRecord | null {
     const row = this.db.prepare("SELECT * FROM assets WHERE id = ?").get(id) as
       | Record<string, unknown>

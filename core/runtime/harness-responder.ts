@@ -11,6 +11,7 @@
 import { complete as piComplete } from "@mariozechner/pi-ai";
 import type { AssistantMessage, Context, Message, Model } from "@mariozechner/pi-ai";
 import type { ModelBinding } from "../../shared/types";
+import type { ResolvedBotModel } from "../../shared/bot-types";
 import { loadMktConfig, type MktConfig } from "./agent-factory";
 import {
   readAssistantModelBinding,
@@ -103,6 +104,13 @@ export interface HarnessResponderV2Input {
     model?: string | null;
     thinking?: string;
   } | null;
+  /**
+   * Phase 2A（MANGO_BOT_ROUTER=1）：server 已解析的 ResolvedBotModel(purpose=chat)。
+   * 提供時 responder 只使用此模型（不再讀全域 assistant_model）；缺省維持舊行為。
+   */
+  resolved_bot_model?: ResolvedBotModel | null;
+  /** Phase 2A additive：解析此模型的 bot id。 */
+  bot_id?: string;
   /** 真正的 server-side tool executor（只在 route.tools 白名單內呼叫）。 */
   tool_executor?: (call: { name: string; arguments: Record<string, unknown> }) => Promise<unknown>;
   /** 目前供應商設定已啟用的模型；模型更新提案只能從中選擇。 */
@@ -116,11 +124,22 @@ export interface HarnessResponderV2Input {
   signal?: AbortSignal;
 }
 
+export interface HarnessResponderUsage {
+  input_tokens?: number;
+  cached_tokens?: number;
+  output_tokens?: number;
+  media_units?: number;
+  /** 未知成本不得填 0（D11）；未知時省略 → usage_ledger 寫 NULL。 */
+  estimated_usd?: number | null;
+}
+
 export interface HarnessResponderV2Result {
   reply: string;
   guard?: boolean;
   proposal?: Record<string, unknown>;
   error?: string;
+  /** Phase 2A：模型實際呼叫的 token usage（僅當 resolved_bot_model 路徑或 provider 有回報）。 */
+  usage?: HarnessResponderUsage;
   [key: string]: unknown;
 }
 
@@ -196,6 +215,8 @@ export function buildHarnessChatPrompt(input: {
   currentAssistantModel?: HarnessResponderV2Input["current_assistant_model"];
   currentRoleModel?: HarnessResponderV2Input["current_role_model"];
   availableModels?: HarnessResponderV2Input["available_models"];
+  /** Phase 2A：prompt 顯示的 bot 模型必須與實際呼叫、route fingerprint 為同一個 ResolvedBotModel。 */
+  botModel?: ResolvedBotModel | null;
   message: string;
   history: HarnessResponderHistoryItem[];
 }): { systemPrompt: string; userContent: string } {
@@ -303,6 +324,13 @@ export function buildHarnessChatPrompt(input: {
     priority: 5,
     text: `目前 AI 工作區助理模型：${currentAssistant}；目前角色執行模型：${currentRoleModel}。`,
   });
+  if (input.botModel) {
+    const botModel = input.botModel;
+    optionalSections.push({
+      priority: 5,
+      text: `目前角色 Agent Bot：${botModel.bot_id}（purpose=${botModel.purpose}，model_source=${botModel.model_source}）；bot chat 模型：${botModel.provider}/${botModel.model}（thinking=${botModel.thinking}，resolved_model_digest=${botModel.resolved_model_digest}）。`,
+    });
+  }
   if (availableModels.length > 0) {
     optionalSections.push({
       priority: 6,
@@ -420,9 +448,28 @@ export function createHarnessResponder(
     if (config.maxCalls !== undefined && stats.calls > config.maxCalls) {
       throw new Error(`harness responder 超過呼叫次數上限（maxCalls=${config.maxCalls}）`);
     }
-    // SSOT §9.3：Harness chat/responder 只使用獨立全域 assistant_model；
-    // 明確忽略 scope 角色模型／stage／pipeline／legacy alias，不得偷偷改用角色模型。
-    const assistantBinding = readAssistantBinding(loadMktConfig(config.configPath));
+    // Phase 2A（flag on）：server 以 ResolvedBotModel(purpose=chat) 解析並傳入；responder 只使用
+    // 同一個模型物件（不讀全域 assistant_model、不 fallback 到角色模型）。
+    // flag off（未提供 resolved_bot_model）：維持 SSOT §9.3 舊行為，只讀 assistant_model。
+    let assistantBinding: ModelBinding;
+    if (input.resolved_bot_model) {
+      const botModel = input.resolved_bot_model;
+      if (botModel.purpose !== "chat") {
+        throw new Error(
+          `harness responder 只接受 purpose=chat 的 ResolvedBotModel（收到 ${botModel.purpose}）`,
+        );
+      }
+      assistantBinding = {
+        provider: botModel.provider,
+        model: botModel.model,
+        thinking: botModel.thinking,
+        ...(botModel.max_tokens !== undefined ? { max_tokens: botModel.max_tokens } : {}),
+      };
+    } else {
+      // SSOT §9.3：Harness chat/responder 只使用獨立全域 assistant_model；
+      // 明確忽略 scope 角色模型／stage／pipeline／legacy alias，不得偷偷改用角色模型。
+      assistantBinding = readAssistantBinding(loadMktConfig(config.configPath));
+    }
     const model = resolveModel(assistantBinding);
     if (config.localMockOnly && !isLoopbackBaseUrl(model.baseUrl)) {
       throw new Error(
@@ -447,6 +494,7 @@ export function createHarnessResponder(
       currentAssistantModel: input.current_assistant_model,
       currentRoleModel: input.current_role_model,
       availableModels: input.available_models,
+      botModel: input.resolved_bot_model ?? null,
       message: input.message,
       history,
     });
@@ -459,6 +507,20 @@ export function createHarnessResponder(
         : [];
     const messages: Message[] = [{ role: "user", content: userContent, timestamp: Date.now() }];
     const maxToolRounds = Math.max(0, config.maxToolRounds ?? 3);
+    const usageTotals = { input_tokens: 0, cached_tokens: 0, output_tokens: 0 };
+    let usageSeen = false;
+    const accumulateUsage = (assistant: AssistantMessage): void => {
+      const raw = (assistant as unknown as { usage?: Record<string, unknown> }).usage;
+      if (!raw || typeof raw !== "object") return;
+      const num = (value: unknown): number =>
+        typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
+      usageSeen = true;
+      usageTotals.input_tokens += num(raw.input);
+      usageTotals.cached_tokens += num(raw.cacheRead);
+      usageTotals.output_tokens += num(raw.output);
+    };
+    const withUsage = (result: HarnessResponderV2Result): HarnessResponderV2Result =>
+      usageSeen ? { ...result, usage: { ...usageTotals } } : result;
     for (let round = 0; round <= maxToolRounds; round += 1) {
       const context: Context = {
         systemPrompt,
@@ -473,6 +535,7 @@ export function createHarnessResponder(
       if (assistant.errorMessage) {
         throw new Error(sanitizeErrorMessage(assistant.errorMessage));
       }
+      accumulateUsage(assistant);
       const toolCalls = Array.isArray(assistant.content)
         ? assistant.content.filter(
             (block): block is Extract<(typeof assistant.content)[number], { type: "toolCall" }> =>
@@ -483,12 +546,12 @@ export function createHarnessResponder(
         const text = extractText(assistant);
         const parsed = parseResponderEnvelope(text);
         if (!parsed) {
-          return {
+          return withUsage({
             reply: "模型回應不是合法 JSON，已改以離線規則處理；請重試或改以明確指令描述需求。",
             error: "MODEL_INVALID_JSON",
-          };
+          });
         }
-        return parsed;
+        return withUsage(parsed);
       }
       if (!input.tool_executor || tools.length === 0) {
         break;
@@ -565,10 +628,10 @@ export function createHarnessResponder(
         }
       }
     }
-    return {
+    return withUsage({
       reply: "工具呼叫回合超過上限，已停止；請縮小問題範圍後重試。",
       error: "TOOL_LOOP_LIMIT",
-    };
+    });
   };
 
   return { responder, stats };

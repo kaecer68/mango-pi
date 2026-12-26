@@ -50,4 +50,9 @@ export interface ApiDeps {
   botChatResponder?: BotChatResponder;
   /** Phase 1 projection：測試可注入 fault（write_projection / verify / restore 等）。 */
   botProjectionFault?: ProjectionFaultHook;
+  /**
+   * Phase 2A feature flag `MANGO_BOT_ROUTER`（預設關閉）：true 才啟用 bot-aware Router /
+   * responder read path；未設定時讀環境變數 MANGO_BOT_ROUTER=1。
+   */
+  botRouterEnabled?: boolean;
 }

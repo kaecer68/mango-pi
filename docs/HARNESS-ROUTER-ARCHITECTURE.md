@@ -33,6 +33,7 @@
 - **A2A**：只走 `dispatch proposal → 人確認（confirmed_digest）→ apply`；v1 不提供公開 task 建立、claim、message、settle endpoint，worker 限 server 內部；recipient 的 bot/route/policy/role-context/resolved-model/profile id+revision 8 欄必須 dispatch 前固定（NOT NULL）；等待 approval 後有完整 apply/reject/expire/stale/cancel 與 waiting_job 完成路徑；orchestrator 無 mutation、不得冒充 recipient、無全域 artifact 讀權；artifact 需 grantor 三主體與明確 grant。
 - **Durable 與成本**：chat request、proposal、task、job 使用 request/confirmation/execution digest、CAS、lease/fence、attempt、call journal、crash reconcile；unknown 成本保持 NULL 不可寫 0；非終態 job 先 needs_reconcile；max_turns/task max_calls 為 CAS hard 上限；cost cap 是 best-effort（D11）。
 - **分層**：herdr 僅 a2a transport/framework，第一版不接；pi 或其他 runtime 只是執行層；bot registry／模型／政策／對話／grant 權威在 MANGO-PI server。Phase 3 A2A 可獨立 flag 延後；Phase 2 cutover 需 Phase 1 acceptance、drain、reconcile 與 reverse recovery；D8 舊 v2 退場需 active-client 證明。
+- **Phase 2A（2026-12-26；flag `MANGO_BOT_ROUTER`，預設關閉；非 cutover）**：bot-aware Router／responder read path 以 flag 接入（`shared/feature-flags.ts`、`core/runtime/bot-router-context.ts`）。flag on 的 context／chat／apply 走 `bot-harness-route-v1` fingerprint domain（含 bot digests）、套用 `profile ⊆ bot.profiles` 與 §5.3 六條無條件 bot rules；legacy `/api/harness/v2/*` 無 `botId` 固定映射 `workspace-assistant`（`actor_class=legacy_workspace`，保留舊能力矩陣）；`/api/bots/:botId/capabilities` 回 `final_route`。flag off 舊行為與舊 DTO 不變；cutover／headless／A2A／UI 仍不在範圍。
 
 ---
 

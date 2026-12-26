@@ -129,6 +129,8 @@ export interface UiServerOptions {
   botChatResponder?: ApiDeps["botChatResponder"];
   /** Phase 1 projection：測試可注入 fault hook。 */
   botProjectionFault?: ApiDeps["botProjectionFault"];
+  /** Phase 2A feature flag `MANGO_BOT_ROUTER`（預設關閉；見 shared/feature-flags.ts）。 */
+  botRouterEnabled?: boolean;
 }
 
 interface StartUiServerOptions extends UiServerOptions {
@@ -333,6 +335,7 @@ export function createUiApp(options: UiServerOptions = {}): Hono {
     assetJobQa: options.assetJobQa,
     botChatResponder: options.botChatResponder,
     botProjectionFault: options.botProjectionFault,
+    botRouterEnabled: options.botRouterEnabled,
     configPath: options.configPath,
     credentialsPath: options.credentialsPath,
     modelCatalogCachePath: options.modelCatalogCachePath,

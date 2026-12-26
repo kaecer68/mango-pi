@@ -59,6 +59,9 @@ import {
   requireTenantDir,
 } from "./utils";
 import { requireBotId } from "../../core/runtime/bot-id";
+import { isBotRouterEnabled } from "../../shared/feature-flags";
+import { buildBotAwareCapabilities } from "./harness-v2-routes";
+import { buildHarnessBotView } from "../../core/runtime/bot-router-context";
 
 function providerOptions(deps: ApiDeps): ProviderCenterOptions {
   return {
@@ -305,6 +308,51 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
     }
     const tenant = tenantFromRequest(c);
     const tenantDir = tenantDirOf(deps, tenant);
+    if (isBotRouterEnabled(deps)) {
+      // Phase 2A（MANGO_BOT_ROUTER=1）：回 bot-aware final route（不是只 declared）。
+      const result = buildBotAwareCapabilities({
+        deps,
+        botId,
+        tenant,
+        query: c.req.query() as Record<string, string | undefined>,
+      });
+      const declared = result.actor.bot.config.capabilities;
+      const warnings = result.route.warnings.map((item) => item.message);
+      if (!result.actor.chat.available) {
+        warnings.unshift(
+          `bot chat 模型目前不可用（${result.actor.chat.reason_code}）；final route 已依無 vision 能力收斂，實際 chat 會 fail closed。`,
+        );
+      }
+      return c.json({
+        ok: true,
+        botApiVersion: BOT_API_VERSION,
+        tenant,
+        bot_id: botId,
+        available: true,
+        effective_bot_digest: result.actor.bot.effective_bot_digest,
+        declared_capabilities: { tools: declared.tools, proposal_kinds: declared.proposal_kinds },
+        declared_tools: declared.tools,
+        declared_proposal_kinds: declared.proposal_kinds,
+        source: "final_route",
+        final_route: result.route,
+        allowed_tools: result.route.tools,
+        allowed_proposal_kinds: result.route.proposal_kinds,
+        advisory_only: result.route.advisory_only,
+        scope: {
+          brand: result.scope.brand,
+          campaign: result.scope.campaignId,
+          stage: result.scope.stageId,
+          mode: result.scope.mode,
+          page: result.scope.page,
+          role_id: result.scope.roleId,
+          actor_type: result.scope.actorType,
+        },
+        bot: buildHarnessBotView(result.actor),
+        internal_scope_key: result.actor.internal_scope_key,
+        models: result.models,
+        warnings,
+      });
+    }
     const entry = loadBotEntry({ registryDir: deps.registryDir, tenantDir, botId });
     if (!entry) throw apiError(404, `找不到 bot：${botId}`, "BOT_NOT_FOUND");
     const declared = entry.available
