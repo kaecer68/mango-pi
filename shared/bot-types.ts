@@ -210,7 +210,7 @@ export interface BotSnapshotView {
   display_digest: string;
   section_digests: BotSectionDigests;
   projection_state: "pending_rebuild" | null;
-  projection: "derived_readonly";
+  projection: "derived_readonly" | "bot_store";
   available: boolean;
   quarantine_reason_code?: BotQuarantineReasonCode;
   quarantine_message?: string;

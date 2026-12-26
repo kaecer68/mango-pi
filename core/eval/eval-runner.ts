@@ -9,6 +9,7 @@ import {
   HeadlessBotModelError,
   buildHeadlessExecutionContext,
   headlessProviderOptions,
+  isHeadlessBotAuthorityActive,
   isHeadlessBotRouterEnabled,
   resolveHeadlessRoleModel,
   type HeadlessBotRouterConfig,
@@ -270,7 +271,7 @@ export async function runEvalFile(options: EvalRunnerOptions): Promise<EvalRepor
     ...(options.modelCatalogCachePath ? { modelCatalogCachePath: options.modelCatalogCachePath } : {}),
     ...(options.providerCenterEnv ? { providerCenterEnv: options.providerCenterEnv } : {}),
   };
-  const headlessMode = isHeadlessBotRouterEnabled(botRouterConfig);
+  const headlessMode = isHeadlessBotAuthorityActive(botRouterConfig, options.tenantDir ?? null);
   let model = options.model;
   let thinking: ReturnType<typeof resolveBindingThinking> = "off";
   let headlessInfo: HeadlessResolvedRoleModel | null = null;

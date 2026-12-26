@@ -60,6 +60,12 @@ import {
 } from "./utils";
 import { requireBotId } from "../../core/runtime/bot-id";
 import { isBotRouterEnabled } from "../../shared/feature-flags";
+import {
+  assertBotStoreWriteAllowed,
+  isBotCutoverActive,
+  isBotCutoverStateInvalid,
+} from "../../core/runtime/bot-cutover-state";
+import { BotStoreWriteError, writeTenantBotStoreModel } from "../../core/runtime/bot-store-writes";
 import { buildBotAwareCapabilities } from "./harness-v2-routes";
 import { buildHarnessBotView } from "../../core/runtime/bot-router-context";
 
@@ -178,6 +184,10 @@ function buildSnapshotView(
   providerSnapshot: ProviderCenterSnapshot,
 ): BotSnapshotView {
   const models = computeModelsView(deps, tenant, tenantDir, entry, providerSnapshot);
+  // Phase 2C：cutover 後 bot store 是唯一權威（不是 derived projection）。
+  const projectionKind: "derived_readonly" | "bot_store" = isBotCutoverActive(deps.tenantsRoot)
+    ? "bot_store"
+    : "derived_readonly";
   const chat = models.chat;
   const responderConfigured = Boolean(deps.botChatResponder);
   // responder_mode 必須反映實際 chat runtime：沒有注入 responder 時 chat 會回 offline_rules。
@@ -208,7 +218,7 @@ function buildSnapshotView(
         prompt_section_digest: "",
       },
       projection_state: entry.projection_state,
-      projection: "derived_readonly",
+      projection: projectionKind,
       available: false,
       quarantine_reason_code: entry.reason_code,
       quarantine_message: entry.message,
@@ -236,7 +246,7 @@ function buildSnapshotView(
     display_digest: bot.display_digest,
     section_digests: bot.section_digests,
     projection_state: bot.projection_state,
-    projection: "derived_readonly",
+    projection: projectionKind,
     available: true,
     declared_capabilities: bot.config.capabilities,
     profiles: bot.config.profiles,
@@ -262,6 +272,9 @@ function handleBotChatError(error: unknown): never {
   if (error instanceof BotChatHttpError) {
     throw apiError(error.statusCode, error.message, error.code);
   }
+  if (error instanceof BotStoreWriteError) {
+    throw apiError(error.statusCode, error.message, error.code);
+  }
   if (error instanceof ProjectionWriteError) {
     throw apiError(500, error.message, "PROJECTION_WRITE_FAILED");
   }
@@ -269,6 +282,17 @@ function handleBotChatError(error: unknown): never {
 }
 
 export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
+  // Phase 2C P1-1：cutover state 損壞 → 全部 bot API fail closed（不得選舊或新權威）。
+  app.use("/api/bots/*", async (_c, next) => {
+    if (isBotCutoverStateInvalid(deps.tenantsRoot)) {
+      throw apiError(
+        409,
+        "bot authority cutover state 損壞（fail closed）；請人工修復 cutover state，不得以舊或新權威繼續。",
+        "BOT_CUTOVER_STATE_INVALID",
+      );
+    }
+    await next();
+  });
   app.get("/api/bots", (c) => {
     const tenant = tenantFromRequest(c);
     const tenantDir = tenantDirOf(deps, tenant);
@@ -872,6 +896,7 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
   // ── bot writes (Phase 1 restrictions) ──────────────────────────────────
 
   app.put("/api/bots/:botId", async (c) => {
+    assertBotStoreWriteAllowed(deps.tenantsRoot);
     let botId: string;
     try {
       botId = requireBotId(c);
@@ -899,21 +924,117 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
       (key) => !["tenant", "tenant_id", "tenantId", "expected_sha256", "expectedSha256"].includes(key),
     );
     if (writableKeys.length === 0) throw apiError(400, "沒有可更新的欄位", "INVALID_BODY");
-    if (touchesModel) {
+    if (!isBotCutoverActive(deps.tenantsRoot)) {
+      if (touchesModel) {
+        throw apiError(
+          409,
+          "Phase 1 pre-cutover：角色 bot 模型仍以舊 Team role profile（role YAML／tenant override）為唯一寫入權威；請走舊 Team API（PATCH /api/roles/:roleId）。bot store 只是 derived read-only projection。",
+          "BOT_CUTOVER_REQUIRED",
+        );
+      }
       throw apiError(
-        409,
-        "Phase 1 pre-cutover：角色 bot 模型仍以舊 Team role profile（role YAML／tenant override）為唯一寫入權威；請走舊 Team API（PATCH /api/roles/:roleId）。bot store 只是 derived read-only projection。",
-        "BOT_CUTOVER_REQUIRED",
+        403,
+        "Phase 1 bot store 是 derived read-only projection，不可直接修改 bot 欄位（僅唯讀 API、對話與用量）。",
+        "BOT_NOT_OVERRIDABLE",
       );
     }
-    throw apiError(
-      403,
-      "Phase 1 bot store 是 derived read-only projection，不可直接修改 bot 欄位（僅唯讀 API、對話與用量）。",
-      "BOT_NOT_OVERRIDABLE",
-    );
+    // Phase 2C cutover 後：bot store 是唯一可寫權威。PUT /api/bots/:botId 接受 tenant override 的
+    // model_binding／purpose_overrides（樂觀鎖）；其他欄位仍不開放（不得改權限／能力繞過 Router）。
+    if (body.modelBinding !== undefined || body.purposeOverrides !== undefined) {
+      throw apiError(
+        400,
+        "PUT /api/bots/:botId 只接受 model_binding／purpose_overrides（snake_case）；不接受別名欄位。",
+        "UNKNOWN_FIELD",
+      );
+    }
+    const allowedPutKeys = new Set([
+      "tenant",
+      "tenant_id",
+      "tenantId",
+      "expected_sha256",
+      "expectedSha256",
+      "model_binding",
+      "purpose_overrides",
+    ]);
+    const unknownKeys = Object.keys(body).filter((key) => !allowedPutKeys.has(key));
+    if (unknownKeys.length > 0) {
+      // P1-3：混合未知欄位（例如 model_binding + capabilities/status）必須整體拒絕，不得只寫合法的部分。
+      throw apiError(
+        403,
+        `PUT /api/bots/:botId 不接受欄位：${unknownKeys.join(", ")}（cutover 後只允許 tenant override 的 model_binding／purpose_overrides；全部拒絕，零寫入）。`,
+        "BOT_NOT_OVERRIDABLE",
+      );
+    }
+    if (!touchesModel) {
+      throw apiError(
+        403,
+        "cutover 後 PUT /api/bots/:botId 只允許 tenant override 的 model_binding／purpose_overrides；其他欄位不可由 tenant 修改。",
+        "BOT_NOT_OVERRIDABLE",
+      );
+    }
+    const snapshot = snapshotForRequest(deps);
+    const patch: { model_binding?: Record<string, unknown>; purpose_overrides?: Record<string, unknown> } = {};
+    if (body.model_binding !== undefined) {
+      const validated = validateBotModelBinding(body.model_binding, { label: "model_binding" });
+      if (!validated.ok) throw apiError(400, validated.message, "INVALID_MODEL_BINDING");
+      if (!isModelEnabledInProviderCenter(validated.binding.provider, validated.binding.model, snapshot)) {
+        throw apiError(
+          409,
+          `模型 ${validated.binding.provider}/${validated.binding.model} 不在已啟用清單中（請先於供應商中心加入並勾選模型）。`,
+          "MODEL_DISABLED",
+        );
+      }
+      patch.model_binding = validated.binding as unknown as Record<string, unknown>;
+    }
+    if (body.purpose_overrides !== undefined) {
+      const validated = validateBotPurposeOverrides(body.purpose_overrides, {
+        label: "purpose_overrides",
+        allowNull: true,
+      });
+      if (!validated.ok) throw apiError(400, validated.message, "INVALID_MODEL_BINDING");
+      for (const [purpose, binding] of Object.entries(validated.overrides)) {
+        if (!binding) continue;
+        if (!isModelEnabledInProviderCenter(binding.provider, binding.model, snapshot)) {
+          throw apiError(
+            409,
+            `purpose_overrides.${purpose} 的模型 ${binding.provider}/${binding.model} 不在已啟用清單中。`,
+            "MODEL_DISABLED",
+          );
+        }
+      }
+      patch.purpose_overrides = validated.overrides as unknown as Record<string, unknown>;
+    }
+    const expected = readExpectedSha256(c, body);
+    try {
+      const written = writeTenantBotStoreModel({
+        registryDir: deps.registryDir,
+        tenantDir,
+        botId,
+        patch: patch as any,
+        ...(expected ? { expectedSha256: expected } : {}),
+        providerSnapshot: snapshot,
+      });
+      const freshEntry = loadBotEntry({ registryDir: deps.registryDir, tenantDir, botId })!;
+      const models = computeModelsView(deps, tenant, tenantDir, freshEntry, snapshot);
+      return c.json({
+        ok: true,
+        botApiVersion: BOT_API_VERSION,
+        tenant,
+        bot_id: botId,
+        source: "bot_store",
+        model_binding: written.bot.config.model_binding,
+        purpose_overrides: written.bot.config.purpose_overrides,
+        override_sha256: written.override_sha256,
+        effective_bot_digest: written.bot.effective_bot_digest,
+        models,
+      });
+    } catch (error) {
+      handleBotChatError(error);
+    }
   });
 
   app.put("/api/bots/:botId/model", async (c) => {
+    assertBotStoreWriteAllowed(deps.tenantsRoot);
     let botId: string;
     try {
       botId = requireBotId(c);
@@ -942,14 +1063,139 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
     if (body.model_binding === undefined && body.purpose_overrides === undefined) {
       throw apiError(400, "需要 model_binding 或 purpose_overrides", "INVALID_BODY");
     }
-    if (botId.startsWith("role:")) {
+    const cutoverActive = isBotCutoverActive(deps.tenantsRoot);
+    const snapshot = snapshotForRequest(deps);
+    if (botId.startsWith("role:") && !cutoverActive) {
       throw apiError(
         409,
         "Phase 1 pre-cutover：角色 bot 模型只能經舊 Team role profile（role YAML／tenant override）寫入；bot store 只是 derived read-only projection。",
         "BOT_CUTOVER_REQUIRED",
       );
     }
-    const snapshot = snapshotForRequest(deps);
+
+    if (botId === "workspace-assistant" && cutoverActive) {
+      // Phase 2C cutover 後：composer／assistant model 寫入委託 tenant 的 workspace-assistant bot store（不寫 config）。
+      const patch: { model_binding?: any; purpose_overrides?: any } = {};
+      if (body.model_binding !== undefined) {
+        const validated = validateBotModelBinding(body.model_binding, { label: "model_binding" });
+        if (!validated.ok) throw apiError(400, validated.message, "INVALID_MODEL_BINDING");
+        if (!isModelEnabledInProviderCenter(validated.binding.provider, validated.binding.model, snapshot)) {
+          throw apiError(
+            409,
+            `模型 ${validated.binding.provider}/${validated.binding.model} 不在已啟用清單中（請先於供應商中心加入並勾選模型）。`,
+            "MODEL_DISABLED",
+          );
+        }
+        patch.model_binding = validated.binding;
+      }
+      if (body.purpose_overrides !== undefined) {
+        const validated = validateBotPurposeOverrides(body.purpose_overrides, {
+          label: "purpose_overrides",
+          allowNull: true,
+        });
+        if (!validated.ok) throw apiError(400, validated.message, "INVALID_MODEL_BINDING");
+        for (const [purpose, binding] of Object.entries(validated.overrides)) {
+          if (!binding) continue;
+          if (!isModelEnabledInProviderCenter(binding.provider, binding.model, snapshot)) {
+            throw apiError(
+              409,
+              `purpose_overrides.${purpose} 的模型 ${binding.provider}/${binding.model} 不在已啟用清單中。`,
+              "MODEL_DISABLED",
+            );
+          }
+        }
+        patch.purpose_overrides = validated.overrides;
+      }
+      const expected = readExpectedSha256(c, body);
+      try {
+        const written = writeTenantBotStoreModel({
+          registryDir: deps.registryDir,
+          tenantDir,
+          botId,
+          patch,
+          ...(expected ? { expectedSha256: expected } : {}),
+          providerSnapshot: snapshot,
+        });
+        const freshEntry = loadBotEntry({ registryDir: deps.registryDir, tenantDir, botId })!;
+        const models = computeModelsView(deps, tenant, tenantDir, freshEntry, snapshot);
+        return c.json({
+          ok: true,
+          botApiVersion: BOT_API_VERSION,
+          tenant,
+          bot_id: botId,
+          source: "bot_store",
+          model_binding: written.bot.config.model_binding,
+          purpose_overrides: written.bot.config.purpose_overrides,
+          override_sha256: written.override_sha256,
+          effective_bot_digest: written.bot.effective_bot_digest,
+          models,
+        });
+      } catch (error) {
+        handleBotChatError(error);
+      }
+    }
+
+    if (botId.startsWith("role:") && cutoverActive) {
+      // cutover 後 role bot 同樣只經 bot store（model-only；PUT /api/bots/:botId 之外的單一別名入口）。
+      const patch: { model_binding?: any; purpose_overrides?: any } = {};
+      if (body.model_binding !== undefined) {
+        const validated = validateBotModelBinding(body.model_binding, { label: "model_binding" });
+        if (!validated.ok) throw apiError(400, validated.message, "INVALID_MODEL_BINDING");
+        if (!isModelEnabledInProviderCenter(validated.binding.provider, validated.binding.model, snapshot)) {
+          throw apiError(
+            409,
+            `模型 ${validated.binding.provider}/${validated.binding.model} 不在已啟用清單中。`,
+            "MODEL_DISABLED",
+          );
+        }
+        patch.model_binding = validated.binding;
+      }
+      if (body.purpose_overrides !== undefined) {
+        const validated = validateBotPurposeOverrides(body.purpose_overrides, {
+          label: "purpose_overrides",
+          allowNull: true,
+        });
+        if (!validated.ok) throw apiError(400, validated.message, "INVALID_MODEL_BINDING");
+        for (const [purpose, binding] of Object.entries(validated.overrides)) {
+          if (!binding) continue;
+          if (!isModelEnabledInProviderCenter(binding.provider, binding.model, snapshot)) {
+            throw apiError(
+              409,
+              `purpose_overrides.${purpose} 的模型 ${binding.provider}/${binding.model} 不在已啟用清單中。`,
+              "MODEL_DISABLED",
+            );
+          }
+        }
+        patch.purpose_overrides = validated.overrides;
+      }
+      const expected = readExpectedSha256(c, body);
+      try {
+        const written = writeTenantBotStoreModel({
+          registryDir: deps.registryDir,
+          tenantDir,
+          botId,
+          patch,
+          ...(expected ? { expectedSha256: expected } : {}),
+          providerSnapshot: snapshot,
+        });
+        const freshEntry = loadBotEntry({ registryDir: deps.registryDir, tenantDir, botId })!;
+        const models = computeModelsView(deps, tenant, tenantDir, freshEntry, snapshot);
+        return c.json({
+          ok: true,
+          botApiVersion: BOT_API_VERSION,
+          tenant,
+          bot_id: botId,
+          source: "bot_store",
+          model_binding: written.bot.config.model_binding,
+          purpose_overrides: written.bot.config.purpose_overrides,
+          override_sha256: written.override_sha256,
+          effective_bot_digest: written.bot.effective_bot_digest,
+          models,
+        });
+      } catch (error) {
+        handleBotChatError(error);
+      }
+    }
 
     if (botId === "workspace-assistant") {
       if (body.purpose_overrides !== undefined) {

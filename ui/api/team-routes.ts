@@ -40,7 +40,7 @@ import type {
 } from "../../shared/types";
 import { normalizeModelBinding } from "../../shared/model-binding";
 import { validateBotModelBinding } from "../../shared/bot-model-binding";
-import { isValidBotId } from "../../core/runtime/bot-id";
+import { botIdSafeDir, isValidBotId } from "../../core/runtime/bot-id";
 import { isModelEnabledInProviderCenter } from "../../core/runtime/bot-model";
 import { buildProviderCenterSnapshot } from "../../core/runtime/model-catalog";
 import {
@@ -50,6 +50,19 @@ import {
   writeEngineRoleWithProjection,
   writeTenantRoleWithProjection,
 } from "../../core/runtime/bot-projection";
+import {
+  isBotCutoverActive,
+  isBotCutoverActiveForTenantDir,
+  isBotCutoverStateInvalid,
+  assertBotStoreWriteAllowed,
+} from "../../core/runtime/bot-cutover-state";
+import {
+  BotStoreWriteError,
+  readBotStoreOverrideSha,
+  writeBaseBotStoreModel,
+  writeTenantBotStoreModel,
+} from "../../core/runtime/bot-store-writes";
+import { loadBotEntry } from "../../core/runtime/bot-registry";
 
 const REVIEWER_LOCKED = ["write_draft", "bash", "edit"];
 const RESERVED_ROLE_SLUGS = new Set(["orchestrator", "workspace-assistant"]);
@@ -103,7 +116,7 @@ function roleSummaryFromDisk(
   const file = effectiveProfilePath(deps, roleRef, tenantDir);
   if (!file) throw apiError(404, `找不到角色：${roleRef}`, "NOT_FOUND");
   const sha256 = sha256Text(fs.readFileSync(file, "utf8"));
-  return {
+  const summary: RoleSummary & { sha256: string } = {
     ref: roleRef,
     role_ref: roleRef,
     id: String(profile.id ?? roleRef),
@@ -129,6 +142,36 @@ function roleSummaryFromDisk(
     disabled: (profile as Record<string, unknown>).disabled === true,
     sha256,
   };
+  if (tenantDir && isBotCutoverActiveForTenantDir(tenantDir)) {
+    // Phase 2C cutover 後：角色模型權威是 bot store；舊 role YAML 的 model_binding 不得當成現值回傳。
+    const entry = loadBotEntry({
+      registryDir: deps.registryDir,
+      tenantDir,
+      botId: `role:${roleRef}`,
+    });
+    const binding = entry && entry.available ? normalizeModelBinding(entry.bot.config.model_binding) : null;
+    if (binding) summary.model_binding = binding;
+    else delete summary.model_binding;
+    if (entry && entry.available) summary.disabled = entry.bot.config.status === "disabled";
+    summary.model_binding_source = "bot_store";
+  } else if (!tenantDir && isBotCutoverActive(deps.tenantsRoot)) {
+    // P1-2：engine scope 回應也必須從 base bot store 投影（不再呈現舊 role YAML binding）。
+    const entry = loadBotEntry({
+      registryDir: deps.registryDir,
+      botId: `role:${roleRef}`,
+      baseOnly: true,
+      cutoverActive: true,
+      ignorePending: true,
+    });
+    const binding = entry && entry.available ? normalizeModelBinding(entry.bot.config.model_binding) : null;
+    if (binding) summary.model_binding = binding;
+    else delete summary.model_binding;
+    if (entry && entry.available) summary.disabled = entry.bot.config.status === "disabled";
+    summary.model_binding_source = "bot_store";
+  } else {
+    summary.model_binding_source = "legacy_role_profile";
+  }
+  return summary;
 }
 
 function scanRoleRefs(dir: string, prefix = ""): string[] {
@@ -330,15 +373,27 @@ export function readTenantRoleModelState(
 ): TenantRoleModelState {
   const tenantDir = requireTenantDir(deps, tenant);
   const effective = loadEffectiveRoleProfile(deps.registryDir, roleRef, tenantDir);
-  const target = tenantRolePatchTarget(deps, roleRef, tenantDir);
   const profile = effective.profile as unknown as Record<string, unknown>;
+  const displayName =
+    (typeof profile.display_name === "string" && profile.display_name) ||
+    (typeof profile.name === "string" && profile.name) ||
+    roleRef;
+  if (isBotCutoverActiveForTenantDir(tenantDir)) {
+    // Phase 2C cutover 後：角色模型現值與樂觀鎖基準都是 bot store（不是舊 role YAML）。
+    const botId = `role:${roleRef}`;
+    const entry = loadBotEntry({ registryDir: deps.registryDir, tenantDir, botId });
+    return {
+      binding:
+        entry && entry.available ? normalizeModelBinding(entry.bot.config.model_binding) ?? null : null,
+      sha256: readBotStoreOverrideSha(tenantDir, botId),
+      displayName,
+    };
+  }
+  const target = tenantRolePatchTarget(deps, roleRef, tenantDir);
   return {
     binding: normalizeModelBinding(profile.model_binding) ?? null,
     sha256: sha256Text(target.lockRaw),
-    displayName:
-      (typeof profile.display_name === "string" && profile.display_name) ||
-      (typeof profile.name === "string" && profile.name) ||
-      roleRef,
+    displayName,
   };
 }
 
@@ -350,6 +405,35 @@ export function updateTenantRoleModelBinding(
   expectedSha256?: string,
 ): { before: ModelBinding | null; after: ModelBinding; path: string } {
   const tenantDir = requireTenantDir(deps, tenant);
+  if (isBotCutoverActiveForTenantDir(tenantDir)) {
+    // Phase 2C cutover 後：委託 bot store 單一寫入口（不寫、不雙寫舊 role YAML）。
+    const botId = `role:${roleRef}`;
+    const entryBefore = loadBotEntry({ registryDir: deps.registryDir, tenantDir, botId });
+    const before =
+      entryBefore && entryBefore.available
+        ? normalizeModelBinding(entryBefore.bot.config.model_binding) ?? null
+        : null;
+    const strict = validateBotModelBinding(binding, { label: "model_binding" });
+    if (!strict.ok) throw apiError(400, strict.message, "INVALID_MODEL_BINDING");
+    try {
+      const written = writeTenantBotStoreModel({
+        registryDir: deps.registryDir,
+        tenantDir,
+        botId,
+        patch: { model_binding: strict.binding },
+        ...(expectedSha256 ? { expectedSha256 } : {}),
+        providerSnapshot: providerCenterSnapshotForTeam(deps),
+      });
+      return {
+        before,
+        after: normalizeModelBinding(written.bot.config.model_binding)!,
+        path: path.relative(tenantDir, written.override_path),
+      };
+    } catch (error) {
+      if (error instanceof BotStoreWriteError) throw apiError(error.statusCode, error.message, error.code);
+      throw error;
+    }
+  }
   const target = tenantRolePatchTarget(deps, roleRef, tenantDir);
   const lockSha = sha256Text(target.lockRaw);
   if (expectedSha256 && expectedSha256 !== lockSha) {
@@ -385,6 +469,19 @@ export function updateTenantRoleModelBinding(
 }
 
 export function registerTeamRoutes(app: Hono, deps: ApiDeps): void {
+  // Phase 2C P1-1：cutover state 損壞 → Team API fail closed。
+  for (const path of ["/api/roles", "/api/roles/*"]) {
+    app.use(path, async (_c, next) => {
+      if (isBotCutoverStateInvalid(deps.tenantsRoot)) {
+        throw apiError(
+          409,
+          "bot authority cutover state 損壞（fail closed）；請人工修復 cutover state，不得以舊或新權威繼續。",
+          "BOT_CUTOVER_STATE_INVALID",
+        );
+      }
+      await next();
+    });
+  }
   const handlePatchRole = async (c: Context) => {
     const roleRef = roleParam(c);
     const body = await readJsonBody(c);
@@ -406,6 +503,8 @@ export function registerTeamRoutes(app: Hono, deps: ApiDeps): void {
         "CONFIRM_ENGINE_EDIT_REQUIRED",
       );
     }
+    // P1-4：preparing／reversing（cutover 進行中）全域停寫；state 損壞 → BOT_CUTOVER_STATE_INVALID。
+    assertBotStoreWriteAllowed(deps.tenantsRoot);
     const rawPatch = isPlainObject(body.patch) ? body.patch : body;
     const patch: Record<string, unknown> = { ...rawPatch };
     delete patch.scope;
@@ -466,8 +565,130 @@ export function registerTeamRoutes(app: Hono, deps: ApiDeps): void {
     }
 
     const expectedSha = readExpectedSha256(c, body);
-    if (expectedSha !== undefined && expectedSha !== sha256Text(lockRaw)) {
+    const cutoverTenantActive = scopeRaw === "tenant" && isBotCutoverActiveForTenantDir(tenantDir);
+    const cutoverEngineActive = scopeRaw === "engine" && isBotCutoverActive(deps.tenantsRoot);
+    const cutoverActive = cutoverTenantActive || cutoverEngineActive;
+    const botModelLockSha =
+      cutoverTenantActive && tenantDir
+        ? readBotStoreOverrideSha(tenantDir, `role:${roleRef}`)
+        : cutoverEngineActive
+          ? (() => {
+              const file = path.join(deps.registryDir, "bots", botIdSafeDir(`role:${roleRef}`), "bot.yaml");
+              return fs.existsSync(file) ? sha256Text(fs.readFileSync(file, "utf8")) : "";
+            })()
+          : null;
+    if (
+      expectedSha !== undefined &&
+      expectedSha !== sha256Text(lockRaw) &&
+      !(cutoverActive && botModelLockSha !== null && expectedSha === botModelLockSha)
+    ) {
       throw new ConflictError(`${roleRef} profile 已被其他操作修改（sha256 不符）`);
+    }
+    if (cutoverActive) {
+      // Phase 2C cutover 後：舊 role YAML 不再寫 model_binding（模型權威唯一在 bot store）。
+      // - model_binding／disabled（lifecycle）→ bot store（同一鎖內一次寫入；不假成功）。
+      // - 其他非模型欄位 → 舊 role YAML 仍可寫（純檔案輸入，不重建/不覆寫 bot store 投影）。
+      const { model_binding: modelPatch, ...yamlPatch } = patch as Record<string, unknown>;
+      const disabledPatch = typeof yamlPatch.disabled === "boolean" ? yamlPatch.disabled : undefined;
+      let modelWriteInfo: Record<string, unknown> | null = null;
+      const snapshot = providerCenterSnapshotForTeam(deps);
+      const botPatch: {
+        model_binding?: ReturnType<typeof validateBotModelBinding> extends { ok: true; binding: infer B } ? B : never;
+        status?: "active" | "disabled";
+      } = {};
+      if (modelPatch !== undefined) {
+        const strict = validateBotModelBinding(modelPatch, { label: "model_binding" });
+        if (!strict.ok) throw apiError(400, strict.message, "INVALID_MODEL_BINDING");
+        if (!isModelEnabledInProviderCenter(strict.binding.provider, strict.binding.model, snapshot)) {
+          throw apiError(
+            409,
+            `模型 ${strict.binding.provider}/${strict.binding.model} 不在已啟用清單中（請先於供應商中心加入並勾選模型）。`,
+            "MODEL_DISABLED",
+          );
+        }
+        botPatch.model_binding = strict.binding as any;
+      }
+      if (disabledPatch !== undefined) {
+        botPatch.status = disabledPatch ? "disabled" : "active";
+      }
+      if (botPatch.model_binding !== undefined || botPatch.status !== undefined) {
+        try {
+          if (cutoverTenantActive && tenantDir) {
+            const currentSha = readBotStoreOverrideSha(tenantDir, `role:${roleRef}`);
+            const written = writeTenantBotStoreModel({
+              registryDir: deps.registryDir,
+              tenantDir,
+              botId: `role:${roleRef}`,
+              patch: botPatch,
+              ...(expectedSha !== undefined && expectedSha === currentSha ? { expectedSha256: expectedSha } : {}),
+              providerSnapshot: snapshot,
+            });
+            modelWriteInfo = {
+              source: "bot_store",
+              bot_id: `role:${roleRef}`,
+              model_binding: written.bot.config.model_binding,
+              status: written.bot.config.status,
+              override_sha256: written.override_sha256,
+              effective_bot_digest: written.bot.effective_bot_digest,
+            };
+          } else {
+            const baseFile = path.join(deps.registryDir, "bots", botIdSafeDir(`role:${roleRef}`), "bot.yaml");
+            const currentSha = fs.existsSync(baseFile) ? sha256Text(fs.readFileSync(baseFile, "utf8")) : "";
+            const written = writeBaseBotStoreModel({
+              registryDir: deps.registryDir,
+              tenantsRoot: deps.tenantsRoot,
+              botId: `role:${roleRef}`,
+              patch: botPatch,
+              ...(expectedSha !== undefined && expectedSha === currentSha ? { expectedSha256: expectedSha } : {}),
+              providerSnapshot: snapshot,
+            });
+            modelWriteInfo = {
+              source: "bot_store",
+              bot_id: `role:${roleRef}`,
+              scope: "engine",
+              model_binding: written.bot.config.model_binding,
+              status: written.bot.config.status,
+              override_sha256: written.override_sha256,
+              effective_bot_digest: written.bot.effective_bot_digest,
+            };
+          }
+        } catch (error) {
+          if (error instanceof BotStoreWriteError) throw apiError(error.statusCode, error.message, error.code);
+          throw error;
+        }
+      }
+      const yamlKeys = Object.keys(yamlPatch).filter(
+        (key) => !["overlay_append", "expected_sha256", "expectedSha256"].includes(key),
+      );
+      if (yamlKeys.length > 0) {
+        const nextYaml = applyProfilePatchToYaml(transformRaw, yamlPatch, {
+          baseRoleMeta: effectiveProfile.role_meta as Record<string, unknown> | undefined,
+        });
+        // 不再走舊投影交易：cutover 後 bot store 是權威，舊 role YAML 只作設定輸入。
+        writeTextAtomic(targetPath, nextYaml);
+      }
+      let cutoverOverlay: string | null = null;
+      const overlayAppendCutover = patch.overlay_append;
+      if (typeof overlayAppendCutover === "string" && overlayAppendCutover.trim().length > 0) {
+        if (scopeRaw === "engine") {
+          appendOverlayFile(info.paths.baseOverlayPath, overlayAppendCutover);
+          cutoverOverlay = info.paths.baseOverlayPath;
+        } else {
+          appendOverlayFile(info.paths.overrideOverlayPath, overlayAppendCutover);
+          cutoverOverlay = info.paths.overrideOverlayPath;
+        }
+      }
+      const roleCutover = roleSummaryFromDisk(deps, roleRef, tenantDir);
+      return c.json({
+        ok: true,
+        role: roleCutover,
+        path: path.relative(
+          scopeRaw === "engine" ? path.dirname(deps.registryDir) : tenantDir!,
+          targetPath,
+        ),
+        appended_overlay: cutoverOverlay,
+        ...(modelWriteInfo ? { model_authority: modelWriteInfo } : {}),
+      });
     }
     const nextRaw = applyProfilePatchToYaml(transformRaw, patch, {
       baseRoleMeta: effectiveProfile.role_meta as Record<string, unknown> | undefined,
@@ -527,6 +748,7 @@ export function registerTeamRoutes(app: Hono, deps: ApiDeps): void {
     const body = await readJsonBody(c);
     const tenant = tenantFromBody(c, body);
     const tenantDir = requireTenantDir(deps, tenant);
+    assertBotStoreWriteAllowed(deps.tenantsRoot);
     const slugRaw = pickString(body.slug, body.id, body.role_id, body.roleId);
     if (!slugRaw) throw apiError(400, "缺少 slug", "INVALID_BODY");
     if (
@@ -621,6 +843,7 @@ export function registerTeamRoutes(app: Hono, deps: ApiDeps): void {
       outputRules.forbidden_tools = [...new Set([...REVIEWER_LOCKED, ...forbidden])];
     }
     const skills = stringArray(body.skills ?? body.skills_add);
+    const customCutoverActive = isBotCutoverActiveForTenantDir(tenantDir);
     const profile: Record<string, unknown> = {
       id: slug,
       name: displayName,
@@ -631,7 +854,8 @@ export function registerTeamRoutes(app: Hono, deps: ApiDeps): void {
       schema: schemaName,
       skills,
       default_model_alias: pickString(body.default_model_alias) ?? "balanced",
-      model_binding: modelBinding,
+      // Phase 2C cutover 後：模型權威在 bot store（tenant bot.override.yaml）；舊 role YAML 不再寫 model_binding。
+      ...(customCutoverActive ? {} : { model_binding: modelBinding }),
       default_max_turns:
         typeof body.default_max_turns === "number" && Number.isFinite(body.default_max_turns)
           ? body.default_max_turns
@@ -654,17 +878,48 @@ export function registerTeamRoutes(app: Hono, deps: ApiDeps): void {
     const overlayContent =
       pickString(body.overlay, body.overlay_md) ??
       `# ${displayName}\n\n此為租戶自訂角色，請依綁定的 schema 契約交付輸出。\n`;
-    writeCustomRoleWithProjection({
-      registryDir: deps.registryDir,
-      tenantsRoot: deps.tenantsRoot,
-      tenant,
-      roleRef: slug,
-      profilePath: path.join(customDir, "profile.yaml"),
-      profileContent: profileYaml,
-      overlayPath: path.join(customDir, "overlay.md"),
-      overlayContent,
-      fault: deps.botProjectionFault,
-    });
+    const profilePath = path.join(customDir, "profile.yaml");
+    const overlayPath = path.join(customDir, "overlay.md");
+    if (customCutoverActive) {
+      // Phase 2C cutover 後：role profile（不含 model_binding）＋ tenant bot store（binding）為權威；
+      // 失敗時還原檔案，不留下半建立狀態。
+      const profileBefore = fs.existsSync(profilePath) ? fs.readFileSync(profilePath, "utf8") : null;
+      const overlayBefore = fs.existsSync(overlayPath) ? fs.readFileSync(overlayPath, "utf8") : null;
+      writeTextAtomic(profilePath, profileYaml);
+      writeTextAtomic(overlayPath, overlayContent);
+      try {
+        writeTenantBotStoreModel({
+          registryDir: deps.registryDir,
+          tenantDir,
+          botId: `role:${slug}`,
+          patch: { model_binding: modelBinding },
+          providerSnapshot: providerCenterSnapshotForTeam(deps),
+        });
+      } catch (error) {
+        try {
+          if (profileBefore === null) fs.rmSync(profilePath, { force: true });
+          else writeTextAtomic(profilePath, profileBefore);
+          if (overlayBefore === null) fs.rmSync(overlayPath, { force: true });
+          else writeTextAtomic(overlayPath, overlayBefore);
+        } catch {
+          // ignore：原錯誤優先
+        }
+        if (error instanceof BotStoreWriteError) throw apiError(error.statusCode, error.message, error.code);
+        throw error;
+      }
+    } else {
+      writeCustomRoleWithProjection({
+        registryDir: deps.registryDir,
+        tenantsRoot: deps.tenantsRoot,
+        tenant,
+        roleRef: slug,
+        profilePath,
+        profileContent: profileYaml,
+        overlayPath,
+        overlayContent,
+        fault: deps.botProjectionFault,
+      });
+    }
     const role = roleSummaryFromDisk(deps, slug, tenantDir);
     return c.json({
       ok: true,
@@ -680,13 +935,28 @@ export function registerTeamRoutes(app: Hono, deps: ApiDeps): void {
     if (!tenant) throw apiError(400, "缺少 tenant 參數", "INVALID_PARAM");
     const safeTenant = assertSafeSlug(tenant, "tenant");
     const tenantDir = requireTenantDir(deps, safeTenant);
+    assertBotStoreWriteAllowed(deps.tenantsRoot);
     const info = roleExistingInfo(deps, roleRef, tenantDir);
+    const cutoverNow = isBotCutoverActiveForTenantDir(tenantDir);
     if (info.baseExists) {
       const overridePath = info.paths.overrideProfilePath!;
       const existing = fs.existsSync(overridePath) ? fs.readFileSync(overridePath, "utf8") : "";
       const next = updateYamlPreservingComments(existing, (doc) => {
         doc.set("disabled", true);
       });
+      if (cutoverNow) {
+        // cutover 後：lifecycle 同步 bot store（status=disabled）；不跑舊投影交易。
+        writeTenantBotStoreModel({
+          registryDir: deps.registryDir,
+          tenantDir,
+          botId: `role:${roleRef}`,
+          patch: { status: "disabled" },
+          providerSnapshot: providerCenterSnapshotForTeam(deps),
+        });
+        writeTextAtomic(overridePath, next);
+        const role = roleSummaryFromDisk(deps, roleRef, tenantDir);
+        return c.json({ ok: true, deleted: false, disabled: true, role, authority: "bot_store" });
+      }
       writeTenantRoleWithProjection({
         registryDir: deps.registryDir,
         tenantsRoot: deps.tenantsRoot,
@@ -701,6 +971,15 @@ export function registerTeamRoutes(app: Hono, deps: ApiDeps): void {
       return c.json({ ok: true, deleted: false, disabled: true, role });
     }
     if (info.customDir && fs.existsSync(info.customDir)) {
+      if (cutoverNow) {
+        // cutover 後：移除 custom role 與其 tenant bot override（無舊投影交易可重建）。
+        fs.rmSync(info.customDir, { recursive: true, force: true });
+        fs.rmSync(path.join(tenantDir, "overrides", "bots", botIdSafeDir(`role:${roleRef}`)), {
+          recursive: true,
+          force: true,
+        });
+        return c.json({ ok: true, deleted: true, disabled: false, custom: true, role_id: roleRef, authority: "bot_store" });
+      }
       deleteCustomRoleWithProjection({
         registryDir: deps.registryDir,
         tenantsRoot: deps.tenantsRoot,
@@ -718,13 +997,32 @@ export function registerTeamRoutes(app: Hono, deps: ApiDeps): void {
     const roleRef = roleParam(c);
     const tenant = assertSafeSlug(c.req.query("tenant") ?? "", "tenant");
     const tenantDir = requireTenantDir(deps, tenant);
+    assertBotStoreWriteAllowed(deps.tenantsRoot);
     const info = roleExistingInfo(deps, roleRef, tenantDir);
+    const cutoverNow = isBotCutoverActiveForTenantDir(tenantDir);
     if (info.baseExists) {
       const overridePath = info.paths.overrideProfilePath!;
       const existing = fs.existsSync(overridePath) ? fs.readFileSync(overridePath, "utf8") : "";
       const next = updateYamlPreservingComments(existing, (doc) => {
         doc.set("disabled", true);
       });
+      if (cutoverNow) {
+        writeTenantBotStoreModel({
+          registryDir: deps.registryDir,
+          tenantDir,
+          botId: `role:${roleRef}`,
+          patch: { status: "disabled" },
+          providerSnapshot: providerCenterSnapshotForTeam(deps),
+        });
+        writeTextAtomic(overridePath, next);
+        return c.json({
+          ok: true,
+          deleted: false,
+          disabled: true,
+          role: roleSummaryFromDisk(deps, roleRef, tenantDir),
+          authority: "bot_store",
+        });
+      }
       writeTenantRoleWithProjection({
         registryDir: deps.registryDir,
         tenantsRoot: deps.tenantsRoot,
@@ -743,6 +1041,14 @@ export function registerTeamRoutes(app: Hono, deps: ApiDeps): void {
       });
     }
     if (info.customDir && fs.existsSync(info.customDir)) {
+      if (cutoverNow) {
+        fs.rmSync(info.customDir, { recursive: true, force: true });
+        fs.rmSync(path.join(tenantDir, "overrides", "bots", botIdSafeDir(`role:${roleRef}`)), {
+          recursive: true,
+          force: true,
+        });
+        return c.json({ ok: true, deleted: true, disabled: false, custom: true, role_id: roleRef, authority: "bot_store" });
+      }
       deleteCustomRoleWithProjection({
         registryDir: deps.registryDir,
         tenantsRoot: deps.tenantsRoot,
@@ -760,6 +1066,14 @@ export function registerTeamRoutes(app: Hono, deps: ApiDeps): void {
     const body = await readJsonBody(c);
     const tenant = tenantFromBody(c, body);
     const tenantDir = requireTenantDir(deps, tenant);
+    assertBotStoreWriteAllowed(deps.tenantsRoot);
+    if (isBotCutoverActiveForTenantDir(tenantDir)) {
+      throw apiError(
+        409,
+        "cutover 後 bot store 是唯一權威：restore-defaults 不可覆寫 tenant bot override（需明確 bot store lifecycle 或反向遷移）。",
+        "BOT_CUTOVER_REQUIRED",
+      );
+    }
     const clearCustom =
       body.clear_custom === true ||
       body.clearCustom === true ||

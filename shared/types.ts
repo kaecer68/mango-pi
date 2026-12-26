@@ -354,6 +354,8 @@ export interface RoleSummary {
   default_model_alias?: string;
   /** legacy/相容欄位：runtime 角色執行不再使用（SSOT §9.1）。 */
   model_binding?: ModelBinding;
+  /** Phase 2C additive：model_binding 的來源（cutover 後為 bot_store，不是舊 role YAML）。 */
+  model_binding_source?: "legacy_role_profile" | "bot_store";
   default_max_turns?: number;
   ref_vlm_optional?: boolean;
   internal_probe?: boolean;
@@ -1835,6 +1837,8 @@ export interface HarnessRoleExecutionModel {
   model_source?: string;
   /** Phase 2A additive：解析此執行模型所屬的 bot id。 */
   bot_id?: string;
+  /** Phase 2C additive：此值來自 bot store（cutover 後）或舊 role YAML（pre-cutover）。 */
+  authority_source?: "legacy_authority" | "bot_store";
 }
 
 /** AI 工作區助理模型檢視（獨立全域 binding；不得用角色模型代替）。 */
@@ -1853,6 +1857,8 @@ export interface HarnessAssistantModelView {
   purpose?: "chat";
   model_source?: string;
   resolved_model_digest?: string;
+  /** Phase 2C additive：此值來自 bot store（cutover 後）或舊 authority（pre-cutover）。 */
+  authority_source?: "legacy_authority" | "bot_store";
 }
 
 export interface HarnessSnapshotV2 {

@@ -285,6 +285,7 @@ export type AssetJobStatus =
   | "generating"
   | "generated"
   | "qa"
+  | "needs_reconcile"
   | "committed"
   | "quarantined"
   | "failed"
@@ -337,6 +338,8 @@ export interface AssetJobRecord {
   error_code: string | null;
   error_message: string | null;
   usage_recorded: boolean;
+  /** Phase 2C：cutover drain 前的最後非終態狀態（needs_reconcile 時才能人工重驗恢復）。 */
+  reconcile_from_status: AssetJobStatus | null;
   created_at: string;
   updated_at: string;
   started_at: string | null;
@@ -417,6 +420,7 @@ const ASSET_JOB_UPDATE_COLUMNS = [
   "actual_cost_unknown",
   "error_code",
   "error_message",
+  "reconcile_from_status",
   "usage_recorded",
   "updated_at",
   "started_at",
@@ -562,6 +566,10 @@ export function mapAssetJobRow(row: Record<string, unknown>): AssetJobRecord {
         : String(raw.source_sha256),
     operation: String(raw.operation),
     status: String(raw.status) as AssetJobStatus,
+    reconcile_from_status:
+      raw.reconcile_from_status === null || raw.reconcile_from_status === undefined
+        ? null
+        : (String(raw.reconcile_from_status) as AssetJobStatus),
     idempotency_key: String(raw.idempotency_key),
     proposal_id:
       raw.proposal_id === null || raw.proposal_id === undefined ? null : String(raw.proposal_id),
@@ -773,6 +781,8 @@ export class CatalogDb {
     this.ensureTableColumn("asset_jobs", "write_target_json", "TEXT");
     this.ensureTableColumn("asset_jobs", "staging_manifest_json", "TEXT");
     this.ensureTableColumn("asset_jobs", "actual_cost_unknown", "INTEGER NOT NULL DEFAULT 0");
+    // Phase 2C cutover drain：needs_reconcile 前的最後非終態狀態（加欄在 index 之前）
+    this.ensureTableColumn("asset_jobs", "reconcile_from_status", "TEXT");
     try {
       this.db.exec(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_asset_versions_task_variant ON asset_versions(task_id, variant_index) WHERE task_id IS NOT NULL",
@@ -1708,6 +1718,71 @@ export class CatalogDb {
     const updated = this.getAssetJob(jobId);
     if (!updated) throw new Error(`找不到 asset job id=${jobId}`);
     return updated;
+  }
+
+  /**
+   * Phase 2C cutover drain（proposal §12.3）：所有非終態 asset job（planned/staged/generating/
+   * generated/qa）一律標 needs_reconcile，記下 reconcile_from_status；終態不變；冪等可重入。
+   * 不呼叫 provider、不 commit、不沿舊 fingerprint 繼續。
+   */
+  drainInFlightAssetJobsForCutover(now: string): Array<{ job_id: string; from_status: AssetJobStatus }> {
+    const inFlight: AssetJobStatus[] = ["planned", "staged", "generating", "generated", "qa"];
+    const placeholders = inFlight.map(() => "?").join(", ");
+    const updated: Array<{ job_id: string; from_status: AssetJobStatus }> = [];
+    // 單一 BEGIN IMMEDIATE 交易內完成 SELECT + UPDATE（P0-1：drain 查詢與狀態更新不可分離）。
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const rows = this.db
+        .prepare(`SELECT id, status FROM asset_jobs WHERE status IN (${placeholders}) ORDER BY created_at ASC`)
+        .all(...inFlight) as Array<{ id: string; status: AssetJobStatus }>;
+      const stmt = this.db.prepare(
+        `UPDATE asset_jobs SET status = 'needs_reconcile', reconcile_from_status = ?,
+           fence_token = COALESCE(fence_token, 0) + 1,
+           error_code = COALESCE(error_code, 'CUTOVER_NEEDS_RECONCILE'), error_message = ?, updated_at = ?
+         WHERE id = ? AND status = ?`,
+      );
+      for (const row of rows) {
+        const info = stmt.run(
+          row.status,
+          "bot authority cutover：非終態 job 停止並標記 needs_reconcile；恢復前必須以當前 route/digest/cost/確認重新驗證。",
+          now,
+          row.id,
+          row.status,
+        );
+        if (Number(info.changes) > 0) {
+          updated.push({ job_id: row.id, from_status: row.status });
+          this.db
+            .prepare("INSERT INTO asset_job_events (job_id, at, status, detail_json) VALUES (?, ?, ?, ?)")
+            .run(
+              row.id,
+              now,
+              "needs_reconcile",
+              JSON.stringify({ from: row.status, reason: "CUTOVER_NEEDS_RECONCILE" }),
+            );
+        }
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    return updated;
+  }
+
+  /**
+   * Phase 2C P0-1：每次付費 adapter 呼叫前的 fence CAS。
+   * 只有 job 仍為 generating 且 fence_token 與執行者持有的值相同時才成功（並遞增 fence_token）；
+   * drain 會在同一 UPDATE 改 status→needs_reconcile 並遞增 fence_token → 舊 worker 之後的 CAS 必失敗。
+   */
+  claimAssetJobGenerationStep(jobId: string, expectedFenceToken: number): boolean {
+    const now = new Date().toISOString();
+    const info = this.db
+      .prepare(
+        `UPDATE asset_jobs SET fence_token = COALESCE(fence_token, 0) + 1, updated_at = ?
+         WHERE id = ? AND status = 'generating' AND COALESCE(fence_token, 0) = ?`,
+      )
+      .run(now, jobId, expectedFenceToken);
+    return Number(info.changes) > 0;
   }
 
   transitionAssetJob(

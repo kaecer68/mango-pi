@@ -36,6 +36,14 @@ import { HARNESS_ASSET_PROPOSAL_KINDS, HARNESS_PROPOSAL_KINDS, HARNESS_TOOL_IDS 
 import { normalizeModelBinding } from "../../shared/model-binding";
 import { CatalogDb } from "../db/catalog-db";
 import { recordLoadedBotRevision } from "../db/bot-db";
+import { withDeploymentLock } from "./bot-cutover-lock";
+import {
+  assertBotStoreWriteAllowed,
+  isBotCutoverActive,
+  isBotCutoverActiveForTenantDir,
+  isBotCutoverWriteFrozen,
+  tenantsRootForTenantDir,
+} from "./bot-cutover-state";
 
 export type ProjectionFaultStage =
   | "backup"
@@ -44,6 +52,26 @@ export type ProjectionFaultStage =
   | "verify"
   | "restore";
 export type ProjectionFaultHook = (stage: ProjectionFaultStage) => void;
+
+/**
+ * Phase 2C：cutover 後 bot store 是唯一模型／寫入權威；所有「以舊 role YAML／assistant_model
+ * 為權威」的投影／seed／restore 寫入一律拒絕（不得覆寫或雙寫）。
+ */
+function assertLegacyProjectionWritesAllowed(tenantsRoot: string, tenantDir?: string): void {
+  if (
+    isBotCutoverWriteFrozen(tenantsRoot) ||
+    (tenantDir && isBotCutoverWriteFrozen(tenantsRootForTenantDir(tenantDir)))
+  ) {
+    throw new ProjectionWriteError(
+      "bot authority cutover 進行中（preparing／reversing）：全域停寫（舊投影交易亦停寫）。",
+    );
+  }
+  if (isBotCutoverActive(tenantsRoot) || (tenantDir && isBotCutoverActiveForTenantDir(tenantDir))) {
+    throw new ProjectionWriteError(
+      "bot authority cutover 後 bot store 是唯一模型權威；拒絕以舊 role YAML／assistant_model 舊權威重建或覆寫投影（需顯式反向遷移）。",
+    );
+  }
+}
 
 export class ProjectionWriteError extends Error {
   readonly statusCode = 500;
@@ -661,6 +689,10 @@ export function verifyRoleBotProjection(params: {
   if (!entry.available) {
     throw new ProjectionWriteError(`投影驗證失敗：${botId} 被隔離（${entry.reason_code}）：${entry.message}`);
   }
+  // Phase 2C cutover 後：bot store 是唯一權威，舊 role YAML 僅備份，不再做投影等值比對。
+  if (params.tenantDir && isBotCutoverActiveForTenantDir(params.tenantDir)) {
+    return entry.bot;
+  }
   const effective = loadEffectiveRoleProfile(params.registryDir, params.roleRef, params.tenantDir);
   const profile = effective.profile as unknown as Record<string, unknown>;
   const expected = roleModelBindingOrNull(profile, params.roleRef);
@@ -704,6 +736,10 @@ export function verifyWorkspaceAssistantProjection(params: {
     throw new ProjectionWriteError(
       `投影驗證失敗：workspace-assistant 被隔離（${entry.reason_code}）：${entry.message}`,
     );
+  }
+  // Phase 2C cutover 後：workspace-assistant 的 bot store binding 是權威，不再比對全域 assistant_model。
+  if (isBotCutoverActiveForTenantDir(params.tenantDir)) {
+    return entry.bot;
   }
   const expected = readConfigAssistantModel(params.configPath);
   if (
@@ -766,6 +802,8 @@ function projectionRootFor(op: ProjectionFileOp): string {
 }
 
 export interface LegacyProjectionWriteParams {
+  /** Phase 2C v2：deployment-level lock（與 cutover apply／bot store 寫入序列化）。 */
+  tenantsRoot?: string;
   authorityFiles: Array<{ path: string; before: string | null }>;
   pendingTargets: PendingTarget[];
   writeAuthority: () => void;
@@ -783,7 +821,7 @@ export interface LegacyProjectionWriteParams {
  * - 失敗一律 throw ProjectionWriteError（statusCode 500 code PROJECTION_WRITE_FAILED），除非是舊權威
  *   writeAuthority 自己的 HTTP 錯誤（409/422）且已完整還原。
  */
-export function applyLegacyWriteWithProjection(params: LegacyProjectionWriteParams): void {
+function applyLegacyWriteWithProjectionInner(params: LegacyProjectionWriteParams): void {
   const now = params.now ?? new Date().toISOString();
   const backupDir = fs.mkdtempSync(path.join(os.tmpdir(), "mango-bot-projection-"));
   const backupFile = path.join(backupDir, "backup.json");
@@ -885,6 +923,8 @@ export function applyLegacyWriteWithProjection(params: LegacyProjectionWritePara
 }
 
 export interface ProjectionFilesTransactionParams {
+  /** Phase 2C v2：deployment-level lock。 */
+  tenantsRoot?: string;
   files: ProjectionFileOp[];
   pendingTargets: PendingTarget[];
   verify: (files: ProjectionFileOp[]) => void;
@@ -897,7 +937,7 @@ export interface ProjectionFilesTransactionParams {
  * 完整 before snapshot → pending marker → atomic write/remove → read-back verify → 清 marker/backup；
  * 任一失敗全部還原；還原失敗保留 pending_rebuild marker；零半寫、零混合狀態。
  */
-export function applyProjectionFilesTransaction(params: ProjectionFilesTransactionParams): void {
+function applyProjectionFilesTransactionInner(params: ProjectionFilesTransactionParams): void {
   const now = params.now ?? new Date().toISOString();
   const backupDir = fs.mkdtempSync(path.join(os.tmpdir(), "mango-bot-projection-"));
   const backup: Array<{ path: string; rootDir: string; existed: boolean; content: string | null }> = [];
@@ -961,6 +1001,23 @@ export function applyProjectionFilesTransaction(params: ProjectionFilesTransacti
   }
 }
 
+/** Phase 2C v2：舊權威投影交易與 deployment lock（cutoff／apply／reverse／bot store 寫入）共用同一把鎖。 */
+export function applyLegacyWriteWithProjection(params: LegacyProjectionWriteParams): void {
+  if (!params.tenantsRoot) {
+    applyLegacyWriteWithProjectionInner(params);
+    return;
+  }
+  withDeploymentLock(params.tenantsRoot, () => applyLegacyWriteWithProjectionInner(params), { waitMs: 15_000 });
+}
+
+export function applyProjectionFilesTransaction(params: ProjectionFilesTransactionParams): void {
+  if (!params.tenantsRoot) {
+    applyProjectionFilesTransactionInner(params);
+    return;
+  }
+  withDeploymentLock(params.tenantsRoot, () => applyProjectionFilesTransactionInner(params), { waitMs: 15_000 });
+}
+
 // ── 給 Team / composer 路由用的整合 hook ────────────────────────────────────
 
 export interface RoleProjectionContext {
@@ -1005,6 +1062,7 @@ export function writeTenantRoleWithProjection(params: {
   configPath?: string;
   onSuccess?: (bot: LoadedBot | null) => void;
 }): void {
+  assertLegacyProjectionWritesAllowed(params.tenantsRoot, path.join(params.tenantsRoot, params.tenant));
   const tenantDir = path.join(params.tenantsRoot, params.tenant);
   const before = fs.existsSync(params.authorityPath)
     ? fs.readFileSync(params.authorityPath, "utf8")
@@ -1019,6 +1077,7 @@ export function writeTenantRoleWithProjection(params: {
   const dir = tenantBotDir(tenantDir, botId);
   let verifiedBot: LoadedBot | null = null;
   applyLegacyWriteWithProjection({
+    tenantsRoot: params.tenantsRoot,
     authorityFiles: [{ path: params.authorityPath, before }],
     pendingTargets: [{ dir, botId }],
     writeAuthority: params.writeAuthority,
@@ -1054,6 +1113,7 @@ export function writeEngineRoleWithProjection(params: {
   fault?: ProjectionFaultHook;
   configPath?: string;
 }): void {
+  assertLegacyProjectionWritesAllowed(params.tenantsRoot);
   const before = fs.existsSync(params.authorityPath)
     ? fs.readFileSync(params.authorityPath, "utf8")
     : null;
@@ -1068,6 +1128,7 @@ export function writeEngineRoleWithProjection(params: {
   }
   let verifiedBots: Array<{ tenantDir: string; bot: LoadedBot }> = [];
   applyLegacyWriteWithProjection({
+    tenantsRoot: params.tenantsRoot,
     authorityFiles: [{ path: params.authorityPath, before }],
     pendingTargets: targets,
     writeAuthority: params.writeAuthority,
@@ -1139,6 +1200,7 @@ export function writeCustomRoleWithProjection(params: {
   overlayContent: string;
   fault?: ProjectionFaultHook;
 }): LoadedBot {
+  assertLegacyProjectionWritesAllowed(params.tenantsRoot, path.join(params.tenantsRoot, params.tenant));
   const tenantDir = path.join(params.tenantsRoot, params.tenant);
   const profileBefore = fs.existsSync(params.profilePath) ? fs.readFileSync(params.profilePath, "utf8") : null;
   const overlayBefore = fs.existsSync(params.overlayPath) ? fs.readFileSync(params.overlayPath, "utf8") : null;
@@ -1146,6 +1208,7 @@ export function writeCustomRoleWithProjection(params: {
   const markerDir = tenantBotDir(tenantDir, botId);
   let verified: LoadedBot | null = null;
   applyLegacyWriteWithProjection({
+    tenantsRoot: params.tenantsRoot,
     authorityFiles: [
       { path: params.profilePath, before: profileBefore },
       { path: params.overlayPath, before: overlayBefore },
@@ -1190,6 +1253,7 @@ export function writeAssistantModelWithProjection<T>(params: {
   writeAuthority: () => T;
   fault?: ProjectionFaultHook;
 }): T {
+  assertLegacyProjectionWritesAllowed(params.tenantsRoot);
   const configFile = resolveConfigPath(params.configPath);
   const before = fs.existsSync(configFile) ? fs.readFileSync(configFile, "utf8") : null;
   const tenants = listTenantDirs(params.tenantsRoot);
@@ -1200,6 +1264,7 @@ export function writeAssistantModelWithProjection<T>(params: {
   let result: T | undefined;
   const verifiedWorkspaceBots: Array<{ tenantDir: string; bot: LoadedBot }> = [];
   applyLegacyWriteWithProjection({
+    tenantsRoot: params.tenantsRoot,
     authorityFiles: [{ path: configFile, before }],
     pendingTargets: targets,
     writeAuthority: () => {
@@ -1247,6 +1312,8 @@ export function writeOrchestratorModelOverride(params: {
   validatePurposeOverrides: (value: unknown) => Partial<Record<string, ModelBinding | null>>;
   fault?: ProjectionFaultHook;
 }): LoadedBot {
+  // Phase 2C P1-1/P1-4：state 損壞 fail closed；preparing／reversing 全域停寫（orchestrator 也不例外）。
+  assertBotStoreWriteAllowed(tenantsRootForTenantDir(params.tenantDir));
   const botId = ORCHESTRATOR_BOT_ID;
   const file = path.join(tenantBotDir(params.tenantDir, botId), "bot.override.yaml");
   const before = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
@@ -1275,6 +1342,7 @@ export function writeOrchestratorModelOverride(params: {
   const markerDir = tenantBotDir(params.tenantDir, botId);
   let verified: LoadedBot | null = null;
   applyLegacyWriteWithProjection({
+    tenantsRoot: tenantsRootForTenantDir(params.tenantDir),
     authorityFiles: [{ path: file, before }],
     pendingTargets: [{ dir: markerDir, botId }],
     writeAuthority: () =>
@@ -1296,6 +1364,7 @@ export function writeOrchestratorModelOverride(params: {
 
 /** 刪除自訂角色後移除其 bot 投影（Phase 1 無 tombstone；歷史 conversation 仍保留）。 */
 export function removeTenantRoleBotProjection(tenantDir: string, roleRef: string): void {
+  assertLegacyProjectionWritesAllowed(tenantsRootForTenantDir(tenantDir), tenantDir);
   const botId = `role:${roleRef}`;
   const dir = tenantBotDir(tenantDir, botId);
   if (!fs.existsSync(dir)) return;
@@ -1317,6 +1386,7 @@ export function rebuildTenantRoleProjectionNow(params: {
   fault?: ProjectionFaultHook;
   configPath?: string;
 }): LoadedBot {
+  assertLegacyProjectionWritesAllowed(params.tenantsRoot, path.join(params.tenantsRoot, params.tenant));
   const tenantDir = path.join(params.tenantsRoot, params.tenant);
   const botId = `role:${params.roleRef}`;
   const dir = tenantBotDir(tenantDir, botId);
@@ -1380,6 +1450,7 @@ export function deleteCustomRoleWithProjection(params: {
   customDir: string;
   fault?: ProjectionFaultHook;
 }): void {
+  assertLegacyProjectionWritesAllowed(params.tenantsRoot, path.join(params.tenantsRoot, params.tenant));
   const tenantDir = path.join(params.tenantsRoot, params.tenant);
   const botId = `role:${params.roleRef}`;
   const botDir = tenantBotDir(tenantDir, botId);
@@ -1390,6 +1461,7 @@ export function deleteCustomRoleWithProjection(params: {
     before: fs.readFileSync(file, "utf8"),
   }));
   applyLegacyWriteWithProjection({
+    tenantsRoot: params.tenantsRoot,
     authorityFiles,
     pendingTargets: [{ dir: botDir, botId }],
     writeAuthority: () => {
@@ -1428,6 +1500,7 @@ export function restoreTenantRoleDefaultsWithProjection(params: {
   clearCustom: boolean;
   fault?: ProjectionFaultHook;
 }): { restored: number; customRemoved: number } {
+  assertLegacyProjectionWritesAllowed(params.tenantsRoot, path.join(params.tenantsRoot, params.tenant));
   const tenantDir = path.join(params.tenantsRoot, params.tenant);
   const overridesRoot = path.join(tenantDir, "overrides", "roles");
   const affectedRefs = new Set<string>();
@@ -1456,6 +1529,7 @@ export function restoreTenantRoleDefaultsWithProjection(params: {
     fs.existsSync(path.join(params.registryDir, "roles", ref, "profile.yaml")) ||
     fs.existsSync(path.join(tenantDir, "overrides", "roles", ref, "profile.yaml"));
   applyLegacyWriteWithProjection({
+    tenantsRoot: params.tenantsRoot,
     authorityFiles,
     pendingTargets,
     writeAuthority: () => {
@@ -1717,6 +1791,7 @@ export function runBotProjectionSeed(params: {
   fault?: ProjectionFaultHook;
   skipBase?: boolean;
 }): SeedResult {
+  assertLegacyProjectionWritesAllowed(params.tenantsRoot);
   const { registryDir, tenantsRoot } = params;
   const baseWritten: string[] = [];
   const tenantWritten: string[] = [];
@@ -1830,6 +1905,7 @@ export function runBotProjectionSeed(params: {
 
   const mismatchesLocal: string[] = [];
   applyProjectionFilesTransaction({
+    tenantsRoot: params.tenantsRoot,
     files,
     pendingTargets: [...targetMap.values()],
     fault: params.fault,

@@ -18,6 +18,7 @@ import {
   headlessTraceCostFields,
   headlessTraceFields,
   headlessUsageFields,
+  isHeadlessBotAuthorityActive,
   isHeadlessBotRouterEnabled,
   isHeadlessResolvedRoleModel,
   resolveHeadlessRoleModel,
@@ -186,8 +187,8 @@ export class TaskRunner {
     };
   }
 
-  private isHeadlessBotEnabled(): boolean {
-    return isHeadlessBotRouterEnabled(this.botRouterConfig);
+  private isHeadlessBotEnabled(tenantDir?: string | null): boolean {
+    return isHeadlessBotAuthorityActive(this.botRouterConfig, tenantDir ?? null);
   }
 
   /**
@@ -340,7 +341,7 @@ export class TaskRunner {
     const trace = new TraceLogger(path.join(taskDir, "trace.jsonl"));
     const schema = loadSchemaFile(this.registryDir, taskDef.schema);
     const tenantDir = this.workspace.tenantDir(options.tenantId);
-    const headlessMode = this.isHeadlessBotEnabled();
+    const headlessMode = this.isHeadlessBotEnabled(tenantDir);
     const roleOverlay = loadRoleOverlay(
       this.registryDir,
       taskDef.role,

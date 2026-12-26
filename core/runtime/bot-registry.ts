@@ -39,6 +39,7 @@ import { ASSISTANT_PROMPT_MODULE_IDS } from "./assistant-harness-router";
 import { CORE_SKILL_WHITELIST } from "./skill-composer";
 import { sha256Text } from "./yaml-guard";
 import { loadEffectiveRoleProfile } from "../engine/override-resolver";
+import { isBotCutoverActiveForTenantDir } from "./bot-cutover-state";
 
 export class BotRegistryFatalError extends Error {
   readonly code = "INVALID_BOT_REGISTRY" as const;
@@ -893,16 +894,22 @@ function synthesizeCustomBase(
   tenantDir: string,
   roleRef: string,
   profileIds: Set<string>,
+  options: { cutoverActive?: boolean } = {},
 ): ParsedBase {
   const loaded = loadEffectiveRoleProfile(registryDir, roleRef, tenantDir);
   const profile = loaded.profile as unknown as Record<string, unknown>;
+  const cutoverActive = options.cutoverActive === true;
   const modelBinding = (() => {
     const raw = profile.model_binding;
     if (raw === undefined || raw === null) {
+      // Phase 2C cutover 後：bot store（tenant bot.override.yaml）才是模型權威；
+      // 舊 role YAML 的 model_binding 只作 migration input，缺少時由 override 提供。
+      if (cutoverActive) return null;
       throw new ValidationFailure("PROVISIONING_INCOMPLETE", `自訂角色 ${roleRef} 缺少 model_binding`);
     }
     const validated = validateBotModelBinding(raw, { label: `${roleRef}.model_binding` });
     if (!validated.ok) {
+      if (cutoverActive) return null;
       throw new ValidationFailure("PROVISIONING_INCOMPLETE", validated.message);
     }
     return validated.binding;
@@ -1027,6 +1034,7 @@ function finalizeBaseBot(params: {
   overrideDigest: string | null;
   custom?: boolean;
   ignorePending?: boolean;
+  cutoverActive?: boolean;
 }): BotEntry {
   const { base, tenantDir, registryDir } = params;
   const safeDir = resolveSafeDirForBot(base.id);
@@ -1097,8 +1105,11 @@ function finalizeBaseBot(params: {
       override_path: params.overridePath,
     };
   }
-  // derived projection consistency：role bot 的模型必須等於目前 effective role profile
-  if (config.kind === "role" && config.status !== "deleted") {
+  // derived projection consistency（Phase 1 pre-cutover 強制）：
+  // cutover 後 bot store 是唯一權威，舊 role YAML 僅 migration input／備份，不再作為 drift 基準。
+  const cutoverActive =
+    params.cutoverActive === true || (Boolean(tenantDir) && isBotCutoverActiveForTenantDir(tenantDir));
+  if (!cutoverActive && config.kind === "role" && config.status !== "deleted") {
     if (!bindingsEqual(config.model_binding, effectiveRoleBinding)) {
       return {
         bot_id: base.id,
@@ -1135,6 +1146,11 @@ export interface LoadBotRegistryOptions {
   baseOnly?: boolean;
   /** projection 交易進行中（marker 仍存在）：驗證時暫時忽略 pending marker，驗完才清。 */
   ignorePending?: boolean;
+  /**
+   * Phase 2C：明確 deployment cutover context（baseOnly load 必須由呼叫端提供，不可從 client 偽造）。
+   * cutover 後不以舊 role YAML 作為 drift 基準。
+   */
+  cutoverActive?: boolean;
 }
 
 /** 載入 base registry + 可選 tenant override。singleton 缺失／重複 → throw（fail closed）。 */
@@ -1244,6 +1260,7 @@ export function loadBotRegistry(options: LoadBotRegistryOptions): BotEntry[] {
         overrideRaw,
         overrideDigest,
         ignorePending: options.ignorePending,
+        ...(options.cutoverActive === true ? { cutoverActive: true } : {}),
       }),
     );
   }
@@ -1308,7 +1325,9 @@ export function loadBotRegistry(options: LoadBotRegistryOptions): BotEntry[] {
         }
         let base: ParsedBase;
         try {
-          base = synthesizeCustomBase(registryDir, tenantDir, roleRef, profileIds);
+          base = synthesizeCustomBase(registryDir, tenantDir, roleRef, profileIds, {
+            cutoverActive: isBotCutoverActiveForTenantDir(tenantDir),
+          });
         } catch (error) {
           const code = error instanceof ValidationFailure ? error.reasonCode : "PROVISIONING_INCOMPLETE";
           entries.push({
@@ -1340,6 +1359,7 @@ export function loadBotRegistry(options: LoadBotRegistryOptions): BotEntry[] {
             overrideDigest: sha256Text(overrideRaw),
             custom: true,
             ignorePending: options.ignorePending,
+            ...(options.cutoverActive === true ? { cutoverActive: true } : {}),
           }),
         );
       } catch (error) {
@@ -1435,7 +1455,9 @@ export function validateTenantBotOverrideForWrite(params: {
     }
     base = attempt.parsed;
   } else if (params.botId.startsWith("role:")) {
-    base = synthesizeCustomBase(params.registryDir, params.tenantDir, params.botId.slice(5), profileIds);
+    base = synthesizeCustomBase(params.registryDir, params.tenantDir, params.botId.slice(5), profileIds, {
+      cutoverActive: isBotCutoverActiveForTenantDir(params.tenantDir),
+    });
   } else {
     throw new ValidationFailure("BOT_NOT_FOUND", `找不到 bot base：${params.botId}`);
   }

@@ -25,6 +25,7 @@ import type {
   ResolvedBotModel,
 } from "../../shared/bot-types";
 import { isBotRouterEnabled } from "../../shared/feature-flags";
+import { isBotCutoverActiveForTenantDir, resolveBotAuthorityMode, tenantsRootForTenantDir } from "./bot-cutover-state";
 import type { RoleRunResult } from "./agent-factory";
 import type { PricingTable } from "./circuit-breaker";
 import type { ProviderCenterOptions } from "./model-catalog";
@@ -57,6 +58,17 @@ export function isHeadlessBotRouterEnabled(
     config.botRouterEnabled !== undefined ? { botRouterEnabled: config.botRouterEnabled } : {},
     process.env,
   );
+}
+
+/**
+ * Phase 2C：headless 是否用 bot resolver = flag 開啟 OR 已 cutover（cutover 後 flag off 不得讀舊 role YAML）。
+ * tenantDir 用來定位 deployment cutover state。
+ */
+export function isHeadlessBotAuthorityActive(
+  config: Pick<HeadlessBotRouterConfig, "botRouterEnabled">,
+  tenantDir: string | null | undefined,
+): boolean {
+  return isHeadlessBotRouterEnabled(config) || isBotCutoverActiveForTenantDir(tenantDir);
 }
 
 export function headlessProviderOptions(
@@ -228,6 +240,17 @@ export function resolveHeadlessRoleModel(
   input: ResolveHeadlessRoleModelInput,
 ): HeadlessResolvedRoleModel {
   const botId = `role:${input.roleRef}`;
+  // Phase 2C P1-1：cutover state 損壞 → fail closed（不得退回舊 role YAML，也不得用 bot store）。
+  if (resolveBotAuthorityMode(tenantsRootForTenantDir(input.tenantDir)) === "invalid") {
+    throw new HeadlessBotModelError({
+      code: "BOT_CUTOVER_STATE_INVALID",
+      detailCode: "BOT_CUTOVER_STATE_INVALID",
+      reasonCode: "BOT_CUTOVER_STATE_INVALID",
+      purpose: input.purpose,
+      sourceRef: `bot:${botId}`,
+      message: "bot authority cutover state 損壞（fail closed，未呼叫模型）；請人工修復 cutover state。",
+    });
+  }
 
   // 1) projection authority：role bot 的 derived projection 必須與舊權威一致；pending_rebuild 由 loader 隔離。
   let bot: LoadedBot;

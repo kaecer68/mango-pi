@@ -42,6 +42,21 @@ import { loadMktConfig } from "../../core/runtime/agent-factory";
 import { peekAssistantModelBinding } from "../../core/runtime/model-binding";
 import { buildProviderCenterSnapshot, updateModelSlots } from "../../core/runtime/model-catalog";
 import { writeAssistantModelWithProjection } from "../../core/runtime/bot-projection";
+import {
+  isBotRouterActiveForDeps,
+  readBotCutoverState,
+  readBotCutoverEpoch,
+  readEffectiveCutoverEpoch,
+  isBotCutoverActive,
+  isBotCutoverStateInvalid,
+  isBotCutoverWriteFrozen,
+  registerLegacyPendingProposal,
+  unregisterLegacyPendingProposal,
+} from "../../core/runtime/bot-cutover-state";
+import { withDeploymentLock, ProcessLockBusyError } from "../../core/runtime/bot-cutover-lock";
+import { BotStoreWriteError, writeTenantBotStoreModel, readBotStoreOverrideSha } from "../../core/runtime/bot-store-writes";
+import { validateBotModelBinding } from "../../shared/bot-model-binding";
+import { loadBotEntry } from "../../core/runtime/bot-registry";
 import { isBotRouterEnabled } from "../../shared/feature-flags";
 import type { BotModelResolution } from "../../shared/bot-types";
 import {
@@ -422,7 +437,7 @@ function buildAssistantRouterContext(
   actor?: BotRouterActor | null,
 ): AssistantRouterContext {
   const assistantView = actor
-    ? assistantModelViewFromResolution(actor.chat)
+    ? assistantModelViewFromResolution(actor.chat, botAuthoritySource(deps))
     : assistantModelViewFor(deps);
   const tenantDir = facts.tenantDir;
   let piBaseGates = { image_generation: false, vlm_visual_qa: false, step_budget_guard: false };
@@ -642,6 +657,7 @@ function assistantModelViewFor(deps: ApiDeps): HarnessAssistantModelView {
       capabilities: [],
       missing_reason:
         "尚未設定 AI 工作區助理模型（assistant_model）；請至「設定 → 模型與供應商 → AI 工作區助理模型」選擇模型。",
+      authority_source: "legacy_authority",
     };
   }
   const view: HarnessAssistantModelView = {
@@ -652,6 +668,7 @@ function assistantModelViewFor(deps: ApiDeps): HarnessAssistantModelView {
     credential_ready: centerView.credential_ready,
     vision_ready: centerView.vision_ready,
     capabilities: centerView.capabilities,
+    authority_source: "legacy_authority",
   };
   if (!centerView.credential_ready) {
     view.missing_reason = `助理模型 ${centerView.provider}/${centerView.model} 的 API 金鑰未就緒；請先於設定中心儲存金鑰。`;
@@ -660,7 +677,14 @@ function assistantModelViewFor(deps: ApiDeps): HarnessAssistantModelView {
 }
 
 /** Phase 2A（flag on）：把 ResolvedBotModel(chat) 投影到 legacy HarnessAssistantModelView（保留舊欄位）。 */
-function assistantModelViewFromResolution(resolution: BotModelResolution): HarnessAssistantModelView {
+function botAuthoritySource(deps: ApiDeps): "legacy_authority" | "bot_store" {
+  return isBotCutoverActive(deps.tenantsRoot) ? "bot_store" : "legacy_authority";
+}
+
+function assistantModelViewFromResolution(
+  resolution: BotModelResolution,
+  authoritySource: "legacy_authority" | "bot_store" = "legacy_authority",
+): HarnessAssistantModelView {
   if (!resolution.available) {
     return {
       provider: "",
@@ -671,6 +695,7 @@ function assistantModelViewFromResolution(resolution: BotModelResolution): Harne
       vision_ready: false,
       capabilities: [],
       missing_reason: resolution.message,
+      authority_source: authoritySource,
     };
   }
   const model = resolution.model;
@@ -686,6 +711,7 @@ function assistantModelViewFromResolution(resolution: BotModelResolution): Harne
     purpose: "chat",
     model_source: model.model_source,
     resolved_model_digest: model.resolved_model_digest,
+    authority_source: authoritySource,
   };
   if (!model.credential_ready) {
     view.missing_reason = `bot「${model.bot_id}」的模型 ${model.provider}/${model.model} 的 API 金鑰未就緒；請先於設定中心儲存金鑰。`;
@@ -896,6 +922,7 @@ function roleExecutionViewFromResolution(
   roleId: string | null,
   resolution: BotModelResolution,
   botId?: string,
+  authoritySource: "legacy_authority" | "bot_store" = "legacy_authority",
 ): { execution: HarnessRoleExecutionModel; warnings: string[] } {
   if (resolution.available) {
     const model = resolution.model;
@@ -909,6 +936,7 @@ function roleExecutionViewFromResolution(
         source: "role_binding",
         model_source: model.model_source,
         bot_id: model.bot_id,
+        authority_source: authoritySource,
       },
       warnings: [],
     };
@@ -927,12 +955,20 @@ function roleExecutionViewFromResolution(
         source: "role_binding",
         ...(resolution.model_source ? { model_source: resolution.model_source } : {}),
         ...(botId ? { bot_id: botId } : {}),
+        authority_source: authoritySource,
       },
       warnings: [resolution.message],
     };
   }
   return {
-    execution: { role_id: roleId, provider: null, model: null, resolved: null, source: "none" },
+    execution: {
+      role_id: roleId,
+      provider: null,
+      model: null,
+      resolved: null,
+      source: "none",
+      authority_source: authoritySource,
+    },
     warnings: [resolution.message],
   };
 }
@@ -968,6 +1004,7 @@ function roleExecutionModelForBot(
     scope.roleId,
     purpose === "review" ? scoped.review : scoped.execute,
     scoped.bot_id,
+    botAuthoritySource(deps),
   );
 }
 
@@ -1084,6 +1121,7 @@ function roleExecutionModelFor(
       ...(binding.thinking ? { thinking: binding.thinking } : {}),
       resolved: `${binding.provider}/${binding.model}`,
       source: "role_binding",
+      authority_source: "legacy_authority",
     },
     warnings,
   };
@@ -1142,7 +1180,7 @@ function buildV2Snapshot(
     ? roleExecutionModelForBot(deps, scope, facts, actor)
     : roleExecutionModelFor(deps, scope, facts);
   const assistantView = actor
-    ? assistantModelViewFromResolution(actor.chat)
+    ? assistantModelViewFromResolution(actor.chat, botAuthoritySource(deps))
     : assistantModelViewFor(deps);
   const assistantWarnings: string[] = [];
   if (!assistantView.configured) {
@@ -1593,7 +1631,7 @@ function buildConfirmation(
       throw apiError(400, `模型尚未在供應商設定中啟用：${binding.provider}/${binding.model}`, "MODEL_NOT_ENABLED");
     }
     if (target.kind === "assistant_model") {
-      const current = snapshot.assistant_model.configured
+      let current = snapshot.assistant_model.configured
         ? {
             provider: snapshot.assistant_model.provider,
             model: snapshot.assistant_model.model,
@@ -1603,6 +1641,23 @@ function buildConfirmation(
               : {}),
           }
         : null;
+      if (isBotCutoverActive(deps.tenantsRoot)) {
+        // Phase 2C cutover 後：before 值來自信任的 workspace-assistant bot store（不假裝舊 config 值）。
+        const entry = loadBotEntry({
+          registryDir: deps.registryDir,
+          tenantDir: path.join(deps.tenantsRoot, scope.tenant),
+          botId: "workspace-assistant",
+        });
+        const bindingNow = entry && entry.available ? entry.bot.config.model_binding : null;
+        current = bindingNow
+          ? {
+              provider: bindingNow.provider,
+              model: bindingNow.model,
+              thinking: bindingNow.thinking ?? "off",
+              ...(bindingNow.max_tokens !== undefined ? { max_tokens: bindingNow.max_tokens } : {}),
+            }
+          : null;
+      }
       return {
         type: "json_preview",
         targetLabel: "AI 工作區助理模型",
@@ -1922,6 +1977,8 @@ export function normalizeResponderPayload(
 interface PendingProposal {
   proposalId: string;
   createdAt: number;
+  /** Phase 2C：核發時的 cutover epoch（cutover 前的 pending = null）；apply 時比對，舊 epoch → LEGACY_CUTOFF。 */
+  cutoverEpoch: string | null;
   scopeKey: string;
   profileId: string;
   profileRevision: number;
@@ -1946,11 +2003,12 @@ export function pendingProposalCountForTests(): number {
   return pendingProposals.size;
 }
 
-function storePendingProposal(entry: Omit<PendingProposal, "createdAt">): void {
+function storePendingProposal(entry: Omit<PendingProposal, "createdAt">, tenantsRoot: string): void {
   while (pendingProposals.size >= MAX_PENDING_PROPOSALS) {
     const oldest = pendingProposals.keys().next().value;
     if (oldest === undefined) break;
     pendingProposals.delete(oldest);
+    unregisterLegacyPendingProposal(tenantsRoot, oldest);
   }
   pendingProposals.set(entry.proposalId, { ...entry, createdAt: Date.now() });
 }
@@ -1998,8 +2056,10 @@ function artifactState(
 async function executeProposal(
   deps: ApiDeps,
   pending: PendingProposal,
+  requestTenant: string,
 ): Promise<{ result: Record<string, unknown> }> {
   const { kind, target, payload, proposalId } = pending;
+  const cutoverActive = isBotCutoverActive(deps.tenantsRoot);
 
   if (target.kind === "assistant_model") {
     const binding = normalizeModelBinding({
@@ -2010,6 +2070,29 @@ async function executeProposal(
     });
     if (!binding) throw apiError(400, "assistant_model 需要非空 provider 與 model", "INVALID_MODEL_BINDING");
     const expected = pickString(payload.expected_sha256);
+    if (cutoverActive) {
+      // Phase 2C：cutover 後舊 composer 寫入面一律委託 workspace-assistant bot store（單一可寫；不雙寫 config）。
+      const strict = validateBotModelBinding(binding, { label: "model_binding" });
+      if (!strict.ok) throw apiError(400, strict.message, "INVALID_MODEL_BINDING");
+      const tenantDir = path.join(deps.tenantsRoot, requestTenant);
+      const written = writeTenantBotStoreModel({
+        registryDir: deps.registryDir,
+        tenantDir,
+        botId: "workspace-assistant",
+        patch: { model_binding: strict.binding },
+        ...(expected ? { expectedSha256: expected } : {}),
+        providerSnapshot: buildProviderCenterSnapshot(providerCenterOptionsFor(deps)),
+      });
+      return Promise.resolve({
+        result: {
+          assistant_model: written.bot.config.model_binding,
+          bot_id: "workspace-assistant",
+          source: "bot_store",
+          effective_bot_digest: written.bot.effective_bot_digest,
+          override_sha256: written.override_sha256,
+        },
+      });
+    }
     const updated = writeAssistantModelWithProjection({
       registryDir: deps.registryDir,
       tenantsRoot: deps.tenantsRoot,
@@ -2045,6 +2128,41 @@ async function executeProposal(
       max_tokens: payload.max_tokens,
     });
     if (!binding) throw apiError(400, "role model_binding 需要非空 provider 與 model", "INVALID_MODEL_BINDING");
+    if (cutoverActive) {
+      // Phase 2C：cutover 後 role model 寫入委託 bot store（不雙寫舊 role YAML）。
+      const strict = validateBotModelBinding(binding, { label: "model_binding" });
+      if (!strict.ok) throw apiError(400, strict.message, "INVALID_MODEL_BINDING");
+      const tenantDir = path.join(deps.tenantsRoot, target.tenant);
+      const botId = `role:${target.roleId}`;
+      const beforeEntry = loadBotEntry({ registryDir: deps.registryDir, tenantDir, botId });
+      const before = beforeEntry && beforeEntry.available ? beforeEntry.bot.config.model_binding : null;
+      try {
+        const written = writeTenantBotStoreModel({
+          registryDir: deps.registryDir,
+          tenantDir,
+          botId,
+          patch: { model_binding: strict.binding },
+          ...(pickString(payload.expected_sha256) ? { expectedSha256: pickString(payload.expected_sha256) } : {}),
+          providerSnapshot: buildProviderCenterSnapshot(providerCenterOptionsFor(deps)),
+        });
+        return Promise.resolve({
+          result: {
+            role_id: target.roleId,
+            before,
+            model_binding: written.bot.config.model_binding,
+            bot_id: botId,
+            source: "bot_store",
+            path: path.relative(tenantDir, written.override_path),
+            effective_bot_digest: written.bot.effective_bot_digest,
+          },
+        });
+      } catch (error) {
+        if (error instanceof BotStoreWriteError) {
+          throw apiError(error.statusCode, error.message, error.code);
+        }
+        throw error;
+      }
+    }
     const updated = updateTenantRoleModelBinding(
       deps,
       target.tenant,
@@ -2552,9 +2670,20 @@ export function buildBotAwareCapabilities(input: {
 }
 
 export function registerHarnessV2Routes(app: Hono, deps: ApiDeps): void {
+  // Phase 2C P1-1：cutover state 損壞 → 全部 harness v2 API fail closed（不得選舊或新權威）。
+  app.use("/api/harness/v2/*", async (_c, next) => {
+    if (isBotCutoverStateInvalid(deps.tenantsRoot)) {
+      throw apiError(
+        409,
+        "bot authority cutover state 損壞（fail closed）；請人工修復 cutover state，不得以舊或新權威繼續。",
+        "BOT_CUTOVER_STATE_INVALID",
+      );
+    }
+    await next();
+  });
   app.get("/api/harness/v2/context", (c) => {
     const query = c.req.query();
-    if (isBotRouterEnabled(deps)) {
+    if (isBotRouterActiveForDeps(deps)) {
       // flag on：query 有 botId → explicit bot-aware；沒有 → legacy v2 映射 workspace-assistant。
       return c.json(buildFlagOnContextResponse(deps, query, readBotIdPresence(query)));
     }
@@ -2587,7 +2716,7 @@ export function registerHarnessV2Routes(app: Hono, deps: ApiDeps): void {
 
   // Phase 2A（flag on）：新 bot-aware context 端點；必須明確 botId（缺 → 400，不猜測）。
   app.get("/api/harness/v2/bot/context", (c) => {
-    if (!isBotRouterEnabled(deps)) {
+    if (!isBotRouterActiveForDeps(deps)) {
       throw apiError(404, "找不到路徑或路徑不合法", "BOT_ROUTER_DISABLED");
     }
     const query = c.req.query();
@@ -2766,7 +2895,7 @@ async function runFlagOnHarnessChatRequest(
     if (message.length > MAX_COPY_CHARS * 2) {
       throw apiError(400, "message 超過長度上限", "INVALID_BODY");
     }
-    if (isBotRouterEnabled(deps)) {
+    if (isBotRouterActiveForDeps(deps)) {
       return c.json(
         await runFlagOnHarnessChatRequest(deps, body, input, sourceScope, requestedProfileId, message),
       );
@@ -3093,7 +3222,7 @@ async function runFlagOnHarnessChatRequest(
 
     let botActor: BotRouterActor | null = null;
     let resolved: ReturnType<typeof resolveScopeForRequest>;
-    if (isBotRouterEnabled(deps)) {
+    if (isBotRouterActiveForDeps(deps)) {
       // flag on：與 chat 同一 bot-aware route 解析（fingerprint 才對得上 pending proposal）。
       const prepared = prepareBotRouterRequest(deps, input, readBotIdPresence(body));
       if (!prepared.actor.chat.available) {
@@ -3115,11 +3244,44 @@ async function runFlagOnHarnessChatRequest(
     }
     const { scope, facts } = resolved;
     assertScopeMatchesSource(scope, sourceScope);
+    let earlyResponse: ReturnType<typeof c.json> | null = null;
+    let pendingRef: PendingProposal | null = null;
+    const execHolder: { promise: Promise<{ result: Record<string, unknown> }> | null } = { promise: null };
+    const runApplyLocked = (): void => {
+    const cutoverRead = readBotCutoverState(deps.tenantsRoot);
+    // effective cutoff epoch：preparing marker 的 epoch（cutoff 已公告）或 state.cutover_epoch。
+    const cutoverEpoch = readEffectiveCutoverEpoch(deps.tenantsRoot);
+    const cutoverAnnounced = cutoverRead.active || cutoverEpoch !== null;
     const pending = pendingProposals.get(proposalId);
+    pendingRef = pending ?? null;
+    if (pending && pending.cutoverEpoch !== cutoverEpoch) {
+      // Phase 2C cutoff：cutoff 前核發的舊 pending 一律 LEGACY_CUTOFF（不是 PROPOSAL_NOT_FOUND／ROUTE_STALE）。
+      throw apiError(
+        409,
+        "proposal 於 bot authority cutover cutoff 前核發；舊路徑 pending 已失效，請以 cutover 後的 bot-aware 路徑重新產生提案。",
+        "LEGACY_CUTOFF",
+      );
+    }
+    if (isBotCutoverWriteFrozen(deps.tenantsRoot)) {
+      // preparing／reversing：全域停寫（含 apply 既有 pending）。
+      throw apiError(
+        409,
+        "bot authority cutover 進行中（preparing／reversing）：全域停寫，暫停套用 proposal。",
+        "CUTOVER_FROZEN",
+      );
+    }
     if (!pending) {
       // contextKey freshness 只在「首次套用」前檢查；冪等重試（double click/retry）放行，
       // 因為資料指紋可能正是被上一次套用更新（如 route_s3 寫 campaign_state）。
       assertContextKeyFresh(body, computeContextKey(scope, facts));
+      if (cutoverAnnounced) {
+        // cutover／cutoff 後不再有「舊路徑 pending」語意：一律 LEGACY_CUTOFF（避免跨 process／restart 誤導成 NOT_FOUND）。
+        throw apiError(
+          409,
+          "舊路徑 proposal 已於 bot authority cutover cutoff（不再核發舊提案）；請以 bot-aware 路徑重新產生提案。",
+          "LEGACY_CUTOFF",
+        );
+      }
       throw apiError(404, `找不到 proposalId：${proposalId}（跨 process/restart 後請重新產生提案）`, "PROPOSAL_NOT_FOUND");
     }
     if (pending.scopeKey !== scope.scopeKey) {
@@ -3131,6 +3293,7 @@ async function runFlagOnHarnessChatRequest(
     // 冪等重試（double click/retry）：回放同結果，不做 freshness/capability 複檢
     // （資料指紋可能正是被第一次套用更新，例如 route_s3 會寫 campaign_state）。
     if (pending.result) {
+      unregisterLegacyPendingProposal(deps.tenantsRoot, proposalId);
       const replay: HarnessV2ApplyResponse = {
         ok: true,
         proposalId,
@@ -3139,7 +3302,8 @@ async function runFlagOnHarnessChatRequest(
         already_applied: true,
         result: pending.result,
       };
-      return c.json(replay);
+      earlyResponse = c.json(replay);
+      return;
     }
     const route = resolveRouteForRequest(deps, scope, facts, requestedProfileId, botActor);
     if (pending.routeFingerprint !== route.fingerprint) {
@@ -3157,17 +3321,29 @@ async function runFlagOnHarnessChatRequest(
     const payload = requirePayload(pending.kind, pending.payload);
     validateKindPayload(pending.kind, payload);
 
-    const { result } = await executeProposal(deps, { ...pending, target });
+    execHolder.promise = executeProposal(deps, { ...pending, target }, scope.tenant);
+    };
+    try {
+      withDeploymentLock(deps.tenantsRoot, runApplyLocked, { waitMs: 5_000 });
+    } catch (error) {
+      if (error instanceof ProcessLockBusyError) {
+        throw apiError(409, "bot authority cutover 進行中：無法取得 deployment lock，暫停套用 proposal", "CUTOVER_LOCK_BUSY");
+      }
+      throw error;
+    }
+    if (earlyResponse) return earlyResponse;
+    const { result } = await execHolder.promise!;
     const idempotent = result.already_applied === true;
     const finalResult = { ...result };
     delete finalResult.already_applied;
     if (!idempotent) {
-      pending.result = finalResult;
+      pendingRef!.result = finalResult;
     }
+    unregisterLegacyPendingProposal(deps.tenantsRoot, proposalId);
     const response: HarnessV2ApplyResponse = {
       ok: true,
       proposalId,
-      kind: pending.kind,
+      kind: pendingRef!.kind,
       applied: !idempotent,
       ...(idempotent ? { already_applied: true } : {}),
       result: finalResult,
@@ -3176,7 +3352,7 @@ async function runFlagOnHarnessChatRequest(
   });
 }
 
-function tryBuildProposal(
+function tryBuildProposalInner(
   deps: ApiDeps,
   scope: ResolvedHarnessScope,
   raw: Record<string, unknown>,
@@ -3189,12 +3365,18 @@ function tryBuildProposal(
   if (!route.proposal_kinds.includes(kind)) {
     return { ok: false, reason: `kind=${kind} 超出此 route 能力` };
   }
+  // Phase 2C P0-2：preparing／reversing（cutover 進行中）停止核發新提案（跨 process 由共用 marker 判定）。
+  if (isBotCutoverWriteFrozen(deps.tenantsRoot)) {
+    return { ok: false, reason: "bot authority cutover 進行中（preparing／reversing）：停止核發新提案" };
+  }
   const payload = normalizeResponderPayload(kind, raw);
   try {
     validateKindPayload(kind, payload);
     const target = buildTargetForScope(scope, kind, payload);
     if (kind === "update_assistant_model") {
-      payload.expected_sha256 = buildProviderCenterSnapshot(providerCenterOptionsFor(deps)).config_sha256;
+      payload.expected_sha256 = isBotCutoverActive(deps.tenantsRoot)
+        ? readBotStoreOverrideSha(path.join(deps.tenantsRoot, scope.tenant), "workspace-assistant")
+        : buildProviderCenterSnapshot(providerCenterOptionsFor(deps)).config_sha256;
     }
     if (kind === "update_role_model_binding" && target.kind === "tenant_role_model") {
       payload.expected_sha256 = readTenantRoleModelState(deps, target.tenant, target.roleId).sha256;
@@ -3214,8 +3396,16 @@ function tryBuildProposal(
       payload,
       confirmation,
     };
+    // durable legacy-pending registry（跨 process／CLI 可見；cutoff 時封存 → 舊 pending 一律 LEGACY_CUTOFF）。
+    registerLegacyPendingProposal(deps.tenantsRoot, proposalId, {
+      kind,
+      scope_key: scope.scopeKey,
+      tenant: scope.tenant,
+      page: scope.page,
+    });
     storePendingProposal({
       proposalId,
+      cutoverEpoch: readEffectiveCutoverEpoch(deps.tenantsRoot),
       scopeKey: scope.scopeKey,
       profileId: route.profile_id,
       profileRevision: route.profile_revision,
@@ -3226,12 +3416,29 @@ function tryBuildProposal(
       target,
       payload,
       confirmation,
-    });
+    }, deps.tenantsRoot);
     return { ok: true, proposal };
   } catch (error) {
     return {
       ok: false,
       reason: error instanceof Error ? error.message : String(error),
     };
+  }
+}
+
+function tryBuildProposal(
+  deps: ApiDeps,
+  scope: ResolvedHarnessScope,
+  raw: Record<string, unknown>,
+  route: AssistantResolvedRoute,
+): { ok: true; proposal: HarnessProposalV2 } | { ok: false; reason: string } {
+  try {
+    // P0-1 v2：提案核發（gate 檢查、effective epoch 快照、pending registry 寫入、store）全在 deployment lock 內。
+    return withDeploymentLock(deps.tenantsRoot, () => tryBuildProposalInner(deps, scope, raw, route), { waitMs: 5_000 });
+  } catch (error) {
+    if (error instanceof ProcessLockBusyError) {
+      return { ok: false, reason: "bot authority cutover 進行中：無法取得 deployment lock，暫停核發提案" };
+    }
+    throw error;
   }
 }

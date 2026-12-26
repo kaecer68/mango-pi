@@ -18,6 +18,7 @@ import {
   headlessTraceCostFields,
   headlessTraceFields,
   headlessUsageFields,
+  isHeadlessBotAuthorityActive,
   isHeadlessBotRouterEnabled,
   isHeadlessResolvedRoleModel,
   resolveHeadlessRoleModel,
@@ -164,8 +165,8 @@ export class VideoPipelineEngine {
     };
   }
 
-  private isHeadlessBotEnabled(): boolean {
-    return isHeadlessBotRouterEnabled(this.botRouterConfig);
+  private isHeadlessBotEnabled(tenantDir?: string | null): boolean {
+    return isHeadlessBotAuthorityActive(this.botRouterConfig, tenantDir ?? null);
   }
 
   private campaignDir(tenantId: string, brandId: string, campaignId: string): string {
@@ -196,7 +197,7 @@ export class VideoPipelineEngine {
       requiredCapabilities?: readonly string[];
     },
   ): EngineResolvedRoleModel {
-    if (this.isHeadlessBotEnabled()) {
+    if (this.isHeadlessBotEnabled(this.workspace.tenantDir(tenantId))) {
       const purpose = roleRef.startsWith("reviewers/") ? "review" : "execute";
       return resolveHeadlessRoleModel({
         tenantId,
@@ -278,8 +279,8 @@ export class VideoPipelineEngine {
     overrideSkills: string[] | undefined,
     tenantId: string,
   ) {
-    const headless = this.isHeadlessBotEnabled();
     const tenantDir = this.workspace.tenantDir(tenantId);
+    const headless = this.isHeadlessBotEnabled(tenantDir);
     const profile = loadRoleProfile(this.registryDir, roleRef, headless ? tenantDir : undefined);
     const skills = overrideSkills?.length ? overrideSkills : profile.skills ?? [];
     const composed = composeSkills({

@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import type { Hono } from "hono";
 import type { ApiDeps } from "./deps";
 import {
@@ -14,6 +16,7 @@ import {
   refreshProviderModels,
   resetProviderConfig,
   testProviderConnection,
+  resolveCatalogConfigPath,
   updateModelSlots,
   updateProviderConfig,
   type ProviderCenterOptions,
@@ -23,6 +26,16 @@ import {
 } from "../../core/runtime/provider-registry";
 import { saveProviderCredential } from "../../core/runtime/credentials-store";
 import { writeAssistantModelWithProjection } from "../../core/runtime/bot-projection";
+import { isBotCutoverActive } from "../../core/runtime/bot-cutover-state";
+import { listCutoverTenants } from "../../core/runtime/bot-cutover";
+import {
+  BotStoreWriteError,
+  writeTenantBotStoreModelBatch,
+} from "../../core/runtime/bot-store-writes";
+import { assertBotStoreWriteAllowed } from "../../core/runtime/bot-cutover-state";
+import { withDeploymentLock, ProcessLockBusyError } from "../../core/runtime/bot-cutover-lock";
+import crypto from "node:crypto";
+import { validateBotModelBinding } from "../../shared/bot-model-binding";
 import { findProviderReferences } from "../../core/runtime/provider-usage";
 
 function centerOptions(deps: ApiDeps): ProviderCenterOptions {
@@ -34,6 +47,28 @@ function centerOptions(deps: ApiDeps): ProviderCenterOptions {
       : {}),
     ...(deps.providerCenterEnv ? { env: deps.providerCenterEnv } : {}),
   };
+}
+
+
+/** P1-3 v2：config rollback 必須原子＋驗證；不得吞失敗。 */
+function restoreConfigRawStrict(file: string, raw: string | null): { ok: boolean; error?: string } {
+  try {
+    if (raw === null) {
+      if (fs.existsSync(file)) fs.rmSync(file, { force: true });
+      if (fs.existsSync(file)) return { ok: false, error: "還原後 config 仍存在（刪除失敗）" };
+      return { ok: true };
+    }
+    const dir = path.dirname(file);
+    fs.mkdirSync(dir, { recursive: true });
+    const tmp = path.join(dir, `.model-slots-rollback-${process.pid}-${crypto.randomUUID()}.tmp`);
+    fs.writeFileSync(tmp, raw, { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tmp, file);
+    const after = fs.readFileSync(file, "utf8");
+    if (after !== raw) return { ok: false, error: "還原後 config 內容與 before 不符" };
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 function requireKnownProvider(providerId: string, deps?: ApiDeps): void {
@@ -183,11 +218,164 @@ export function registerProviderRoutes(app: Hono, deps: ApiDeps): void {
 
   app.put("/api/setup/model-slots", async (c) => {
     const body = await readJsonBody(c);
+    const assertAllowedApi = (): void => {
+      try {
+        assertBotStoreWriteAllowed(deps.tenantsRoot);
+      } catch (error) {
+        const e = error as { statusCode?: number; code?: string; message?: string };
+        if (typeof e.statusCode === "number") throw apiError(e.statusCode, e.message ?? "bot store 停寫", e.code);
+        throw error;
+      }
+    };
+    assertAllowedApi();
     const expected = readExpectedSha256(c, body);
     const payload = {
       ...body,
       ...(expected !== undefined ? { expected_sha256: expected } : {}),
     } as any;
+    if (body.assistant_model !== undefined && isBotCutoverActive(deps.tenantsRoot)) {
+      // Phase 2C P1-4 + v2 P1-3：assistant model（cutover 後）委託 bot store，且「全 tenant + 其他 slots」
+      // 全成或全敗；整個操作在 deployment lock 內，config path 與 backup／reverse 同一 resolver；
+      // rollback 原子且驗證（失敗回 MODEL_SLOTS_ROLLBACK_FAILED，不得吞）。
+      let responseBody: Record<string, unknown>;
+      try {
+        responseBody = withDeploymentLock(
+          deps.tenantsRoot,
+          (): Record<string, unknown> => {
+            assertAllowedApi();
+            const strict = validateBotModelBinding(body.assistant_model, { label: "assistant_model" });
+            if (!strict.ok) throw apiError(400, strict.message, "INVALID_MODEL_BINDING");
+            const before = buildProviderCenterSnapshot(centerOptions(deps));
+            if (
+              !before.enabled_llm_models.some(
+                (m) => m.provider === strict.binding.provider && m.model === strict.binding.model,
+              )
+            ) {
+              throw apiError(
+                409,
+                `模型 ${strict.binding.provider}/${strict.binding.model} 不在已啟用清單中（請先於供應商中心加入並勾選模型）。`,
+                "MODEL_DISABLED",
+              );
+            }
+            const tenants = listCutoverTenants(deps.tenantsRoot);
+            if (tenants.length === 0) {
+              throw apiError(409, "沒有 tenant 可寫入 workspace-assistant bot store。", "NO_TENANTS");
+            }
+            const rawExpectedShas =
+              body.expected_bot_shas ?? body.expectedBotShas ?? body.expected_bot_sha256;
+            let expectedBotShas: Record<string, string> | null = null;
+            if (rawExpectedShas !== undefined) {
+              if (
+                typeof rawExpectedShas !== "object" ||
+                rawExpectedShas === null ||
+                Array.isArray(rawExpectedShas)
+              ) {
+                throw apiError(400, "expected_bot_shas 必須是 { tenant: sha256 } 物件", "INVALID_BODY");
+              }
+              for (const [key, value] of Object.entries(rawExpectedShas as Record<string, unknown>)) {
+                if (!tenants.includes(key)) {
+                  throw apiError(400, `expected_bot_shas 含未知 tenant：${key}`, "INVALID_BODY");
+                }
+                if (typeof value !== "string" || !/^[0-9a-f]{64}$/i.test(value)) {
+                  throw apiError(
+                    400,
+                    `expected_bot_shas.${key} 必須是 64 位 hex sha256`,
+                    "INVALID_BODY",
+                  );
+                }
+              }
+              expectedBotShas = rawExpectedShas as Record<string, string>;
+            }
+            const rest: Record<string, unknown> = { ...payload };
+            delete rest.assistant_model;
+            delete rest.expected_sha256;
+            delete rest.expected_bot_shas;
+            delete rest.expectedBotShas;
+            delete rest.expected_bot_sha256;
+            const nonAssistantKeys = Object.keys(rest).filter((key) => key !== "tenant");
+            // 統一 resolver（deps.configPath → MKT_CONFIG_PATH → default），與 backup／reverse 相同。
+            const configFile = resolveCatalogConfigPath(centerOptions(deps).configPath);
+            let configStat: fs.Stats | null = null;
+            try {
+              configStat = fs.lstatSync(configFile);
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
+                throw apiError(409, `無法讀取 config：${error instanceof Error ? error.message : String(error)}`, "CONFIG_UNREADABLE");
+              }
+              configStat = null;
+            }
+            if (configStat?.isSymbolicLink() || (configStat && !configStat.isFile())) {
+              throw apiError(409, "config 不是正規檔案（symlink／非檔案）", "CONFIG_PATH_UNSAFE");
+            }
+            const configBeforeRaw = configStat ? fs.readFileSync(configFile, "utf8") : null;
+            if (nonAssistantKeys.length > 0) {
+              updateModelSlots(rest as any, centerOptions(deps));
+            }
+            let written;
+            try {
+              written = writeTenantBotStoreModelBatch({
+                registryDir: deps.registryDir,
+                tenantsRoot: deps.tenantsRoot,
+                providerSnapshot: before,
+                writes: tenants.map((tenant) => ({
+                  tenantDir: path.join(deps.tenantsRoot, tenant),
+                  botId: "workspace-assistant",
+                  patch: { model_binding: strict.binding },
+                  ...(expectedBotShas && expectedBotShas[tenant]
+                    ? { expectedSha256: expectedBotShas[tenant]! }
+                    : {}),
+                })),
+              });
+            } catch (error) {
+              if (nonAssistantKeys.length > 0) {
+                const rolledBack = restoreConfigRawStrict(configFile, configBeforeRaw);
+                if (!rolledBack.ok) {
+                  throw apiError(
+                    500,
+                    `bot 批次失敗後 config rollback 失敗（fail closed）：${rolledBack.error ?? "unknown"}；原始錯誤：${error instanceof Error ? error.message : String(error)}`,
+                    "MODEL_SLOTS_ROLLBACK_FAILED",
+                    { config_rolled_back: false },
+                  );
+                }
+                if (error instanceof BotStoreWriteError) {
+                  throw apiError(error.statusCode, error.message, error.code, {
+                    ...(error.detail ?? {}),
+                    config_rolled_back: true,
+                  });
+                }
+                throw error;
+              }
+              if (error instanceof BotStoreWriteError) {
+                throw apiError(error.statusCode, error.message, error.code, error.detail);
+              }
+              throw error;
+            }
+            const snapshot = buildProviderCenterSnapshot(centerOptions(deps));
+            return {
+              ok: true,
+              authority: "bot_store",
+              config_sha256: snapshot.config_sha256,
+              // legacy snapshot.assistant_model 是 config 投影（cutover 後非現值）：明確標示唯讀投影。
+              legacy_readonly_snapshot: true,
+              snapshot,
+              bots: written.map((res, index) => ({
+                tenant: tenants[index]!,
+                model_binding: res.bot.config.model_binding,
+                override_sha256: res.override_sha256,
+              })),
+            };
+          },
+          { waitMs: 15_000 },
+        );
+      } catch (error) {
+        if (error instanceof ProcessLockBusyError) {
+          throw apiError(409, error.message, "CUTOVER_LOCK_BUSY");
+        }
+        throw error;
+      }
+      return c.json(responseBody);
+    }
+
     const result =
       body.assistant_model !== undefined
         ? writeAssistantModelWithProjection({

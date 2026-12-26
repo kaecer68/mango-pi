@@ -12,6 +12,12 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { RenderAdapter, RenderOperation, RenderOutputFile, RenderRequest } from "../../adapters/base";
+import { withDeploymentLock, ProcessLockBusyError } from "./bot-cutover-lock";
+import {
+  assertBotAuthorityStateUsable,
+  isBotCutoverWriteFrozenForTenantDir,
+  tenantsRootForTenantDir,
+} from "./bot-cutover-state";
 import type {
   AssetJobRecord,
   AssetJobStatus,
@@ -115,6 +121,56 @@ const activeJobControllers = new Map<string, AbortController>();
 
 function nowIso(): string {
   return new Date().toISOString();
+}
+
+function jobFenceToken(job: AssetJobRecord): number {
+  const raw = (job as unknown as { fence_token?: unknown }).fence_token;
+  return typeof raw === "number" && Number.isFinite(raw) ? raw : 0;
+}
+
+type AssetJobCutoverGate = "ok" | "frozen" | "invalid";
+
+function readAssetJobCutoverGate(tenantDir: string): AssetJobCutoverGate {
+  const tenantsRoot = tenantsRootForTenantDir(tenantDir);
+  try {
+    assertBotAuthorityStateUsable(tenantsRoot);
+  } catch {
+    return "invalid";
+  }
+  return isBotCutoverWriteFrozenForTenantDir(tenantDir) ? "frozen" : "ok";
+}
+
+/** Phase 2C P0-1/P1-4：建立／恢復 job 前檢查 cutover gate（invalid → 409；frozen → 409 CUTOVER_FROZEN）。 */
+function assertAssetJobMutationAllowed(tenantDir: string): void {
+  const gate = readAssetJobCutoverGate(tenantDir);
+  if (gate === "invalid") {
+    throw new AssetJobError(
+      "BOT_CUTOVER_STATE_INVALID",
+      "bot authority cutover state 損壞（fail closed）；停止 asset job 操作。",
+      409,
+    );
+  }
+  if (gate === "frozen") {
+    throw new AssetJobError(
+      "CUTOVER_FROZEN",
+      "bot authority cutover 進行中（preparing／reversing）：停止建立／恢復 asset job。",
+      409,
+    );
+  }
+}
+
+/** Phase 2C P0-1：同一 process 的 active job controllers 全部 abort（drain 用）。 */
+export function abortActiveAssetJobControllersForCutover(): number {
+  let aborted = 0;
+  for (const [, controller] of activeJobControllers) {
+    try {
+      controller.abort();
+      aborted += 1;
+    } catch {
+      // ignore
+    }
+  }
+  return aborted;
 }
 
 function stableJson(value: unknown): string {
@@ -465,6 +521,7 @@ export function previewAssetGenerationPlan(
     estimated_cost_usd: null,
     actual_cost_usd: 0,
     actual_cost_unknown: false,
+    reconcile_from_status: null,
     media_units: 0,
     staging_dir: null,
     staging_files: [],
@@ -515,9 +572,10 @@ export function previewAssetGenerationPlan(
   };
 }
 
-export function createAssetGenerationJob(
+function createAssetGenerationJobInner(
   input: CreateAssetGenerationJobInput,
 ): CreateAssetGenerationJobResult {
+  assertAssetJobMutationAllowed(input.tenantDir);
   if (!input.routeBinding.profileId || !input.routeBinding.routeFingerprint) {
     throw new AssetJobError("ROUTE_BINDING_REQUIRED", "建立 asset job 必須綁定 Harness route", 400);
   }
@@ -610,6 +668,7 @@ export function createAssetGenerationJob(
     estimated_cost_usd: null,
     actual_cost_usd: 0,
     actual_cost_unknown: false,
+    reconcile_from_status: null,
     media_units: 0,
     staging_dir: null,
     staging_files: [],
@@ -672,7 +731,7 @@ export function cancelAssetJob(db: CatalogDb, jobId: string): AssetJobRecord {
   activeJobControllers.get(jobId)?.abort();
   const updated = db.transitionAssetJob(
     jobId,
-    ["planned", "staged", "generating", "generated", "qa"],
+    ["planned", "staged", "generating", "generated", "qa", "needs_reconcile"],
     "cancelled",
     { finished_at: nowIso() },
   );
@@ -776,8 +835,17 @@ export async function runAssetGenerationJob(
   input: RunAssetGenerationJobInput,
 ): Promise<AssetJobRunResult> {
   const { db, tenantDir, jobId, adapter } = input;
-  let job = db.getAssetJob(jobId);
-  if (!job) throw new AssetJobError("JOB_NOT_FOUND", `找不到 asset job id=${jobId}`, 404);
+  const tenantsRoot = tenantsRootForTenantDir(tenantDir);
+  const withJobLock = <T>(fn: () => T): T => {
+    try {
+      return withDeploymentLock(tenantsRoot, fn, { waitMs: 10_000 });
+    } catch (error) {
+      assetLockBusy(error);
+    }
+  };
+  const initialJob = db.getAssetJob(jobId);
+  if (!initialJob) throw new AssetJobError("JOB_NOT_FOUND", `找不到 asset job id=${jobId}`, 404);
+  let job: AssetJobRecord = initialJob;
   if (typeof input.refreshRouteBinding !== "function") {
     throw new AssetJobError(
       "ROUTE_RESOLVER_REQUIRED",
@@ -795,13 +863,69 @@ export async function runAssetGenerationJob(
       return { job: job!, outcome: "committed", versions: existing };
     }
   }
+  const initialGate = readAssetJobCutoverGate(tenantDir);
+  if (initialGate === "invalid") {
+    throw new AssetJobError(
+      "BOT_CUTOVER_STATE_INVALID",
+      "bot authority cutover state 損壞（fail closed）；不得執行 asset job。",
+      409,
+    );
+  }
+  if (initialGate === "frozen") {
+    return {
+      job,
+      outcome: "needs_reconcile",
+      message: "bot authority cutover 進行中（preparing／reversing）：停止付費生成；不得呼叫 adapter。",
+    };
+  }
   const resolveCurrentBinding = async (): Promise<AssetJobRouteBinding> =>
     await input.refreshRouteBinding();
   assertRouteBindingFresh(job, await resolveCurrentBinding());
+  let fence = jobFenceToken(job);
   const revalidateRoute = async (): Promise<void> => {
     const latest = db.getAssetJob(jobId);
     if (!latest) throw new AssetJobError("JOB_NOT_FOUND", `找不到 asset job id=${jobId}`, 404);
     assertRouteBindingFresh(latest, await resolveCurrentBinding());
+  };
+  /**
+   * Phase 2C P0-1：任何副作用（付費呼叫／QA／staging／commit）前重驗目前 job 狀態＋fence＋cutover gate。
+   * 狀態不再是允許值（含被 drain→needs_reconcile／cancelled）或 fence 變了 → 立即停止並回報，零副作用。
+   */
+  const stopIfNotRunnable = (allowed: AssetJobStatus | AssetJobStatus[]): AssetJobRunResult | null => {
+    const latest = db.getAssetJob(jobId);
+    if (!latest) throw new AssetJobError("JOB_NOT_FOUND", `找不到 asset job id=${jobId}`, 404);
+    const gateNow = readAssetJobCutoverGate(tenantDir);
+    if (gateNow === "invalid") {
+      throw new AssetJobError(
+        "BOT_CUTOVER_STATE_INVALID",
+        "bot authority cutover state 損壞（fail closed）；不得繼續 asset job。",
+        409,
+      );
+    }
+    if (gateNow === "frozen") {
+      return {
+        job: latest,
+        outcome: "needs_reconcile",
+        message: "bot authority cutover 進行中（preparing／reversing）：停止後續付費／QA／commit。",
+      };
+    }
+    const statuses = Array.isArray(allowed) ? allowed : [allowed];
+    if (latest.status === "cancelled") return { job: latest, outcome: "cancelled" };
+    if (!statuses.includes(latest.status)) {
+      return {
+        job: latest,
+        outcome: "needs_reconcile",
+        message: `job 狀態已變為 ${latest.status}（不可執行 ${statuses.join("/")} 步驟）；停止，零後續副作用。`,
+      };
+    }
+    if (jobFenceToken(latest) !== fence) {
+      return {
+        job: latest,
+        outcome: "needs_reconcile",
+        message: "job fence_token 已變（其他執行者／drain 介入）；停止，零後續副作用。",
+      };
+    }
+    return null;
   };
 
   if (job.status === "committed") {
@@ -819,6 +943,16 @@ export async function runAssetGenerationJob(
       job,
       outcome: "needs_reconcile",
       message: "job 曾在 generating 中斷；不得重複呼叫付費 adapter，請先對帳 staging。",
+    };
+  }
+  if (job.status === "needs_reconcile") {
+    // Phase 2C cutover：非終態 job 一律停止；恢復前必須以當前 route/digest/cost/確認重驗
+    // （resumeAssetJobAfterCutoverReconcile），不得自動沿舊 fingerprint domain 繼續。
+    return {
+      job,
+      outcome: "needs_reconcile",
+      message:
+        "job 已標 needs_reconcile（bot authority cutover）；不得自動沿舊 route/fingerprint 繼續；請以 resumeAssetJobAfterCutoverReconcile 以當前 route/digest/cost/確認重驗。",
     };
   }
   if (job.adapter_name && job.adapter_name !== adapter.name) {
@@ -891,26 +1025,39 @@ export async function runAssetGenerationJob(
       job.id,
       `attempt-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`,
     );
-    fs.mkdirSync(attemptDir, { recursive: true });
-    const generating = db.transitionAssetJob(
-      job.id,
-      ["planned", "staged"],
-      "generating",
-      { staging_dir: relativeToTenant(tenantDir, attemptDir), started_at: nowIso() },
-    );
-    if (!generating) {
-      const latest = db.getAssetJob(job.id)!;
+    let generateStart:
+      | { kind: "stopped"; result: AssetJobRunResult }
+      | { kind: "busy"; latest: AssetJobRecord }
+      | { kind: "started"; job: AssetJobRecord };
+    generateStart = withJobLock(() => {
+      const stopped = stopIfNotRunnable(["planned", "staged"]);
+      if (stopped) return { kind: "stopped" as const, result: stopped };
+      fs.mkdirSync(attemptDir, { recursive: true });
+      const generatingNow = db.transitionAssetJob(
+        job.id,
+        ["planned", "staged"],
+        "generating",
+        { staging_dir: relativeToTenant(tenantDir, attemptDir), started_at: nowIso() },
+      );
+      if (!generatingNow) {
+        return { kind: "busy" as const, latest: db.getAssetJob(job.id)! };
+      }
+      return { kind: "started" as const, job: generatingNow };
+    });
+    if (generateStart.kind === "stopped") return generateStart.result;
+    if (generateStart.kind === "busy") {
+      const latest = generateStart.latest;
       if (latest.status === "cancelled") return { job: latest, outcome: "cancelled" };
-      if (latest.status === "generating") {
+      if (latest.status === "generating" || latest.status === "needs_reconcile") {
         return {
           job: latest,
           outcome: "needs_reconcile",
-          message: "job 已被其他執行者開始；不得重複呼叫付費 adapter。",
+          message: "job 已被其他執行者開始／drain；不得重複呼叫付費 adapter。",
         };
       }
       return { job: latest, outcome: "needs_reconcile" };
     }
-    job = generating;
+    job = generateStart.job;
 
     const controller = new AbortController();
     activeJobControllers.set(job.id, controller);
@@ -933,6 +1080,33 @@ export async function runAssetGenerationJob(
           throw new AssetJobError("MAX_GENERATIONS_EXCEEDED", "超過最大生成次數", 400);
         }
         await revalidateRoute();
+        // P0-1 v2：gate 重驗＋fence CAS 必須在同一 deployment lock 內（與 drain／apply 序列化）。
+        // drain 會同時把 status→needs_reconcile 並 fence_token+1；只有 lock 內仍是 generating 且 fence 一致
+        // 才可呼叫 adapter（否則零付費呼叫）。
+        const claim = withJobLock(():
+          | { kind: "stopped"; result: AssetJobRunResult }
+          | { kind: "ok"; job: AssetJobRecord }
+          | { kind: "lost"; latest: AssetJobRecord } => {
+          const stopped = stopIfNotRunnable("generating");
+          if (stopped) return { kind: "stopped", result: stopped };
+          if (!db.claimAssetJobGenerationStep(job.id, fence)) {
+            return { kind: "lost", latest: db.getAssetJob(job.id)! };
+          }
+          return { kind: "ok", job: db.getAssetJob(job.id)! };
+        });
+        if (claim.kind === "stopped") return claim.result;
+        if (claim.kind === "lost") {
+          const latest = claim.latest;
+          if (latest.status === "cancelled") return { job: latest, outcome: "cancelled" };
+          return {
+            job: latest,
+            outcome: "needs_reconcile",
+            message: "job 已被 drain／其他執行者接手（fence CAS 失敗）；停止付費呼叫。",
+          };
+        }
+        const claimedJob: AssetJobRecord = claim.job;
+        fence = jobFenceToken(claimedJob);
+        job = claimedJob;
         const stagingDirAbs = resolveTenantPath(tenantDir, job.staging_dir!);
         const fileName = `variant_${i + 1}.png`;
         const req = buildAdapterRequest({
@@ -1001,69 +1175,128 @@ export async function runAssetGenerationJob(
           stagingPatch,
         );
         job = db.getAssetJob(job.id)!;
+        if (job.status !== "generating") {
+          // adapter 呼叫已發生（付費已記錄）；但 job 已被 drain／取消 → 立即停止後續 variant。
+          if (job.status === "cancelled") return { job, outcome: "cancelled" };
+          return {
+            job,
+            outcome: "needs_reconcile",
+            message: "adapter 回傳後 job 已被停止（drain／其他執行者）；不再繼續後續 variant。",
+          };
+        }
         if (outputError) throw outputError;
       }
-      const generated = db.transitionAssetJob(job.id, ["generating"], "generated", {});
-      if (!generated) {
-        const latest = db.getAssetJob(job.id)!;
+      const finishGenerating = withJobLock(():
+        | { kind: "stopped"; result: AssetJobRunResult }
+        | { kind: "failed"; latest: AssetJobRecord }
+        | { kind: "ok"; job: AssetJobRecord } => {
+        const beforeGenerated = stopIfNotRunnable("generating");
+        if (beforeGenerated) return { kind: "stopped", result: beforeGenerated };
+        const generated = db.transitionAssetJob(job.id, ["generating"], "generated", {});
+        if (!generated) return { kind: "failed", latest: db.getAssetJob(job.id)! };
+        return { kind: "ok", job: generated };
+      });
+      if (finishGenerating.kind === "stopped") return finishGenerating.result;
+      if (finishGenerating.kind === "failed") {
+        const latest = finishGenerating.latest;
         if (latest.status === "cancelled") return { job: latest, outcome: "cancelled" };
+        if (latest.status === "needs_reconcile") return { job: latest, outcome: "needs_reconcile" };
         throw new AssetJobError("JOB_STATE_CONFLICT", "job 狀態已改變", 409);
       }
-      job = generated;
+      job = finishGenerating.job;
+      fence = jobFenceToken(job);
     } catch (error) {
-      const latest = db.getAssetJob(job.id)!;
-      if (controller.signal.aborted || latest.status === "cancelled") {
-        const cancelled =
-          latest.status === "cancelled"
-            ? latest
-            : db.transitionAssetJob(job.id, ["generating"], "cancelled", {
-                error_code: "JOB_CANCELLED",
-                error_message: error instanceof Error ? error.message : String(error),
-                finished_at: nowIso(),
-              }) ?? db.getAssetJob(job.id)!;
-        return { job: cancelled, outcome: "cancelled", message: "生成已取消（best effort）" };
-      }
-      const code = error instanceof AssetJobError ? error.code : "ADAPTER_ERROR";
-      const message = error instanceof Error ? error.message : String(error);
-      const current = db.getAssetJob(job.id)!;
-      const unknownCost = current.actual_cost_unknown || code === "ADAPTER_ERROR" || code === "JOB_CANCELLED";
-      const failed = db.transitionAssetJob(job.id, ["generating"], "failed", {
-        error_code: code,
-        error_message: message,
-        actual_cost_unknown: unknownCost ? 1 : 0,
-        finished_at: nowIso(),
-      }) ?? db.getAssetJob(job.id)!;
-      return { job: failed, outcome: "failed", message };
+      return withJobLock((): AssetJobRunResult => {
+        const latest = db.getAssetJob(job.id)!;
+        if (latest.status === "needs_reconcile") {
+          return {
+            job: latest,
+            outcome: "needs_reconcile",
+            message: "job 已被 drain（needs_reconcile）；停止後續付費／清理，保留已發生 usage。",
+          };
+        }
+        if (controller.signal.aborted || latest.status === "cancelled") {
+          const cancelled =
+            latest.status === "cancelled"
+              ? latest
+              : db.transitionAssetJob(job.id, ["generating"], "cancelled", {
+                  error_code: "JOB_CANCELLED",
+                  error_message: error instanceof Error ? error.message : String(error),
+                  finished_at: nowIso(),
+                }) ?? db.getAssetJob(job.id)!;
+          return { job: cancelled, outcome: "cancelled", message: "生成已取消（best effort）" };
+        }
+        const code = error instanceof AssetJobError ? error.code : "ADAPTER_ERROR";
+        const message = error instanceof Error ? error.message : String(error);
+        const current = db.getAssetJob(job.id)!;
+        const unknownCost = current.actual_cost_unknown || code === "ADAPTER_ERROR" || code === "JOB_CANCELLED";
+        const failed = db.transitionAssetJob(job.id, ["generating"], "failed", {
+          error_code: code,
+          error_message: message,
+          actual_cost_unknown: unknownCost ? 1 : 0,
+          finished_at: nowIso(),
+        }) ?? db.getAssetJob(job.id)!;
+        return { job: failed, outcome: "failed", message };
+      });
     } finally {
       activeJobControllers.delete(job.id);
       input.signal?.removeEventListener("abort", onAbort);
     }
   }
 
-  // QA：先確保 job 在 qa；取消時不得再 commit。
+  // QA：先確保 job 在 qa；取消／drain 時不得再 QA 或 commit。
   await revalidateRoute();
-  if (job.status === "generated") {
-    const qaTransition = db.transitionAssetJob(job.id, ["generated"], "qa", {});
-    if (!qaTransition) {
-      const latest = db.getAssetJob(job.id)!;
-      if (latest.status === "cancelled") return { job: latest, outcome: "cancelled" };
-      return { job: latest, outcome: "needs_reconcile" };
+  const qaStart = withJobLock(():
+    | { kind: "stop"; result: AssetJobRunResult }
+    | { kind: "not_qa"; latest: AssetJobRecord }
+    | { kind: "ok"; job: AssetJobRecord } => {
+    const beforeQaTransition = stopIfNotRunnable(["generated", "qa"]);
+    if (beforeQaTransition) return { kind: "stop", result: beforeQaTransition };
+    let current = job;
+    if (current.status === "generated") {
+      const qaTransition = db.transitionAssetJob(job.id, ["generated"], "qa", {});
+      if (!qaTransition) return { kind: "not_qa", latest: db.getAssetJob(job.id)! };
+      current = qaTransition;
     }
-    job = qaTransition;
-  }
-  if (job.status !== "qa") {
-    const latest = db.getAssetJob(job.id)!;
+    if (current.status !== "qa") return { kind: "not_qa", latest: db.getAssetJob(job.id)! };
+    return { kind: "ok", job: current };
+  });
+  if (qaStart.kind === "stop") return qaStart.result;
+  if (qaStart.kind === "not_qa") {
+    const latest = qaStart.latest;
     if (latest.status === "cancelled") return { job: latest, outcome: "cancelled" };
     return { job: latest, outcome: "needs_reconcile" };
   }
-  if (job.staging_files.length === 0) {
-    const failed = db.transitionAssetJob(job.id, ["qa"], "failed", {
-      error_code: "NO_STAGING_OUTPUT",
-      error_message: "job 沒有可 commit 的 staging 輸出",
-      finished_at: nowIso(),
-    }) ?? db.getAssetJob(job.id)!;
-    return { job: failed, outcome: "failed", message: failed.error_message ?? undefined };
+  job = qaStart.job;
+  fence = jobFenceToken(job);
+  const noStagingCheck = withJobLock(():
+    | { kind: "stop"; result: AssetJobRunResult }
+    | { kind: "no_staging"; failed: AssetJobRecord }
+    | { kind: "ok" } => {
+    const beforeNoStaging = stopIfNotRunnable("qa");
+    if (beforeNoStaging) return { kind: "stop", result: beforeNoStaging };
+    if (job.staging_files.length === 0) {
+      const attempted = db.transitionAssetJob(job.id, ["qa"], "failed", {
+        error_code: "NO_STAGING_OUTPUT",
+        error_message: "job 沒有可 commit 的 staging 輸出",
+        finished_at: nowIso(),
+      });
+      return { kind: "no_staging", failed: attempted ?? db.getAssetJob(job.id)! };
+    }
+    return { kind: "ok" };
+  });
+  if (noStagingCheck.kind === "stop") return noStagingCheck.result;
+  if (noStagingCheck.kind === "no_staging") {
+    const failed = noStagingCheck.failed;
+    if (failed.status === "cancelled") return { job: failed, outcome: "cancelled" };
+    return {
+      job: failed,
+      outcome: failed.status === "failed" ? "failed" : "needs_reconcile",
+      message: failed.error_message ?? undefined,
+    };
   }
+  const beforeQaEval = withJobLock(() => stopIfNotRunnable("qa"));
+  if (beforeQaEval) return beforeQaEval;
 
   let qaResult: AssetJobQaResult;
   if (!input.qa) {
@@ -1095,66 +1328,239 @@ export async function runAssetGenerationJob(
     details: qaResult.details ?? {},
     evaluated_at: nowIso(),
   };
-  const afterQa = db.getAssetJob(job.id)!;
-  if (afterQa.status === "cancelled") {
-    return { job: afterQa, outcome: "cancelled", message: "QA 期間 job 已取消" };
-  }
-  if (qaResult.verdict === "block" || qaResult.verdict === "error") {
-    const nextStatus: AssetJobStatus = qaResult.verdict === "block" ? "quarantined" : "failed";
-    const stopped = db.transitionAssetJob(job.id, ["qa"], nextStatus, {
-      qa_report: qaReport,
-      error_code: qaResult.verdict === "block" ? "QA_BLOCKED" : "QA_ERROR",
-      error_message: qaResult.summary ?? qaResult.verdict,
-      finished_at: nowIso(),
-    });
-    const latest = stopped ?? db.getAssetJob(job.id)!;
-    if (latest.status === "cancelled") return { job: latest, outcome: "cancelled" };
-    return {
-      job: latest,
-      outcome: latest.status === "quarantined" ? "quarantined" : latest.status === "failed" ? "failed" : "needs_reconcile",
-      message: qaResult.summary,
-    };
-  }
+  const qaVerdictOutcome = withJobLock((): { early: AssetJobRunResult | null } => {
+    const afterQa = db.getAssetJob(job.id)!;
+    if (afterQa.status === "cancelled") {
+      return { early: { job: afterQa, outcome: "cancelled", message: "QA 期間 job 已取消" } };
+    }
+    if (afterQa.status !== "qa" || jobFenceToken(afterQa) !== fence) {
+      return {
+        early: {
+          job: afterQa,
+          outcome: "needs_reconcile",
+          message: "QA 期間 job 已被 drain／其他執行者改變；不得繼續 commit。",
+        },
+      };
+    }
+    if (qaResult.verdict === "block" || qaResult.verdict === "error") {
+      const nextStatus: AssetJobStatus = qaResult.verdict === "block" ? "quarantined" : "failed";
+      const stopped = db.transitionAssetJob(job.id, ["qa"], nextStatus, {
+        qa_report: qaReport,
+        error_code: qaResult.verdict === "block" ? "QA_BLOCKED" : "QA_ERROR",
+        error_message: qaResult.summary ?? qaResult.verdict,
+        finished_at: nowIso(),
+      });
+      const latest = stopped ?? db.getAssetJob(job.id)!;
+      if (latest.status === "cancelled") {
+        return { early: { job: latest, outcome: "cancelled" } };
+      }
+      return {
+        early: {
+          job: latest,
+          outcome:
+            latest.status === "quarantined"
+              ? "quarantined"
+              : latest.status === "failed"
+                ? "failed"
+                : "needs_reconcile",
+          message: qaResult.summary,
+        },
+      };
+    }
+    return { early: null };
+  });
+  if (qaVerdictOutcome.early) return qaVerdictOutcome.early;
 
   await revalidateRoute();
-  let versionInputs: Array<Omit<CreateAssetVersionInput, "assetId" | "taskId">>;
-  try {
-    versionInputs = prepareBlobAndVersionInput({
-      db,
-      tenantDir,
-      job,
-      manifest: job.staging_manifest,
-      qaReport,
-      sourceVersion,
-    });
-  } catch (error) {
-    const failed = db.transitionAssetJob(job.id, ["qa"], "failed", {
-      qa_report: qaReport,
-      error_code: error instanceof AssetJobError ? error.code : "COMMIT_PREPARE_FAILED",
-      error_message: error instanceof Error ? error.message : String(error),
-      finished_at: nowIso(),
-    }) ?? db.getAssetJob(job.id)!;
-    if (failed.status === "cancelled") return { job: failed, outcome: "cancelled" };
-    return { job: failed, outcome: "failed", message: failed.error_message ?? undefined };
-  }
-  const committed = db.commitAssetJobWithVersions(
-    job.id,
-    qaReport,
-    versionInputs,
-    job.asset_id,
-    nowIso(),
-  );
-  if (!committed) {
-    const latest = db.getAssetJob(job.id);
-    if (!latest) throw new AssetJobError("JOB_NOT_FOUND", "commit 後找不到 job", 404);
-    if (latest.status === "committed") {
-      const versions = db.listAssetVersions(latest.asset_id).filter((v) => v.task_id === latest.id);
-      return { job: latest, outcome: "committed", versions };
+  // P0-1 v2：prepareBlob（寫 blob）＋commit 必須在 deployment lock 內，且與 drain 序列化（drain 不可在 commit 中途插入）。
+  const commitResult = withJobLock(():
+    | { kind: "early"; result: AssetJobRunResult }
+    | { kind: "committed"; job: AssetJobRecord; versions: AssetVersionRecord[] } => {
+    const beforePrepare = stopIfNotRunnable("qa");
+    if (beforePrepare) return { kind: "early", result: beforePrepare };
+    let versionInputs: Array<Omit<CreateAssetVersionInput, "assetId" | "taskId">>;
+    try {
+      versionInputs = prepareBlobAndVersionInput({
+        db,
+        tenantDir,
+        job,
+        manifest: job.staging_manifest,
+        qaReport,
+        sourceVersion,
+      });
+    } catch (error) {
+      const attempted = db.transitionAssetJob(job.id, ["qa"], "failed", {
+        qa_report: qaReport,
+        error_code: error instanceof AssetJobError ? error.code : "COMMIT_PREPARE_FAILED",
+        error_message: error instanceof Error ? error.message : String(error),
+        finished_at: nowIso(),
+      });
+      const failed = attempted ?? db.getAssetJob(job.id)!;
+      if (failed.status === "cancelled") {
+        return { kind: "early", result: { job: failed, outcome: "cancelled" } };
+      }
+      return {
+        kind: "early",
+        result: {
+          job: failed,
+          outcome: failed.status === "failed" ? "failed" : "needs_reconcile",
+          message: failed.error_message ?? undefined,
+        },
+      };
     }
-    if (latest.status === "cancelled") return { job: latest, outcome: "cancelled" };
-    return { job: latest, outcome: "needs_reconcile" };
+    const beforeCommit = stopIfNotRunnable("qa");
+    if (beforeCommit) return { kind: "early", result: beforeCommit };
+    const committed = db.commitAssetJobWithVersions(
+      job.id,
+      qaReport,
+      versionInputs,
+      job.asset_id,
+      nowIso(),
+    );
+    if (!committed) {
+      const latest = db.getAssetJob(job.id);
+      if (!latest) throw new AssetJobError("JOB_NOT_FOUND", "commit 後找不到 job", 404);
+      if (latest.status === "committed") {
+        const versions = db.listAssetVersions(latest.asset_id).filter((v) => v.task_id === latest.id);
+        return { kind: "early", result: { job: latest, outcome: "committed", versions } };
+      }
+      if (latest.status === "cancelled") {
+        return { kind: "early", result: { job: latest, outcome: "cancelled" } };
+      }
+      return { kind: "early", result: { job: latest, outcome: "needs_reconcile" } };
+    }
+    return { kind: "committed", job: committed.job, versions: committed.versions };
+  });
+  if (commitResult.kind === "early") return commitResult.result;
+  return { job: commitResult.job, outcome: "committed", versions: commitResult.versions };
+}
+
+export interface ResumeAssetJobAfterCutoverReconcileInput {
+  db: CatalogDb;
+  tenantDir: string;
+  jobId: string;
+  /** 目前 server 重新解析的 route binding；必須等於 job 原綁定（含 fingerprint domain）才可續用舊 job。 */
+  currentRouteBinding: AssetJobRouteBinding;
+  /** 必須明確重新確認（cost/執行）。 */
+  confirmed: boolean;
+  adapter: RenderAdapter;
+  /** 重新確認的成本上限（可選；未提供沿用 job.cost_limit_usd）。 */
+  reconfirmedCostLimitUsd?: number | null;
+  now?: string;
+}
+
+export interface ResumeAssetJobAfterCutoverReconcileResult {
+  job: AssetJobRecord;
+  outcome: "reopened";
+  from_status: AssetJobStatus;
+  estimated_cost_usd: number;
+}
+
+/**
+ * Phase 2C（proposal §12.3 / H5–H7）：人工對帳後恢復 needs_reconcile job 的唯一入口。
+ * 必須以「當前」route／digest（routeFingerprint 內含）、成本與人確認重新驗證：
+ * - 當前 route binding 與 job 儲存不同（例：cutover 後 fingerprint domain 改變）→ ROUTE_STALE，
+ *   不得續用舊 job（必須另建 job／新的 idempotency key）。
+ * - 原 generating 中斷（付費結果未知）→ 不得自動重呼叫 provider；需人工 staging 對帳或另建 job。
+ * - 成本重估超過已確認上限 → RECONFIRMATION_REQUIRED（需明確提高上限）。
+ * 通過後只把狀態從 needs_reconcile 還原成原非終態；後續仍由 runAssetGenerationJob 每步重驗 route。
+ */
+function resumeAssetJobAfterCutoverReconcileInner(
+  input: ResumeAssetJobAfterCutoverReconcileInput,
+): ResumeAssetJobAfterCutoverReconcileResult {
+  assertAssetJobMutationAllowed(input.tenantDir);
+  const job = input.db.getAssetJob(input.jobId);
+  if (!job) throw new AssetJobError("JOB_NOT_FOUND", `找不到 asset job id=${input.jobId}`, 404);
+  if (job.status !== "needs_reconcile") {
+    throw new AssetJobError(
+      "JOB_NOT_NEEDS_RECONCILE",
+      `asset job ${input.jobId} 狀態為 ${job.status}，不是 needs_reconcile。`,
+      409,
+    );
   }
-  return { job: committed.job, outcome: "committed", versions: committed.versions };
+  if (input.confirmed !== true) {
+    throw new AssetJobError("RECONFIRMATION_REQUIRED", "恢復 needs_reconcile job 必須重新確認（confirmed=true）。", 409);
+  }
+  const fromStatus = job.reconcile_from_status;
+  if (!fromStatus) {
+    throw new AssetJobError(
+      "RECONCILE_STATE_INVALID",
+      "needs_reconcile job 缺少 reconcile_from_status，無法人工重驗恢復。",
+      409,
+    );
+  }
+  if (fromStatus === "generating") {
+    throw new AssetJobError(
+      "NEEDS_MANUAL_STAGING_RECONCILE",
+      "job 在 generating 中斷（付費結果未知）；不得自動重呼叫 provider。請人工對帳 staging 或另建 job（新 idempotency key）。",
+      409,
+    );
+  }
+  // 當前 route/digest 重驗：不同（含 cutover 後 domain／bot digest 改變）即不得沿舊 job 續跑。
+  assertRouteBindingFresh(job, input.currentRouteBinding);
+  if (job.adapter_name && job.adapter_name !== input.adapter.name) {
+    throw new AssetJobError(
+      "ADAPTER_MISMATCH",
+      `job 綁定 adapter ${job.adapter_name}，不可改用 ${input.adapter.name}`,
+      409,
+    );
+  }
+  const operation = assertAdapterSupportsOperation(input.adapter, job.operation);
+  let sourceAbsPath: string | undefined;
+  if (operation === "image_edit" && job.source_version_id) {
+    const sourceVersion = input.db.getAssetVersion(job.source_version_id);
+    if (!sourceVersion || sourceVersion.asset_id !== job.asset_id) {
+      throw new AssetJobError("SOURCE_VERSION_NOT_FOUND", "找不到 job 的來源版本", 404);
+    }
+    sourceAbsPath = resolveExistingTenantPath(input.tenantDir, sourceVersion.file_path);
+    if (sha256Buffer(fs.readFileSync(sourceAbsPath)) !== sourceVersion.sha256) {
+      throw new AssetJobError("SOURCE_HASH_MISMATCH", "來源版本檔案 hash 不符", 409);
+    }
+  }
+  const reestimated = estimateJobCost({
+    job,
+    tenantDir: input.tenantDir,
+    adapter: input.adapter,
+    operation,
+    ...(sourceAbsPath ? { sourceAbsPath } : {}),
+  });
+  const confirmedLimit =
+    input.reconfirmedCostLimitUsd !== undefined && input.reconfirmedCostLimitUsd !== null
+      ? input.reconfirmedCostLimitUsd
+      : job.cost_limit_usd;
+  if (confirmedLimit !== null && reestimated > confirmedLimit) {
+    throw new AssetJobError(
+      "RECONFIRMATION_REQUIRED",
+      `成本重估 ${reestimated} 超過已確認上限 ${confirmedLimit}；需重新確認新上限。`,
+      409,
+    );
+  }
+  const now = input.now ?? nowIso();
+  const reopened = input.db.transitionAssetJob(
+    job.id,
+    ["needs_reconcile"],
+    fromStatus,
+    {
+      estimated_cost_usd: reestimated,
+      ...(input.reconfirmedCostLimitUsd !== undefined && input.reconfirmedCostLimitUsd !== null
+        ? { cost_limit_usd: input.reconfirmedCostLimitUsd }
+        : {}),
+      reconcile_from_status: null,
+      // 恢復後由 runAssetGenerationJob 以當前 route 每步重驗；未通過前不得 QA/commit。
+      error_code: null,
+      error_message: null,
+      updated_at: now,
+    } as Record<string, unknown>,
+  );
+  if (!reopened) {
+    const latest = input.db.getAssetJob(job.id)!;
+    throw new AssetJobError(
+      "JOB_STATE_CONFLICT",
+      `needs_reconcile job 恢復失敗（目前狀態 ${latest.status}）。`,
+      409,
+    );
+  }
+  return { job: reopened, outcome: "reopened", from_status: fromStatus, estimated_cost_usd: reestimated };
 }
 
 export function reconcileAssetJob(db: CatalogDb, jobId: string, tenantDir?: string): AssetJobRecord {
@@ -1199,4 +1605,37 @@ export function reconcileAssetJob(db: CatalogDb, jobId: string, tenantDir?: stri
       finished_at: nowIso(),
     }) ?? db.getAssetJob(jobId)!
   );
+}
+
+
+// ── deployment lock wrappers（P0-1 v2）──────────────────────────────────────
+
+function assetLockBusy(error: unknown): never {
+  if (error instanceof ProcessLockBusyError) {
+    throw new AssetJobError("CUTOVER_LOCK_BUSY", error.message, 409);
+  }
+  throw error;
+}
+
+export function createAssetGenerationJob(
+  input: CreateAssetGenerationJobInput,
+): CreateAssetGenerationJobResult {
+  const tenantsRoot = tenantsRootForTenantDir(input.tenantDir);
+  try {
+    return withDeploymentLock(tenantsRoot, () => createAssetGenerationJobInner(input), { waitMs: 10_000 });
+  } catch (error) {
+    assetLockBusy(error);
+  }
+}
+
+
+export function resumeAssetJobAfterCutoverReconcile(
+  input: ResumeAssetJobAfterCutoverReconcileInput,
+): ResumeAssetJobAfterCutoverReconcileResult {
+  const tenantsRoot = tenantsRootForTenantDir(input.tenantDir);
+  try {
+    return withDeploymentLock(tenantsRoot, () => resumeAssetJobAfterCutoverReconcileInner(input), { waitMs: 10_000 });
+  } catch (error) {
+    assetLockBusy(error);
+  }
 }

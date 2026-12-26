@@ -28,6 +28,7 @@ import type {
 import { validateBotModelBinding } from "../../shared/bot-model-binding";
 import { BOT_THINKING_LEVELS } from "../../shared/bot-types";
 import { loadBotEntry } from "./bot-registry";
+import { readBotCutoverState, tenantsRootForTenantDir } from "./bot-cutover-state";
 import {
   EMPTY_PROJECT_CONFIG_DIGEST,
   computeProjectConfigDigest,
@@ -364,6 +365,18 @@ export function resolveBotModel(input: ResolveBotModelInput): BotModelResolution
     ...(binding.max_tokens !== undefined ? { max_tokens: binding.max_tokens } : {}),
   });
 
+  if (input.tenantDir) {
+    const cutoverRead = readBotCutoverState(tenantsRootForTenantDir(input.tenantDir));
+    if (cutoverRead.active && !cutoverRead.valid) {
+      // Phase 2C P1-1：state 損壞 → 不得選舊或新權威繼續（fail closed）。
+      return baseUnavailable({
+        effective_bot_digest: "",
+        reason_code: "BOT_UNAVAILABLE",
+        message: `bot authority cutover state 損壞（fail closed）：${cutoverRead.error ?? "unknown"}`,
+        detail_code: "BOT_CUTOVER_STATE_INVALID",
+      });
+    }
+  }
   const entry = loadBotEntry({
     registryDir: input.registryDir,
     tenantDir: input.tenantDir ?? undefined,

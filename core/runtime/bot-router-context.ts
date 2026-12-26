@@ -35,6 +35,7 @@ import { resolveBotModel } from "./bot-model";
 import { BotIdError, WORKSPACE_ASSISTANT_BOT_ID, parseBotId } from "./bot-id";
 import { loadEffectiveRoleProfile } from "../engine/override-resolver";
 import { verifyWorkspaceAssistantProjection } from "./bot-projection";
+import { assertBotAuthorityStateUsable, isBotCutoverActiveForTenantDir, tenantsRootForTenantDir } from "./bot-cutover-state";
 import {
   EMPTY_PROJECT_CONFIG_DIGEST,
   computePolicyDigest,
@@ -138,6 +139,10 @@ export function resolveBotRouterTarget(input: {
   legacy: boolean;
   configPath?: string;
 }): BotRouterTarget {
+  if (input.tenantDir) {
+    // Phase 2C P1-1：state 損壞 → 409 BOT_CUTOVER_STATE_INVALID（不選舊或新權威）。
+    assertBotAuthorityStateUsable(tenantsRootForTenantDir(input.tenantDir));
+  }
   if (input.legacy) {
     const entry = loadBotEntry({
       registryDir: input.registryDir,
@@ -191,6 +196,8 @@ function verifyWorkspaceProjectionAuthority(
   input: { registryDir: string; tenantDir: string | null; configPath?: string },
 ): void {
   if (bot.kind !== "workspace-assistant" || !input.tenantDir) return;
+  // Phase 2C cutover 後：workspace-assistant bot store 是權威；不再以全域 assistant_model 比對。
+  if (isBotCutoverActiveForTenantDir(input.tenantDir)) return;
   try {
     verifyWorkspaceAssistantProjection({
       registryDir: input.registryDir,

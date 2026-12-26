@@ -38,6 +38,7 @@ import {
   headlessTraceCostFields,
   headlessTraceFields,
   headlessUsageFields,
+  isHeadlessBotAuthorityActive,
   isHeadlessBotRouterEnabled,
   isHeadlessResolvedRoleModel,
   resolveHeadlessRoleModel,
@@ -1126,8 +1127,9 @@ export class CampaignEngine {
     };
   }
 
-  private isHeadlessBotEnabled(): boolean {
-    return isHeadlessBotRouterEnabled(this.botRouterConfig);
+  private isHeadlessBotEnabled(tenantDir?: string | null): boolean {
+    // Phase 2C：cutover 後 flag off 也不得退回舊 role YAML。
+    return isHeadlessBotAuthorityActive(this.botRouterConfig, tenantDir ?? null);
   }
 
   /**
@@ -1175,7 +1177,7 @@ export class CampaignEngine {
     executionContext: HeadlessExecutionContext,
   ): EngineResolvedRoleModel {
     const projectConfig = state.project_config;
-    if (this.isHeadlessBotEnabled()) {
+    if (this.isHeadlessBotEnabled(tenantDir)) {
       if (!tenantDir) {
         throw new Error("headless bot resolver 需要 tenantDir（MANGO_BOT_ROUTER=1）");
       }
@@ -1218,7 +1220,7 @@ export class CampaignEngine {
     executionContext: HeadlessExecutionContext,
   ): EngineResolvedRoleModel {
     const projectConfig = state.project_config;
-    if (this.isHeadlessBotEnabled()) {
+    if (this.isHeadlessBotEnabled(tenantDir)) {
       if (!tenantDir) {
         throw new Error("headless bot resolver 需要 tenantDir（MANGO_BOT_ROUTER=1）");
       }
@@ -2010,7 +2012,7 @@ export class CampaignEngine {
       let vlmContext:
         | { roleOverlay: string; skillMethodology: string; skillHashes: Record<string, string> }
         | undefined;
-      if (this.isHeadlessBotEnabled() && !skipVlm) {
+      if (this.isHeadlessBotEnabled(tenantDir) && !skipVlm) {
         const vlmRoleRef = "reviewers/vlm-visual-qa";
         const vlmProfile = this.resolveRoleProfile(vlmRoleRef, tenantDir, state.project_config);
         const vlmSkills =
