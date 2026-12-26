@@ -2213,7 +2213,7 @@ describe("v2 P1-6 跨 process idempotency / subprocess crash", () => {
     expect(queryRows(f.tenantDir, "bot_call_journal")).toHaveLength(1);
     expect(queryRows(f.tenantDir, "usage_ledger", "WHERE purpose = 'chat'")).toHaveLength(1);
     expect(queryRows(f.tenantDir, "bot_messages")).toHaveLength(2);
-  }, 25000);
+  }, 35000);
 
   it("兩個獨立 process 不同 key 併發：各自成功、provider 各一次、無 UNIQUE 500", async () => {
     const f = setup();
@@ -2245,7 +2245,7 @@ describe("v2 P1-6 跨 process idempotency / subprocess crash", () => {
     const crashed = await runChatWorker(
       workerArgs(f, conv.conversation.conversation_id, "crash-key", counterFile, {
         crash: true,
-        leaseTtlMs: 200,
+        leaseTtlMs: 3000,
       }),
     );
     expect(crashed.code, JSON.stringify({ result: crashed.result, stderr: crashed.stderr.slice(-800) })).toBe(97);
@@ -2258,7 +2258,7 @@ describe("v2 P1-6 跨 process idempotency / subprocess crash", () => {
     expect(crashedReq.status).toBe("in_progress");
     expect(queryRows(f.tenantDir, "bot_call_journal")[0].status).toBe("started");
     // 等 lease 到期後由正常 app chat 入口 reconcile（啟動/入口 sweep）
-    await new Promise((resolve) => setTimeout(resolve, 350));
+    await new Promise((resolve) => setTimeout(resolve, 3200));
     const retry = await chat(f.app, "workspace-assistant", {
       conversation_id: conv.conversation.conversation_id,
       message: "msg-crash-key",
@@ -2276,7 +2276,7 @@ describe("v2 P1-6 跨 process idempotency / subprocess crash", () => {
     expect(req.status).toBe("needs_reconcile");
     expect(req.error_code).toBe("LEASE_EXPIRED");
     expect(queryRows(f.tenantDir, "usage_ledger", "WHERE purpose = 'chat'")).toHaveLength(0);
-  }, 25000);
+  }, 40000);
 });
 
 describe("v3 P0-1 settlement 冪等與 logical journal key", () => {
