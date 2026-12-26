@@ -12,6 +12,16 @@ import {
   type MktConfig,
 } from "../runtime/agent-factory";
 import { resolveBinding, resolveRoleModelBinding } from "../runtime/model-binding";
+import {
+  headlessProviderOptions,
+  headlessTraceFields,
+  headlessUsageFields,
+  isHeadlessBotRouterEnabled,
+  isHeadlessResolvedRoleModel,
+  resolveHeadlessRoleModel,
+  type EngineResolvedRoleModel,
+  type HeadlessBotRouterConfig,
+} from "../runtime/bot-headless";
 import { composeSkills } from "../runtime/skill-composer";
 import { loadPricingTable, type PricingTable } from "../runtime/circuit-breaker";
 import {
@@ -75,6 +85,12 @@ export interface TaskRunnerOptions {
   model?: Model<any>;
   catalogDb?: CatalogDb;
   recordToCatalog?: boolean;
+  /** Phase 2B（flag MANGO_BOT_ROUTER）：headless bot-aware model resolver；flag off 行為完全不變。 */
+  botRouterEnabled?: boolean;
+  configPath?: string;
+  credentialsPath?: string;
+  modelCatalogCachePath?: string;
+  providerCenterEnv?: Record<string, string | undefined>;
 }
 
 export interface RunTaskOptions {
@@ -138,6 +154,7 @@ export class TaskRunner {
   readonly modelOverride?: Model<any>;
   readonly catalogDb?: CatalogDb;
   readonly recordToCatalog: boolean;
+  readonly botRouterConfig: HeadlessBotRouterConfig;
 
   constructor(options: TaskRunnerOptions = {}) {
     this.workspace =
@@ -157,6 +174,41 @@ export class TaskRunner {
     this.modelOverride = options.model;
     this.catalogDb = options.catalogDb;
     this.recordToCatalog = options.recordToCatalog !== false;
+    this.botRouterConfig = {
+      ...(options.botRouterEnabled !== undefined ? { botRouterEnabled: options.botRouterEnabled } : {}),
+      ...(options.configPath ? { configPath: options.configPath } : {}),
+      ...(options.credentialsPath ? { credentialsPath: options.credentialsPath } : {}),
+      ...(options.modelCatalogCachePath ? { modelCatalogCachePath: options.modelCatalogCachePath } : {}),
+      ...(options.providerCenterEnv ? { providerCenterEnv: options.providerCenterEnv } : {}),
+    };
+  }
+
+  private isHeadlessBotEnabled(): boolean {
+    return isHeadlessBotRouterEnabled(this.botRouterConfig);
+  }
+
+  /**
+   * Phase 2B（flag on）：task role 與 checker 分開走 bot resolver（execute/review）；
+   * 沒有 campaign/project context，D10 只剩 bot purpose override → primary。
+   */
+  private resolveHeadlessTaskRoleModel(params: {
+    tenantId: string;
+    tenantDir: string;
+    roleRef: string;
+    purpose: "execute" | "review";
+    skills: readonly string[];
+  }): EngineResolvedRoleModel {
+    return resolveHeadlessRoleModel({
+      tenantId: params.tenantId,
+      roleRef: params.roleRef,
+      purpose: params.purpose,
+      registryDir: this.registryDir,
+      tenantDir: params.tenantDir,
+      mktConfig: this.mktConfig,
+      projectOverrides: null,
+      skills: params.skills,
+      providerOptions: headlessProviderOptions(this.botRouterConfig),
+    });
   }
 
   /** Task 以 task.role 角色身分執行：一律使用該角色的明確 model_binding（SSOT §9.2）。 */
@@ -284,17 +336,35 @@ export class TaskRunner {
 
     const trace = new TraceLogger(path.join(taskDir, "trace.jsonl"));
     const schema = loadSchemaFile(this.registryDir, taskDef.schema);
-    const roleOverlay = loadRoleOverlay(this.registryDir, taskDef.role);
-    const roleProfile = loadRoleProfile(this.registryDir, taskDef.role);
+    const tenantDir = this.workspace.tenantDir(options.tenantId);
+    const headlessMode = this.isHeadlessBotEnabled();
+    const roleOverlay = loadRoleOverlay(
+      this.registryDir,
+      taskDef.role,
+      headlessMode ? tenantDir : undefined,
+    );
+    const roleProfile = loadRoleProfile(
+      this.registryDir,
+      taskDef.role,
+      headlessMode ? tenantDir : undefined,
+    );
     const brandNonNegotiables = buildBrandNonNegotiables(brand, rules);
     const skillsToLoad = taskDef.skills?.length ? taskDef.skills : roleProfile.skills ?? [];
     const composed = composeSkills({
-      tenantDir: this.workspace.tenantDir(options.tenantId),
+      tenantDir,
       registryDir: this.registryDir,
       homeSkillsDir: this.homeSkillsDir,
       names: skillsToLoad,
     });
-    const makerModel = this.resolveTaskModel(taskDef, this.workspace.tenantDir(options.tenantId));
+    const makerModel: EngineResolvedRoleModel = headlessMode
+      ? this.resolveHeadlessTaskRoleModel({
+          tenantId: options.tenantId,
+          tenantDir,
+          roleRef: taskDef.role,
+          purpose: "execute",
+          skills: skillsToLoad,
+        })
+      : this.resolveTaskModel(taskDef, tenantDir);
     const breakerConfig = {
       maxTurns: tenant.default_budget?.max_turns,
       maxTokens: tenant.default_budget?.max_tokens,
@@ -373,12 +443,16 @@ export class TaskRunner {
         output_tokens: run.circuit.outputTokens,
         media_units: 0,
         estimated_usd: run.circuit.estimatedUsd,
+        ...(isHeadlessResolvedRoleModel(makerModel)
+          ? headlessUsageFields(makerModel, run, this.pricing)
+          : {}),
       });
       if (run.status !== "completed" || !run.contract) {
         trace.log({
           run_id: `${taskId}:maker:${attempt}:${Date.now()}`,
           role_id: taskDef.role,
           model: makerModel.label,
+          ...headlessTraceFields(makerModel),
           skill_hashes: composed.hashes,
           input_hashes: state.input_hashes,
           turns: run.turns,
@@ -405,6 +479,7 @@ export class TaskRunner {
         run_id: `${taskId}:maker:${attempt}:${Date.now()}`,
         role_id: taskDef.role,
         model: makerModel.label,
+        ...headlessTraceFields(makerModel),
         skill_hashes: composed.hashes,
         input_hashes: state.input_hashes,
         turns: run.turns,
@@ -467,17 +542,35 @@ export class TaskRunner {
       }
 
       if (taskDef.checker_role) {
-        const checkerProfile = loadRoleProfile(this.registryDir, taskDef.checker_role);
+        const headlessChecker = headlessMode;
+        const checkerProfile = headlessChecker
+          ? loadRoleProfile(this.registryDir, taskDef.checker_role, tenantDir)
+          : loadRoleProfile(this.registryDir, taskDef.checker_role);
         const checkerSkills = taskDef.checker_skills?.length
           ? taskDef.checker_skills
           : checkerProfile.skills ?? [];
         const checkerComposed = composeSkills({
-          tenantDir: this.workspace.tenantDir(options.tenantId),
+          tenantDir,
           registryDir: this.registryDir,
           homeSkillsDir: this.homeSkillsDir,
           names: checkerSkills,
         });
-        const checkerOverlay = loadRoleOverlay(this.registryDir, taskDef.checker_role);
+        const checkerOverlay = loadRoleOverlay(
+          this.registryDir,
+          taskDef.checker_role,
+          headlessChecker ? tenantDir : undefined,
+        );
+        // Phase 2B（flag on）：checker 以 review purpose 單獨解析（不得沿用 maker 模型）；
+        // flag off：保留既有行為（Phase 2B 前 checker 沿用 maker model），確保可回滾。
+        const checkerModel: EngineResolvedRoleModel = headlessChecker
+          ? this.resolveHeadlessTaskRoleModel({
+              tenantId: options.tenantId,
+              tenantDir,
+              roleRef: taskDef.checker_role,
+              purpose: "review",
+              skills: checkerSkills,
+            })
+          : makerModel;
         const reviewSchema = loadSchemaFile(this.registryDir, "review_verdict.schema.json");
         const drafts = collectFilesFromPointers(lastContract, taskDef.pointer_fields).map((p) => ({
           path: p,
@@ -491,7 +584,10 @@ export class TaskRunner {
           roleOverlay: checkerOverlay,
           skillMethodology: checkerComposed.combinedContent,
           brandNonNegotiables,
-          model: makerModel.model,
+          model: checkerModel.model,
+          ...(isHeadlessResolvedRoleModel(checkerModel)
+            ? { thinkingLevel: checkerModel.thinking }
+            : {}),
           schema: reviewSchema,
           upstreamContracts: { input_hashes: state.input_hashes },
           currentContract: lastContract,
@@ -504,13 +600,16 @@ export class TaskRunner {
         db?.recordUsage({
           task_id: taskId,
           role_id: taskDef.checker_role,
-          provider: makerModel.model.provider,
-          model: makerModel.model.id,
+          provider: checkerModel.model.provider,
+          model: checkerModel.model.id,
           input_tokens: checkerResult.run.circuit.inputTokens,
           cached_tokens: checkerResult.run.circuit.cachedTokens,
           output_tokens: checkerResult.run.circuit.outputTokens,
           media_units: 0,
           estimated_usd: checkerResult.run.circuit.estimatedUsd,
+          ...(isHeadlessResolvedRoleModel(checkerModel)
+            ? headlessUsageFields(checkerModel, checkerResult.run, this.pricing)
+            : {}),
         });
         const reviewPath = `artifacts/reviews/${taskId}_attempt${attempt}.json`;
         sandbox.writeJson(
@@ -526,7 +625,8 @@ export class TaskRunner {
         trace.log({
           run_id: `${taskId}:checker:${attempt}:${Date.now()}`,
           role_id: taskDef.checker_role,
-          model: makerModel.label,
+          model: checkerModel.label,
+          ...headlessTraceFields(checkerModel),
           skill_hashes: checkerComposed.hashes,
           input_hashes: lastOutputHashes,
           turns: checkerResult.run.turns,

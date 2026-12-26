@@ -6,6 +6,7 @@
 > 實作要求：每個階段的實作與權限變更，必須在同一變更同步更新 `docs/CONSTITUTION-SSOT.md`，不可先做再回填。
 > **2026-12-25 Phase 0 角色 Agent Bot 定案**：角色 Agent Bot 重構設計（`docs/ROLE-AGENT-BOT-REDESIGN-PROPOSAL.md` v7，k3.1-pro 第 7 輪 APPROVE）與 D1–D12 正式決策（`docs/ROLE-AGENT-BOT-DECISIONS.md`）已拍板；本 Router 架構將在 Phase 2 後以 `bot_id` 作為身份輸入，profile 只作能力模板。
 > **2026-12-25 Phase 1 pre-cutover 已實作**：bot registry／derived read-only projection／ResolvedBotModel／bot DB tables／Phase 1 唯讀 bot API／server conversation／usage NULL 修正已完成；**舊 role YAML／assistant_model 仍是唯一寫入與執行權威，Router/responder/headless 尚未切成 bot-aware（Phase 2），不得宣稱 cutover 完成。** 詳見 SSOT §12.6。
+> **2026-12-26 Phase 2A/2B 已實作（flag `MANGO_BOT_ROUTER` 預設關閉，非 cutover）**：2A bot-aware context/chat/apply/capabilities read path；2B headless resolver 收斂（state-machine/task-runner/video/visual-production/eval；checker 分離、D10 precedence、projection drift fail closed、usage/digests）。Phase 2C cutover 尚未開始。
 
 ---
 

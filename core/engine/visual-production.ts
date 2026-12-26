@@ -15,6 +15,11 @@ import {
   recordItemCheckpoint,
 } from "../runtime/durable-checkpoint";
 import type { PricingTable, CircuitBreakerConfig } from "../runtime/circuit-breaker";
+import {
+  headlessTraceFields,
+  headlessUsageFields,
+  type HeadlessResolvedRoleModel,
+} from "../runtime/bot-headless";
 import { runCheckerGate } from "../gates/checker-gate";
 import { loadRoleOverlay, loadRoleProfile, loadSchemaFile } from "./shared";
 import { TraceLogger } from "./trace-logger";
@@ -55,6 +60,8 @@ export interface VisualProductionOptions {
   imageAdapter?: RenderAdapter;
   layoutRenderer?: LayoutRenderer;
   model: Model<any>;
+  /** Phase 2B（flag on）：reviewers/vlm-visual-qa 的 ResolvedBotModel(review)；未提供時沿用 model（虛擬 executor legacy）。 */
+  vlmRoleModel?: HeadlessResolvedRoleModel;
   streamFn?: StreamFn;
   pricing?: PricingTable;
   breakerConfig?: CircuitBreakerConfig;
@@ -332,6 +339,9 @@ async function runVlmQa(
     maxTokens: Math.min(options.breakerConfig?.maxTokens ?? 40000, 40000),
     maxCostUsd: Math.min(options.breakerConfig?.maxCostUsd ?? 0.15, 0.15),
   };
+  const vlmRole = options.vlmRoleModel;
+  const vlmModel = vlmRole?.model ?? options.model;
+  const vlmLabel = vlmRole?.label ?? `${vlmModel.provider}/${vlmModel.id}`;
 
   const attemptOnce = async (attemptNo: number) => {
     throwIfAborted(options);
@@ -346,7 +356,8 @@ async function runVlmQa(
         roleOverlay: runtime.vlmRoleOverlay,
         skillMethodology: runtime.vlmSkillMethodology,
         brandNonNegotiables: options.brandNonNegotiables,
-        model: options.model,
+        model: vlmModel,
+        ...(vlmRole ? { thinkingLevel: vlmRole.thinking } : {}),
         schema: runtime.vlmSchema,
         schemaName: "visual_qa_verdict.schema.json",
         upstreamContracts: { art_brief_item: briefItem },
@@ -378,7 +389,8 @@ async function runVlmQa(
     runtime.trace.log({
       run_id: `${options.campaignId}:visual-qa:${briefId}:${label}:${Date.now()}:a${attemptNo}`,
       role_id: "reviewers/vlm-visual-qa",
-      model: `${options.model.provider}/${options.model.id}`,
+      model: vlmLabel,
+      ...headlessTraceFields(vlmRole),
       skill_hashes: runtime.vlmSkillHashes,
       input_hashes: { [relativePath]: imageHash },
       turns: checkerResult.run.turns,
@@ -398,13 +410,14 @@ async function runVlmQa(
     runtime.db?.recordUsage({
       campaign_id: options.campaignId,
       role_id: "reviewers/vlm-visual-qa",
-      provider: options.model.provider,
-      model: options.model.id,
+      provider: vlmModel.provider,
+      model: vlmModel.id,
       input_tokens: checkerResult.run.circuit.inputTokens,
       cached_tokens: checkerResult.run.circuit.cachedTokens,
       output_tokens: checkerResult.run.circuit.outputTokens,
       media_units: 0,
       estimated_usd: checkerResult.run.circuit.estimatedUsd,
+      ...(vlmRole ? headlessUsageFields(vlmRole, checkerResult.run, options.pricing) : {}),
     });
     return checkerResult;
   };

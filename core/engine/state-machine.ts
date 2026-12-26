@@ -26,11 +26,23 @@ import {
   DEFAULT_CHECKER_MAX_TURNS,
   type MktConfig,
   type RoleExecutionEvent,
+  type RoleRunResult,
 } from "../runtime/agent-factory";
 import {
   resolveBinding,
   resolveRoleModelBinding,
 } from "../runtime/model-binding";
+import {
+  headlessProviderOptions,
+  headlessTraceFields,
+  headlessUsageFields,
+  isHeadlessBotRouterEnabled,
+  isHeadlessResolvedRoleModel,
+  resolveHeadlessRoleModel,
+  type EngineResolvedRoleModel,
+  type HeadlessBotRouterConfig,
+  type HeadlessResolvedRoleModel,
+} from "../runtime/bot-headless";
 import { normalizeModelBinding } from "../../shared/model-binding";
 import type {
   CampaignProjectConfig,
@@ -201,6 +213,13 @@ export interface CampaignEngineOptions {
   onEvent?: (ev: RoleExecutionEvent & { stageId: string }) => void;
   abortSignal?: AbortSignal;
   overrideResolver?: CampaignOverrideResolver;
+  /** Phase 2B（flag MANGO_BOT_ROUTER）：headless bot-aware model resolver；flag off 時完全不影響舊行為。 */
+  botRouterEnabled?: boolean;
+  /** provider center 快照設定（僅 flag on 的 bot provider 可用性檢查使用；不改 flag off 的 mktConfig）。 */
+  configPath?: string;
+  credentialsPath?: string;
+  modelCatalogCachePath?: string;
+  providerCenterEnv?: Record<string, string | undefined>;
 }
 
 export interface CampaignOverrideResolver {
@@ -379,6 +398,7 @@ export class CampaignEngine {
   readonly onEvent?: (ev: RoleExecutionEvent & { stageId: string }) => void;
   readonly abortSignal?: AbortSignal;
   readonly overrideResolver?: CampaignOverrideResolver;
+  readonly botRouterConfig: HeadlessBotRouterConfig;
 
   constructor(options: CampaignEngineOptions = {}) {
     this.workspace =
@@ -403,6 +423,13 @@ export class CampaignEngine {
     this.onEvent = options.onEvent;
     this.abortSignal = options.abortSignal;
     this.overrideResolver = options.overrideResolver;
+    this.botRouterConfig = {
+      ...(options.botRouterEnabled !== undefined ? { botRouterEnabled: options.botRouterEnabled } : {}),
+      ...(options.configPath ? { configPath: options.configPath } : {}),
+      ...(options.credentialsPath ? { credentialsPath: options.credentialsPath } : {}),
+      ...(options.modelCatalogCachePath ? { modelCatalogCachePath: options.modelCatalogCachePath } : {}),
+      ...(options.providerCenterEnv ? { providerCenterEnv: options.providerCenterEnv } : {}),
+    };
   }
 
   private resolveRoleProfile(
@@ -1096,12 +1123,66 @@ export class CampaignEngine {
     };
   }
 
-  /** Maker：一律使用 stage 角色自己的明確 model_binding（SSOT §9.1/§9.2）。 */
+  private isHeadlessBotEnabled(): boolean {
+    return isHeadlessBotRouterEnabled(this.botRouterConfig);
+  }
+
+  /**
+   * Phase 2B（flag MANGO_BOT_ROUTER=1）：以角色身分解析 headless 模型（execute/review）。
+   * 唯一 resolver = resolveBotModel；只用 Phase 1 derived projection，drift／pending_rebuild／
+   * 無效 override 一律 fail closed（零 provider 呼叫）。flag off 不會呼叫此方法。
+   */
+  private resolveHeadlessStageRoleModel(params: {
+    state: Pick<CampaignState, "tenant_id" | "brand_id" | "campaign_id" | "mode" | "project_config">;
+    tenantDir: string;
+    stageId: string | null;
+    roleRef: string;
+    purpose: "execute" | "review";
+    skills: readonly string[];
+  }): HeadlessResolvedRoleModel {
+    return resolveHeadlessRoleModel({
+      tenantId: params.state.tenant_id,
+      roleRef: params.roleRef,
+      purpose: params.purpose,
+      registryDir: this.registryDir,
+      tenantDir: params.tenantDir,
+      mktConfig: this.mktConfig,
+      project: {
+        brandId: params.state.brand_id,
+        campaignId: params.state.campaign_id,
+        stageId: params.stageId,
+      },
+      projectOverrides: params.state.project_config?.overrides ?? null,
+      mode: params.state.mode,
+      skills: params.skills,
+      providerOptions: headlessProviderOptions(this.botRouterConfig),
+    });
+  }
+
+  /**
+   * Maker：flag on → bot resolver（execute；D10 precedence，含專案 stage_models/role_bindings）；
+   * flag off → 舊角色明確 model_binding（SSOT §9.1/§9.2，行為完全不變）。
+   */
   private resolveMakerStageModel(
     stage: StageDefinition,
-    tenantDir?: string,
-    projectConfig?: CampaignProjectConfig,
-  ): ReturnType<typeof resolveBinding> {
+    state: Pick<CampaignState, "tenant_id" | "brand_id" | "campaign_id" | "mode" | "project_config">,
+    tenantDir: string | undefined,
+    skills: readonly string[],
+  ): EngineResolvedRoleModel {
+    const projectConfig = state.project_config;
+    if (this.isHeadlessBotEnabled()) {
+      if (!tenantDir) {
+        throw new Error("headless bot resolver 需要 tenantDir（MANGO_BOT_ROUTER=1）");
+      }
+      return this.resolveHeadlessStageRoleModel({
+        state,
+        tenantDir,
+        stageId: stage.id,
+        roleRef: stage.role,
+        purpose: "execute",
+        skills,
+      });
+    }
     if (this.modelOverride) {
       return {
         model: this.modelOverride,
@@ -1119,13 +1200,32 @@ export class CampaignEngine {
     return resolveRoleModelBinding(stage.role, profile, this.mktConfig);
   }
 
-  /** Checker/reviewer：使用 checker 角色自己的 model_binding，不得沿用 maker 模型（SSOT §9.2）。 */
+  /**
+   * Checker/reviewer：flag on → bot resolver（review；不得沿用 maker）；
+   * flag off → 舊 checker 角色自己的 model_binding（SSOT §9.2，行為完全不變）。
+   */
   private resolveCheckerModel(
     checkerRole: string,
     checkerProfile: { model_binding?: unknown } | null | undefined,
-    projectConfig?: CampaignProjectConfig,
-    stageId?: string,
-  ): ReturnType<typeof resolveBinding> {
+    state: Pick<CampaignState, "tenant_id" | "brand_id" | "campaign_id" | "mode" | "project_config">,
+    tenantDir: string | undefined,
+    stageId: string | undefined,
+    skills: readonly string[],
+  ): EngineResolvedRoleModel {
+    const projectConfig = state.project_config;
+    if (this.isHeadlessBotEnabled()) {
+      if (!tenantDir) {
+        throw new Error("headless bot resolver 需要 tenantDir（MANGO_BOT_ROUTER=1）");
+      }
+      return this.resolveHeadlessStageRoleModel({
+        state,
+        tenantDir,
+        stageId: stageId ?? null,
+        roleRef: checkerRole,
+        purpose: "review",
+        skills,
+      });
+    }
     if (this.modelOverride) {
       return {
         model: this.modelOverride,
@@ -1142,6 +1242,34 @@ export class CampaignEngine {
       : undefined;
     if (stageBinding) return resolveBinding(stageBinding, this.mktConfig);
     return resolveRoleModelBinding(checkerRole, checkerProfile, this.mktConfig);
+  }
+
+  /** Phase 2B（flag on）：補寫 headless 角色 model call 的 usage 歸屬（flag off 不呼叫）。 */
+  private recordHeadlessRoleUsage(params: {
+    tenantId: string;
+    campaignId: string;
+    roleId: string;
+    info: EngineResolvedRoleModel;
+    run: Pick<RoleRunResult, "circuit">;
+  }): void {
+    if (!isHeadlessResolvedRoleModel(params.info)) return;
+    const catalog = this.openCatalog(params.tenantId);
+    try {
+      catalog.db?.recordUsage({
+        campaign_id: params.campaignId,
+        role_id: params.roleId,
+        provider: params.info.model.provider,
+        model: params.info.model.id,
+        input_tokens: params.run.circuit.inputTokens,
+        cached_tokens: params.run.circuit.cachedTokens,
+        output_tokens: params.run.circuit.outputTokens,
+        media_units: 0,
+        estimated_usd: params.run.circuit.estimatedUsd,
+        ...headlessUsageFields(params.info, params.run, this.pricing),
+      });
+    } finally {
+      catalog.close();
+    }
   }
 
   private buildStageUserPrompt(
@@ -1357,7 +1485,7 @@ export class CampaignEngine {
         state: contractState,
       });
       const prompt = this.buildStageUserPrompt(stageDef, state, sources, brand, localFeedback, sandbox);
-      const makerSpecial = this.resolveMakerStageModel(stageDef, tenantDir, state.project_config);
+      const makerSpecial = this.resolveMakerStageModel(stageDef, state, tenantDir, skillsToLoad);
       const warnStart = sandbox.warnings.length;
       const run = await runIsolatedRole({
         roleId: stageDef.role,
@@ -1386,12 +1514,16 @@ export class CampaignEngine {
         output_tokens: run.circuit.outputTokens,
         media_units: 0,
         estimated_usd: run.circuit.estimatedUsd,
+        ...(isHeadlessResolvedRoleModel(makerSpecial)
+          ? headlessUsageFields(makerSpecial, run, this.pricing)
+          : {}),
       });
       if (abortSignal?.aborted) {
         trace.log({
           run_id: `${state.campaign_id}:${stageDef.id}:maker:${attempt}:${Date.now()}`,
           role_id: stageDef.role,
           model: makerSpecial.label,
+          ...headlessTraceFields(makerSpecial),
           skill_hashes: composed.hashes,
           input_hashes: inputHashes,
           turns: run.turns,
@@ -1410,6 +1542,7 @@ export class CampaignEngine {
           run_id: `${state.campaign_id}:${stageDef.id}:maker:${attempt}:${Date.now()}`,
           role_id: stageDef.role,
           model: makerSpecial.label,
+          ...headlessTraceFields(makerSpecial),
           skill_hashes: composed.hashes,
           input_hashes: inputHashes,
           turns: run.turns,
@@ -1481,6 +1614,7 @@ export class CampaignEngine {
         run_id: `${state.campaign_id}:${stageDef.id}:maker:${attempt}:${Date.now()}`,
         role_id: stageDef.role,
         model: makerSpecial.label,
+        ...headlessTraceFields(makerSpecial),
         skill_hashes: composed.hashes,
         input_hashes: inputHashes,
         turns: run.turns,
@@ -1619,7 +1753,14 @@ export class CampaignEngine {
         });
         const checkerOverlay = this.resolveRoleOverlay(stageDef.checker_role, tenantDir);
         // Checker 使用自己的 model_binding，不得沿用 maker 模型（SSOT §9.2）。
-        const checkerSpecial = this.resolveCheckerModel(stageDef.checker_role, checkerProfile, state.project_config, stageDef.id);
+        const checkerSpecial = this.resolveCheckerModel(
+          stageDef.checker_role,
+          checkerProfile,
+          state,
+          tenantDir,
+          stageDef.id,
+          checkerSkills,
+        );
         const reviewSchema = loadSchemaFile(this.registryDir, "review_verdict.schema.json");
         const drafts: CheckerDraft[] = collectFilesFromPointers(contract, stageDef.pointer_fields).map(
           (p) => ({ path: p, content: sandbox.readText(p) }),
@@ -1657,12 +1798,16 @@ export class CampaignEngine {
           output_tokens: checkerResult.run.circuit.outputTokens,
           media_units: 0,
           estimated_usd: checkerResult.run.circuit.estimatedUsd,
+          ...(isHeadlessResolvedRoleModel(checkerSpecial)
+            ? headlessUsageFields(checkerSpecial, checkerResult.run, this.pricing)
+            : {}),
         });
         if (abortSignal?.aborted) {
           trace.log({
             run_id: `${state.campaign_id}:${stageDef.id}:checker:${attempt}:${Date.now()}`,
             role_id: stageDef.checker_role,
             model: checkerSpecial.label,
+            ...headlessTraceFields(checkerSpecial),
             skill_hashes: checkerComposed.hashes,
             input_hashes: outputHashes,
             turns: checkerResult.run.turns,
@@ -1689,6 +1834,7 @@ export class CampaignEngine {
           run_id: `${state.campaign_id}:${stageDef.id}:checker:${attempt}:${Date.now()}`,
           role_id: stageDef.checker_role,
           model: checkerSpecial.label,
+          ...headlessTraceFields(checkerSpecial),
           skill_hashes: checkerComposed.hashes,
           input_hashes: outputHashes,
           turns: checkerResult.run.turns,
@@ -1835,6 +1981,19 @@ export class CampaignEngine {
       const positioning = sources.byName["positioning"]?.json as Record<string, unknown> | undefined;
       if (!brief) throw new Error("visual-production 缺少 art_brief 上游契約");
       const designTokens = this.workspace.loadDesignTokens(state.tenant_id, state.brand_id);
+      // Phase 2B（flag on）：S5 內部的 reviewers/vlm-visual-qa 是真實角色（review），不沿用虛擬 executor 的 alias。
+      const vlmRoleModel = this.isHeadlessBotEnabled()
+        ? this.resolveHeadlessStageRoleModel({
+            state,
+            tenantDir,
+            stageId: stageDef.id,
+            roleRef: "reviewers/vlm-visual-qa",
+            purpose: "review",
+            skills:
+              state.project_config?.overrides?.stage_checker_skills?.[stageDef.id] ??
+              (stageDef.checker_skills?.length ? stageDef.checker_skills : ["image"]),
+          })
+        : undefined;
       const visualResult = await runVisualProduction({
         tenantId: state.tenant_id,
         brandId: state.brand_id,
@@ -1847,6 +2006,7 @@ export class CampaignEngine {
         imageAdapter: this.imageAdapter,
         layoutRenderer: this.layoutRenderer,
         model: stageSpecial.model,
+        ...(vlmRoleModel ? { vlmRoleModel } : {}),
         streamFn: this.streamFn,
         pricing: this.pricing,
         breakerConfig,
@@ -2547,7 +2707,7 @@ export class CampaignEngine {
       maxTokens: tenant.default_budget?.max_tokens,
       maxCostUsd: tenant.default_budget?.max_cost_usd,
     };
-    const makerSpecial = this.resolveMakerStageModel(stageDef, tenantDir, state.project_config);
+    const makerSpecial = this.resolveMakerStageModel(stageDef, state, tenantDir, skillsToLoad);
     const contractState = createContractState();
     const contractBundle = createContractTools({
       sandbox,
@@ -2598,6 +2758,13 @@ export class CampaignEngine {
       onEvent,
       abortSignal,
       sessionId: `revise-brief-${state.campaign_id}-${briefId}-${Date.now()}`,
+    });
+    this.recordHeadlessRoleUsage({
+      tenantId,
+      campaignId: state.campaign_id,
+      roleId: stageDef.role,
+      info: makerSpecial,
+      run: makerRun,
     });
     if (abortSignal?.aborted) {
       this.markStageInterrupted(st, sandbox, state);
@@ -2700,6 +2867,7 @@ export class CampaignEngine {
       run_id: `${state.campaign_id}:S4_CREATIVE:revise-maker:${Date.now()}`,
       role_id: stageDef.role,
       model: makerSpecial.label,
+      ...headlessTraceFields(makerSpecial),
       skill_hashes: composed.hashes,
       input_hashes: st.input_hashes,
       turns: makerRun.turns,
@@ -2726,7 +2894,14 @@ export class CampaignEngine {
     });
     const checkerOverlay = this.resolveRoleOverlay(checkerRole, tenantDir);
     // Checker 使用自己的 model_binding，不得沿用 maker 模型（SSOT §9.2）。
-    const checkerSpecial = this.resolveCheckerModel(checkerRole, checkerProfile, state.project_config, stageDef.id);
+    const checkerSpecial = this.resolveCheckerModel(
+      checkerRole,
+      checkerProfile,
+      state,
+      tenantDir,
+      stageDef.id,
+      checkerSkills,
+    );
     const reviewSchema = loadSchemaFile(this.registryDir, "review_verdict.schema.json");
     const drafts_ = collectFilesFromPointers(mergedBrief, stageDef.pointer_fields)
       .filter((rel) => sandbox.exists(rel))
@@ -2763,6 +2938,13 @@ export class CampaignEngine {
       onEvent,
       abortSignal,
     });
+    this.recordHeadlessRoleUsage({
+      tenantId,
+      campaignId: state.campaign_id,
+      roleId: checkerRole,
+      info: checkerSpecial,
+      run: checkerResult.run,
+    });
     if (abortSignal?.aborted) {
       this.markStageInterrupted(st, sandbox, state);
       return state;
@@ -2780,6 +2962,7 @@ export class CampaignEngine {
       run_id: `${state.campaign_id}:S4_CREATIVE:revise-checker:${Date.now()}`,
       role_id: checkerRole,
       model: checkerSpecial.label,
+      ...headlessTraceFields(checkerSpecial),
       skill_hashes: checkerComposed.hashes,
       input_hashes: outputHashes,
       turns: checkerResult.run.turns,

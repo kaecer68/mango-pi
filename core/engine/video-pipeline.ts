@@ -12,6 +12,16 @@ import {
   type MktConfig,
 } from "../runtime/agent-factory";
 import { resolveBinding, resolveRoleModelBinding } from "../runtime/model-binding";
+import {
+  headlessProviderOptions,
+  headlessTraceFields,
+  headlessUsageFields,
+  isHeadlessBotRouterEnabled,
+  isHeadlessResolvedRoleModel,
+  resolveHeadlessRoleModel,
+  type EngineResolvedRoleModel,
+  type HeadlessBotRouterConfig,
+} from "../runtime/bot-headless";
 import { composeSkills } from "../runtime/skill-composer";
 import { loadPricingTable, type PricingTable, type CircuitBreakerConfig } from "../runtime/circuit-breaker";
 import { runCheckerGate } from "../gates/checker-gate";
@@ -81,6 +91,12 @@ export interface VideoPipelineOptions {
   recordToCatalog?: boolean;
   keyframeWidth?: number;
   keyframeHeight?: number;
+  /** Phase 2B（flag MANGO_BOT_ROUTER）：headless bot-aware model resolver；flag off 行為完全不變。 */
+  botRouterEnabled?: boolean;
+  configPath?: string;
+  credentialsPath?: string;
+  modelCatalogCachePath?: string;
+  providerCenterEnv?: Record<string, string | undefined>;
 }
 
 export interface StartVideoOptions {
@@ -112,6 +128,7 @@ export class VideoPipelineEngine {
   readonly recordToCatalog: boolean;
   readonly keyframeWidth: number;
   readonly keyframeHeight: number;
+  readonly botRouterConfig: HeadlessBotRouterConfig;
 
   constructor(options: VideoPipelineOptions = {}) {
     this.workspace =
@@ -135,6 +152,17 @@ export class VideoPipelineEngine {
     this.recordToCatalog = options.recordToCatalog !== false;
     this.keyframeWidth = options.keyframeWidth ?? 1080;
     this.keyframeHeight = options.keyframeHeight ?? 1920;
+    this.botRouterConfig = {
+      ...(options.botRouterEnabled !== undefined ? { botRouterEnabled: options.botRouterEnabled } : {}),
+      ...(options.configPath ? { configPath: options.configPath } : {}),
+      ...(options.credentialsPath ? { credentialsPath: options.credentialsPath } : {}),
+      ...(options.modelCatalogCachePath ? { modelCatalogCachePath: options.modelCatalogCachePath } : {}),
+      ...(options.providerCenterEnv ? { providerCenterEnv: options.providerCenterEnv } : {}),
+    };
+  }
+
+  private isHeadlessBotEnabled(): boolean {
+    return isHeadlessBotRouterEnabled(this.botRouterConfig);
   }
 
   private campaignDir(tenantId: string, brandId: string, campaignId: string): string {
@@ -151,8 +179,41 @@ export class VideoPipelineEngine {
   /**
    * 單一 resolver 收口（SSOT §9.2）：video-director / brief-auditor / vlm-visual-qa
    * 各以自己的 model_binding 執行；modelOverride（測試注入）優先。
+   * Phase 2B（flag on）：改走同一個 bot resolver（execute/review；D10 專案覆寫），
+   * 不讀全域 alias，modelOverride 不再繞過 bot 解析（確保實際模型 = ResolvedBotModel）。
    */
-  private resolveRoleModel(roleRef: string, tenantId: string): ReturnType<typeof resolveBinding> {
+  private resolveRoleModel(
+    roleRef: string,
+    tenantId: string,
+    context: {
+      brandId?: string;
+      campaignId?: string;
+      stageId?: string;
+      skills?: readonly string[];
+    } = {},
+  ): EngineResolvedRoleModel {
+    if (this.isHeadlessBotEnabled()) {
+      const purpose = roleRef.startsWith("reviewers/") ? "review" : "execute";
+      return resolveHeadlessRoleModel({
+        tenantId,
+        roleRef,
+        purpose,
+        registryDir: this.registryDir,
+        tenantDir: this.workspace.tenantDir(tenantId),
+        mktConfig: this.mktConfig,
+        ...(context.brandId && context.campaignId
+          ? {
+              project: {
+                brandId: context.brandId,
+                campaignId: context.campaignId,
+                stageId: context.stageId ?? null,
+              },
+            }
+          : {}),
+        ...(context.skills ? { skills: context.skills } : {}),
+        providerOptions: headlessProviderOptions(this.botRouterConfig),
+      });
+    }
     if (this.modelOverride) {
       return {
         model: this.modelOverride,
@@ -202,7 +263,11 @@ export class VideoPipelineEngine {
   }
 
   private composeRoleSkills(roleRef: string, overrideSkills: string[] | undefined, tenantId: string) {
-    const profile = loadRoleProfile(this.registryDir, roleRef);
+    const profile = loadRoleProfile(
+      this.registryDir,
+      roleRef,
+      this.isHeadlessBotEnabled() ? this.workspace.tenantDir(tenantId) : undefined,
+    );
     const names = overrideSkills?.length ? overrideSkills : profile.skills ?? [];
     return composeSkills({
       tenantDir: this.workspace.tenantDir(tenantId),
@@ -290,12 +355,23 @@ export class VideoPipelineEngine {
     const rules = this.workspace.loadGateRules(state.tenant_id, state.brand_id);
     const brandNonNegotiables = buildBrandNonNegotiables(brand, rules);
     const schema = loadSchemaFile(this.registryDir, "video_narrative.schema.json");
-    const roleOverlay = loadRoleOverlay(this.registryDir, "video-director");
+    const tenantDir = this.workspace.tenantDir(state.tenant_id);
+    const overlayTenantDir = this.isHeadlessBotEnabled() ? tenantDir : undefined;
+    const roleOverlay = loadRoleOverlay(this.registryDir, "video-director", overlayTenantDir);
     const composed = this.composeRoleSkills("video-director", ["video"], state.tenant_id);
-    const checkerOverlay = loadRoleOverlay(this.registryDir, "reviewers/brief-auditor");
+    const checkerOverlay = loadRoleOverlay(
+      this.registryDir,
+      "reviewers/brief-auditor",
+      overlayTenantDir,
+    );
     const checkerSkills = this.composeRoleSkills("reviewers/brief-auditor", ["image"], state.tenant_id);
     const reviewSchema = loadSchemaFile(this.registryDir, "review_verdict.schema.json");
-    const makerModelInfo = this.resolveRoleModel("video-director", state.tenant_id);
+    const makerModelInfo = this.resolveRoleModel("video-director", state.tenant_id, {
+      brandId: state.brand_id,
+      campaignId: state.campaign_id,
+      stageId: "VIDEO_GATE_V1",
+      skills: ["video"],
+    });
     const breakerConfig: CircuitBreakerConfig = {
       maxTurns: tenant.default_budget?.max_turns ?? 8,
       maxTokens: tenant.default_budget?.max_tokens ?? 150000,
@@ -355,11 +431,15 @@ export class VideoPipelineEngine {
         cached_tokens: run.circuit.cachedTokens,
         output_tokens: run.circuit.outputTokens,
         estimated_usd: run.circuit.estimatedUsd,
+        ...(isHeadlessResolvedRoleModel(makerModelInfo)
+          ? headlessUsageFields(makerModelInfo, run, this.pricing)
+          : {}),
       });
       trace.log({
         run_id: `${state.campaign_id}:video:v1:maker:${attempt}:${Date.now()}`,
         role_id: "video-director",
         model: makerModelInfo.label,
+        ...headlessTraceFields(makerModelInfo),
         skill_hashes: composed.hashes,
         input_hashes: {},
         turns: run.turns,
@@ -381,7 +461,12 @@ export class VideoPipelineEngine {
       sandbox.writeJson(artifactRel, narrative);
       const narrativeHash = sandbox.sha256(sandbox.readText(artifactRel));
       // Checker 使用自己的 model_binding，不得沿用 maker 模型（SSOT §9.2）。
-      const checkerModelInfo = this.resolveRoleModel("reviewers/brief-auditor", state.tenant_id);
+      const checkerModelInfo = this.resolveRoleModel("reviewers/brief-auditor", state.tenant_id, {
+        brandId: state.brand_id,
+        campaignId: state.campaign_id,
+        stageId: "VIDEO_GATE_V1",
+        skills: ["image"],
+      });
       const checker = await runCheckerGate({
         sandbox,
         roleId: "reviewers/brief-auditor",
@@ -409,11 +494,15 @@ export class VideoPipelineEngine {
         cached_tokens: checker.run.circuit.cachedTokens,
         output_tokens: checker.run.circuit.outputTokens,
         estimated_usd: checker.run.circuit.estimatedUsd,
+        ...(isHeadlessResolvedRoleModel(checkerModelInfo)
+          ? headlessUsageFields(checkerModelInfo, checker.run, this.pricing)
+          : {}),
       });
       trace.log({
         run_id: `${state.campaign_id}:video:v1:checker:${attempt}:${Date.now()}`,
         role_id: "reviewers/brief-auditor",
         model: checkerModelInfo.label,
+        ...headlessTraceFields(checkerModelInfo),
         skill_hashes: checkerSkills.hashes,
         input_hashes: { [artifactRel]: narrativeHash },
         turns: checker.run.turns,
@@ -457,17 +546,42 @@ export class VideoPipelineEngine {
     const rules = this.workspace.loadGateRules(state.tenant_id, state.brand_id);
     const brandNonNegotiables = buildBrandNonNegotiables(brand, rules);
     const schema = loadSchemaFile(this.registryDir, "video_storyboard.schema.json");
-    const roleOverlay = loadRoleOverlay(this.registryDir, "video-director");
+    const tenantDir = this.workspace.tenantDir(state.tenant_id);
+    const overlayTenantDir = this.isHeadlessBotEnabled() ? tenantDir : undefined;
+    const roleOverlay = loadRoleOverlay(this.registryDir, "video-director", overlayTenantDir);
     const composed = this.composeRoleSkills("video-director", ["video"], state.tenant_id);
-    const checkerOverlay = loadRoleOverlay(this.registryDir, "reviewers/brief-auditor");
+    const checkerOverlay = loadRoleOverlay(
+      this.registryDir,
+      "reviewers/brief-auditor",
+      overlayTenantDir,
+    );
     const checkerSkills = this.composeRoleSkills("reviewers/brief-auditor", ["image"], state.tenant_id);
-    const vlmOverlay = loadRoleOverlay(this.registryDir, "reviewers/vlm-visual-qa");
+    const vlmOverlay = loadRoleOverlay(
+      this.registryDir,
+      "reviewers/vlm-visual-qa",
+      overlayTenantDir,
+    );
     const vlmSkills = this.composeRoleSkills("reviewers/vlm-visual-qa", ["image"], state.tenant_id);
     const reviewSchema = loadSchemaFile(this.registryDir, "review_verdict.schema.json");
     const qaSchema = loadSchemaFile(this.registryDir, "visual_qa_verdict.schema.json");
-    const makerModelInfo = this.resolveRoleModel("video-director", state.tenant_id);
-    const checkerModelInfo = this.resolveRoleModel("reviewers/brief-auditor", state.tenant_id);
-    const vlmModelInfo = this.resolveRoleModel("reviewers/vlm-visual-qa", state.tenant_id);
+    const makerModelInfo = this.resolveRoleModel("video-director", state.tenant_id, {
+      brandId: state.brand_id,
+      campaignId: state.campaign_id,
+      stageId: "VIDEO_GATE_V2",
+      skills: ["video"],
+    });
+    const checkerModelInfo = this.resolveRoleModel("reviewers/brief-auditor", state.tenant_id, {
+      brandId: state.brand_id,
+      campaignId: state.campaign_id,
+      stageId: "VIDEO_GATE_V2",
+      skills: ["image"],
+    });
+    const vlmModelInfo = this.resolveRoleModel("reviewers/vlm-visual-qa", state.tenant_id, {
+      brandId: state.brand_id,
+      campaignId: state.campaign_id,
+      stageId: "VIDEO_GATE_V2",
+      skills: ["image"],
+    });
     const breakerConfig: CircuitBreakerConfig = {
       maxTurns: tenant.default_budget?.max_turns ?? 8,
       maxTokens: tenant.default_budget?.max_tokens ?? 150000,
@@ -530,11 +644,15 @@ export class VideoPipelineEngine {
       cached_tokens: run.circuit.cachedTokens,
       output_tokens: run.circuit.outputTokens,
       estimated_usd: run.circuit.estimatedUsd,
+      ...(isHeadlessResolvedRoleModel(makerModelInfo)
+        ? headlessUsageFields(makerModelInfo, run, this.pricing)
+        : {}),
     });
     trace.log({
       run_id: `${state.campaign_id}:video:v2:maker:${Date.now()}`,
       role_id: "video-director",
       model: makerModelInfo.label,
+      ...headlessTraceFields(makerModelInfo),
       skill_hashes: composed.hashes,
       input_hashes: {},
       turns: run.turns,
@@ -584,11 +702,15 @@ export class VideoPipelineEngine {
       cached_tokens: checker.run.circuit.cachedTokens,
       output_tokens: checker.run.circuit.outputTokens,
       estimated_usd: checker.run.circuit.estimatedUsd,
+      ...(isHeadlessResolvedRoleModel(checkerModelInfo)
+        ? headlessUsageFields(checkerModelInfo, checker.run, this.pricing)
+        : {}),
     });
     trace.log({
       run_id: `${state.campaign_id}:video:v2:checker:${Date.now()}`,
       role_id: "reviewers/brief-auditor",
       model: checkerModelInfo.label,
+      ...headlessTraceFields(checkerModelInfo),
       skill_hashes: checkerSkills.hashes,
       input_hashes: { [artifactRel]: storyboardHash },
       turns: checker.run.turns,
@@ -694,11 +816,15 @@ export class VideoPipelineEngine {
           cached_tokens: qa.run.circuit.cachedTokens,
           output_tokens: qa.run.circuit.outputTokens,
           estimated_usd: qa.run.circuit.estimatedUsd,
+          ...(isHeadlessResolvedRoleModel(vlmModelInfo)
+            ? headlessUsageFields(vlmModelInfo, qa.run, this.pricing)
+            : {}),
         });
         trace.log({
           run_id: `${state.campaign_id}:video:vlm:${shotId}:${frame.kind}:${Date.now()}`,
           role_id: "reviewers/vlm-visual-qa",
           model: vlmModelInfo.label,
+          ...headlessTraceFields(vlmModelInfo),
           skill_hashes: vlmSkills.hashes,
           input_hashes: { [relPath]: fileHash },
           turns: qa.run.turns,

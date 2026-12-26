@@ -310,7 +310,16 @@ export function createUiApp(options: UiServerOptions = {}): Hono {
   const workspace = new Workspace(tenantsRoot, registryDir);
   const engine =
     options.engine ??
-    new CampaignEngine({ tenantsRoot, registryDir, recordToCatalog: true });
+    new CampaignEngine({
+      tenantsRoot,
+      registryDir,
+      recordToCatalog: true,
+      ...(options.botRouterEnabled !== undefined ? { botRouterEnabled: options.botRouterEnabled } : {}),
+      ...(options.configPath ? { configPath: options.configPath } : {}),
+      ...(options.credentialsPath ? { credentialsPath: options.credentialsPath } : {}),
+      ...(options.modelCatalogCachePath ? { modelCatalogCachePath: options.modelCatalogCachePath } : {}),
+      ...(options.providerCenterEnv ? { providerCenterEnv: options.providerCenterEnv } : {}),
+    });
   const runManager =
     options.runManager ??
     new RunManager({
@@ -318,6 +327,11 @@ export function createUiApp(options: UiServerOptions = {}): Hono {
       registryDir,
       engineFactory: options.engineFactory,
       homeSkillsDir: options.homeSkillsDir,
+      ...(options.botRouterEnabled !== undefined ? { botRouterEnabled: options.botRouterEnabled } : {}),
+      ...(options.configPath ? { configPath: options.configPath } : {}),
+      ...(options.credentialsPath ? { credentialsPath: options.credentialsPath } : {}),
+      ...(options.modelCatalogCachePath ? { modelCatalogCachePath: options.modelCatalogCachePath } : {}),
+      ...(options.providerCenterEnv ? { providerCenterEnv: options.providerCenterEnv } : {}),
     });
   const apiDeps: ApiDeps = {
     get tenantsRoot() {

@@ -5,6 +5,14 @@ import type { StreamFn } from "@mariozechner/pi-agent-core";
 import type { Model } from "@mariozechner/pi-ai";
 import { loadMktConfig, defaultMangoPiDir, type MktConfig } from "../runtime/agent-factory";
 import { resolveBindingThinking, resolveRoleModelBinding } from "../runtime/model-binding";
+import {
+  HeadlessBotModelError,
+  headlessProviderOptions,
+  isHeadlessBotRouterEnabled,
+  resolveHeadlessRoleModel,
+  type HeadlessBotRouterConfig,
+  type HeadlessResolvedRoleModel,
+} from "../runtime/bot-headless";
 import { SandboxFs } from "../runtime/sandbox-fs";
 import { createContractState, createContractTools } from "../runtime/contract-tool";
 import { runIsolatedRole } from "../runtime/agent-factory";
@@ -63,6 +71,16 @@ export interface EvalReport {
   passedCases: number;
   passRate: number;
   results: EvalCaseResult[];
+  /** Phase 2B（flag MANGO_BOT_ROUTER=1）additive：實際執行的 ResolvedBotModel 與 digests。 */
+  model?: string;
+  bot_id?: string;
+  purpose?: string;
+  model_source?: string;
+  effective_bot_digest?: string;
+  resolved_model_digest?: string;
+  project_config_digest?: string;
+  role_execution_context_digest?: string;
+  policy_digest?: string;
 }
 
 export type AssertionJudge = (
@@ -83,6 +101,14 @@ export interface EvalRunnerOptions {
   timeoutMs?: number;
   /** 租戶目錄（讀 effective role profile 的 tenant override 用；選填）。 */
   tenantDir?: string;
+  /** Phase 2B（flag on）：bot resolver 的 tenant（省略時由 tenantDir 推導）。 */
+  tenantId?: string;
+  /** Phase 2B（flag MANGO_BOT_ROUTER）：headless bot-aware model resolver；flag off 行為完全不變。 */
+  botRouterEnabled?: boolean;
+  configPath?: string;
+  credentialsPath?: string;
+  modelCatalogCachePath?: string;
+  providerCenterEnv?: Record<string, string | undefined>;
 }
 
 const EVAL_CONTRACT_SCHEMA = {
@@ -236,9 +262,48 @@ async function checkAssertion(
 export async function runEvalFile(options: EvalRunnerOptions): Promise<EvalReport> {
   const registryDir = options.registryDir ?? defaultRegistryDir();
   const mktConfig = options.mktConfig ?? loadMktConfig();
+  const botRouterConfig: HeadlessBotRouterConfig = {
+    ...(options.botRouterEnabled !== undefined ? { botRouterEnabled: options.botRouterEnabled } : {}),
+    ...(options.configPath ? { configPath: options.configPath } : {}),
+    ...(options.credentialsPath ? { credentialsPath: options.credentialsPath } : {}),
+    ...(options.modelCatalogCachePath ? { modelCatalogCachePath: options.modelCatalogCachePath } : {}),
+    ...(options.providerCenterEnv ? { providerCenterEnv: options.providerCenterEnv } : {}),
+  };
   let model = options.model;
   let thinking: ReturnType<typeof resolveBindingThinking> = "off";
-  if (!model) {
+  let headlessInfo: HeadlessResolvedRoleModel | null = null;
+  if (isHeadlessBotRouterEnabled(botRouterConfig)) {
+    // Phase 2B（flag on）：eval 以角色身分執行 → 同一個 bot resolver（execute/review），
+    // 不讀全域 alias；projection drift／pending_rebuild／無效 override 一律 fail closed。
+    const tenantDir = options.tenantDir;
+    const tenantId =
+      options.tenantId ?? (tenantDir ? path.basename(path.resolve(tenantDir)) : undefined);
+    const purpose = options.roleId.startsWith("reviewers/") ? "review" : "execute";
+    if (!tenantDir || !tenantId) {
+      throw new HeadlessBotModelError({
+        code: "BOT_UNAVAILABLE",
+        detailCode: "TENANT_CONTEXT_REQUIRED",
+        purpose,
+        message:
+          "eval headless bot resolver 需要 tenantDir 與 tenantId（MANGO_BOT_ROUTER=1）；未呼叫模型。",
+      });
+    }
+    const profileForModel = loadRoleProfile(registryDir, options.roleId, tenantDir);
+    const skills = profileForModel.skills?.length ? profileForModel.skills : [];
+    const resolved = resolveHeadlessRoleModel({
+      tenantId,
+      roleRef: options.roleId,
+      purpose,
+      registryDir,
+      tenantDir,
+      mktConfig,
+      skills,
+      providerOptions: headlessProviderOptions(botRouterConfig),
+    });
+    headlessInfo = resolved;
+    model = resolved.model;
+    thinking = resolved.thinking;
+  } else if (!model) {
     // eval 以角色身分執行：一律走角色自己的明確 model_binding（SSOT §9.2）。
     const profile = loadRoleProfile(registryDir, options.roleId, options.tenantDir);
     const resolved = resolveRoleModelBinding(options.roleId, profile, mktConfig);
@@ -252,15 +317,18 @@ export async function runEvalFile(options: EvalRunnerOptions): Promise<EvalRepor
   }
   const { evalFile } = loadEvalFile(options.evalFile);
 
+  const evalTenantDir = isHeadlessBotRouterEnabled(botRouterConfig)
+    ? options.tenantDir
+    : undefined;
   let roleOverlay = `# Role Overlay — Eval Role\n\n角色：${options.roleId}\n請專業地完成評測題目。`;
   try {
-    roleOverlay = loadRoleOverlay(registryDir, options.roleId);
+    roleOverlay = loadRoleOverlay(registryDir, options.roleId, evalTenantDir);
   } catch {
     // fallback overlay
   }
   let skillMethodology = "（未掛載 skill）";
   try {
-    const profile = loadRoleProfile(registryDir, options.roleId);
+    const profile = loadRoleProfile(registryDir, options.roleId, evalTenantDir);
     const names = profile.skills?.length ? profile.skills : [];
     if (names.length > 0) {
       const composed = composeSkills({
@@ -354,6 +422,19 @@ export async function runEvalFile(options: EvalRunnerOptions): Promise<EvalRepor
     passedCases,
     passRate: totalCases > 0 ? passedCases / totalCases : 0,
     results,
+    ...(headlessInfo
+      ? {
+          model: headlessInfo.label,
+          bot_id: headlessInfo.resolved.bot_id,
+          purpose: headlessInfo.resolved.purpose,
+          model_source: headlessInfo.resolved.model_source,
+          effective_bot_digest: headlessInfo.resolved.effective_bot_digest,
+          resolved_model_digest: headlessInfo.resolved.resolved_model_digest,
+          project_config_digest: headlessInfo.resolved.project_config_digest,
+          role_execution_context_digest: headlessInfo.usage.role_execution_context_digest,
+          policy_digest: headlessInfo.usage.policy_digest,
+        }
+      : {}),
   };
 }
 

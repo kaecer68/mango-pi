@@ -32,6 +32,12 @@ export interface RunManagerOptions {
   registryDir: string;
   engineFactory?: RunEngineFactory;
   homeSkillsDir?: string;
+  /** Phase 2B：傳給預設 engineFactory（flag on 的 headless bot resolver）；flag off 不影響舊行為。 */
+  botRouterEnabled?: boolean;
+  configPath?: string;
+  credentialsPath?: string;
+  modelCatalogCachePath?: string;
+  providerCenterEnv?: Record<string, string | undefined>;
 }
 
 export type RunEmitInput = {
@@ -161,6 +167,13 @@ export class RunManager {
   readonly registryDir: string;
   readonly engineFactory?: RunEngineFactory;
   readonly homeSkillsDir?: string;
+  private readonly botRouterOptions: {
+    botRouterEnabled?: boolean;
+    configPath?: string;
+    credentialsPath?: string;
+    modelCatalogCachePath?: string;
+    providerCenterEnv?: Record<string, string | undefined>;
+  };
   private readonly active = new Map<string, ActiveRun>();
   private readonly activeByCampaign = new Map<string, string>();
 
@@ -169,6 +182,13 @@ export class RunManager {
     this.registryDir = options.registryDir;
     this.engineFactory = options.engineFactory;
     this.homeSkillsDir = options.homeSkillsDir;
+    this.botRouterOptions = {
+      ...(options.botRouterEnabled !== undefined ? { botRouterEnabled: options.botRouterEnabled } : {}),
+      ...(options.configPath ? { configPath: options.configPath } : {}),
+      ...(options.credentialsPath ? { credentialsPath: options.credentialsPath } : {}),
+      ...(options.modelCatalogCachePath ? { modelCatalogCachePath: options.modelCatalogCachePath } : {}),
+      ...(options.providerCenterEnv ? { providerCenterEnv: options.providerCenterEnv } : {}),
+    };
   }
 
   campaignDir(tenantId: string, brandId: string, campaignId: string): string {
@@ -630,6 +650,7 @@ export class RunManager {
       onEvent: context.onEvent,
       abortSignal: context.abortSignal,
       imageAdapter: resolveImageAdapter(),
+      ...this.botRouterOptions,
     });
   }
 }

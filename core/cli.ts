@@ -33,6 +33,7 @@ import {
   writeRuleProposalsFile,
 } from "./gates/learning-promoter";
 import { runEvalFile } from "./eval/eval-runner";
+import { isHeadlessBotRouterEnabled } from "./runtime/bot-headless";
 import { loadLocalEnv } from "./runtime/env-loader";
 import { resolveImageAdapter } from "../adapters/image/resolver";
 import { defaultMangoPiDir } from "./runtime/agent-factory";
@@ -796,10 +797,19 @@ async function main(): Promise<void> {
     .option("--brand <brand>", "品牌 ID")
     .option("--out <path>", "可選：寫出 EvalReport JSON")
     .action(async (opts: { role: string; evalFile: string; tenant?: string; brand?: string; out?: string }) => {
+      // Phase 2B（flag on）：eval bot resolver 需要 tenant context；flag off 時不改變舊行為。
+      const headlessTenantContext =
+        opts.tenant && isHeadlessBotRouterEnabled({})
+          ? {
+              tenantId: opts.tenant,
+              tenantDir: path.join(tenantsRoot({}), opts.tenant),
+            }
+          : {};
       const report = await runEvalFile({
         roleId: opts.role,
         evalFile: opts.evalFile,
         registryDir: defaultRegistryDir(),
+        ...headlessTenantContext,
       });
       if (opts.out) {
         fs.mkdirSync(path.dirname(path.resolve(opts.out)), { recursive: true });
