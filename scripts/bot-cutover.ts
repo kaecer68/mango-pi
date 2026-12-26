@@ -9,7 +9,7 @@
  *     drain   → --confirm-cutover + env MANGO_BOT_CUTOVER_CONFIRM=1
  *     reverse → --confirm-reverse + env MANGO_BOT_CUTOVER_CONFIRM=1
  * - 不呼叫任何 provider、不輸出任何憑證；destructive 範圍由 --tenants-root / --registry-dir 決定。
- * - 本 script 從未對真實 tenant 執行；測試只用 temp dir。
+ * - 測試只用 temp dir；真實執行必須依 docs/ROLE-AGENT-BOT-CUTOVER-RUNBOOK.md 的 gates 與明確批准（2026-12-26 已對 self-portfolio 執行一次 cutover）。
  *
  * 用法：
  *   tsx scripts/bot-cutover.ts status  --tenants-root <dir> --registry-dir <dir> [--config <file>]

@@ -1,7 +1,7 @@
 # MANGO-PI — Role Agent Bot Authority Cutover Runbook（Phase 2C）
 
-> 狀態：**設計與實作已通過 fresh review（v4 APPROVE，限設計／實作）；尚未對任何真實 tenant 執行 cutover 或 reverse。**
-> 本文件是操作程序，不宣稱真實 cutover 已發生。真實操作前必須完成第 2 節全部 gates 並取得業主明確批准。
+> 狀態：**設計與實作已通過 fresh review（v4 APPROVE；H1/H9/CLI typecheck/runbook gates 已完成）。2026-12-26 已對真實 tenant `self-portfolio` 執行 cutover；reverse 尚未執行。**
+> 本文件是操作程序。2026-12-26 已實際執行一次 cutover（詳見第 9 節實績），操作前仍必須完成第 2 節全部 gates 並取得業主明確批准。
 > SSOT：`docs/CONSTITUTION-SSOT.md` §12、`docs/ROLE-AGENT-BOT-DECISIONS.md`、`docs/ROLE-AGENT-BOT-REDESIGN-PROPOSAL.md` §12。
 
 ---
@@ -14,7 +14,7 @@
    - cutover 後回滾唯一合法方式是第 8 節 **explicit reverse**（停寫→備份恢復→驗證→稽核）。
 3. **不得自動 reverse、不得自動重試付費 job、不得手改 state／audit**。
 4. 全程不得輸出 credentials／token／API key；本 runbook 所有指令不印出任何憑證。
-5. 所有說明與操作必須區分「已實測（temp/staging）」與「真實 tenant 尚未執行」。
+5. 所有說明與操作必須區分「已實測（temp/staging）」與「真實 tenant 已執行／未執行」；目前真實 `self-portfolio` cutover 已執行（2026-12-26），reverse 未執行。
 
 ---
 
@@ -307,4 +307,21 @@ MANGO_BOT_CUTOVER_CONFIRM=1 npx tsx scripts/bot-cutover.ts reverse \
 | Reverse | `MANGO_BOT_CUTOVER_CONFIRM=1 tsx scripts/bot-cutover.ts reverse --tenants-root ... --registry-dir ... --config ... --confirm-reverse [--discard-cutover-changes] [--backup-dir ...] [--operator ...]` |
 | Seed（reverse post-seed 失敗後人工重跑） | `tsx scripts/seed-bot-projections.ts --tenants-root ... --registry-dir ... --config ...` |
 
-> 再次提醒：本 runbook 不表示已對真實 tenant 執行任何操作；所有真實操作必須先通過第 2 節 gates 與業主明確批准。
+> 再次提醒：任何真實操作必須先通過第 2 節 gates 與業主明確批准；下方紀錄是已完成的一次歷史實績。
+
+---
+
+## 9. 執行實績（2026-12-26）
+
+- Tenant：`self-portfolio`（`/Users/kaecer/workspace-1/mango-pi-clients`）
+- 前置：已備份 clients 至 `/tmp/mango-mpi-clients-backup-*`；real derived projection seed `tenant_written=2, verified=true`；preflight `check ok:true`（15 bots、0 in-flight、0 needs_reconcile、0 legacy pending）。
+- 候選程式碼：commit `9840f9a`（H1/H9/CLI typecheck/runbook；CI `51971382217` success）；staging 完整演練成功（cutoff→drain→apply→reverse）。
+- Maintenance：先停止舊 UI server（舊 process 早於 Phase2C 程式碼）。
+- cutover epoch：`ef4a7cce-c82d-422b-b60b-dc79da5b0cf8`
+- drain：0 jobs
+- apply：`cutover_2026-12-26t16-42-04-787z_bfbe69c5`
+- 備份：`.bot-cutover/backups/cutover_2026-12-26t16-42-04-787z_bfbe69c5`
+- manifest SHA256：`69b50cd02e1fd7337c3c6138a01f787c406873d5203efe60fa20785329670040`
+- 稽核：`/Users/kaecer/workspace-1/mango-pi-clients/.bot-cutover/audit.jsonl`
+- 驗證：`status` mode=`cutover`、valid=`true`；以候選程式碼重啟 UI server（127.0.0.1:4310），`GET /api/bots?tenant=self-portfolio` 回 15 bots；未呼叫 provider。
+- reverse：**尚未執行**（僅保留 explicit reverse 能力）。
