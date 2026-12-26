@@ -44,17 +44,18 @@ import { buildProviderCenterSnapshot, updateModelSlots } from "../../core/runtim
 import { writeAssistantModelWithProjection } from "../../core/runtime/bot-projection";
 import { isBotRouterEnabled } from "../../shared/feature-flags";
 import type { BotModelResolution } from "../../shared/bot-types";
-import { resolveBotModel } from "../../core/runtime/bot-model";
 import {
   BotRouterError,
   buildBotPurposeModelsView,
   buildBotRouterActor,
   buildHarnessBotView,
-  isBotBudgetExhausted,
+  readBotBudgetGuardState,
   resolveBotRouterTarget,
   roleIdProjectionForBot,
   type BotRouterActor,
+  type BotRouterScopedRole,
 } from "../../core/runtime/bot-router-context";
+import { HarnessResponderError } from "../../core/runtime/harness-responder";
 import type { HarnessV2BotView } from "../../shared/types";
 import { normalizeModelBinding } from "../../shared/model-binding";
 import { loadEffectivePipeline, loadEffectiveRoleProfile } from "../../core/engine/override-resolver";
@@ -90,6 +91,7 @@ import {
   pickString,
   readJsonBody,
   requireString,
+  sanitizeErrorMessage,
   stringArray,
   validateRoleRef,
   writeJsonAtomic,
@@ -546,15 +548,20 @@ function profileSummaries(
   actor?: BotRouterActor | null,
 ) {
   const enforceBot = Boolean(actor && actor.actor_class !== "legacy_workspace");
-  return availableAssistantProfiles(scope, assistantRegistryFor(deps))
-    .filter((profile) => !enforceBot || actor!.bot.config.profiles.includes(profile.id))
-    .map((profile) => ({
-      id: profile.id,
-      name: profile.name,
-      description: profile.description,
-      profile_revision: profile.profile_revision,
-      priority: profile.priority,
-    }));
+  const allAvailable = availableAssistantProfiles(scope, assistantRegistryFor(deps));
+  // A15 / P1-5：bot profiles 保序，auto 選序與 available_profiles 都跟隨 bot 宣告順序。
+  const ordered = enforceBot
+    ? actor!.bot.config.profiles
+        .map((id) => allAvailable.find((profile) => profile.id === id))
+        .filter((profile): profile is NonNullable<typeof profile> => Boolean(profile))
+    : allAvailable;
+  return ordered.map((profile) => ({
+    id: profile.id,
+    name: profile.name,
+    description: profile.description,
+    profile_revision: profile.profile_revision,
+    priority: profile.priority,
+  }));
 }
 
 function resolveScopeForRequest(
@@ -738,8 +745,12 @@ function readBotIdPresence(source: Record<string, unknown> | Record<string, stri
   return { present: false, value: undefined };
 }
 
-/** proposal §5.1(3)：新 bot API 的無 role_ref bot 不可在 team / verify / campaign 運作。 */
-const BOT_ROLE_REQUIRED_PAGES = new Set(["team", "verify", "campaign"]);
+/**
+ * proposal §5.1(3)：新 bot API 的無 role_ref bot（workspace-assistant / orchestrator）
+ * 只能在 Layer 0 允許 workspace actor 的頁面運作（deny-first allowlist）。
+ * legacy_workspace 映射不套此限制（§5.1(6)，保留舊 v2 頁面資格）。
+ */
+const BOT_WORKSPACE_SINGLETON_ALLOWED_PAGES = new Set(["home", "workflow", "setup"]);
 
 interface PreparedBotRouterRequest {
   scope: ResolvedHarnessScope;
@@ -774,6 +785,7 @@ function prepareBotRouterRequest(
       tenantDir,
       botId: presence.value,
       legacy: !explicit,
+      ...(deps.configPath ? { configPath: deps.configPath } : {}),
     });
   } catch (error) {
     if (error instanceof BotRouterError) botRouterApiError(error);
@@ -830,10 +842,10 @@ function prepareBotRouterRequest(
         );
       }
     } else {
-      if (BOT_ROLE_REQUIRED_PAGES.has(scope.page)) {
+      if (!BOT_WORKSPACE_SINGLETON_ALLOWED_PAGES.has(scope.page)) {
         throw apiError(
           409,
-          `bot「${bot.id}」沒有 role_ref，不可在需要角色的頁面（${scope.page}）運作（BOT_ROLE_SCOPE_MISMATCH）。`,
+          `bot「${bot.id}」沒有 role_ref，只允許在 home / workflow / setup 運作（目前 page=${scope.page}；BOT_ROLE_SCOPE_MISMATCH）。`,
           "BOT_ROLE_SCOPE_MISMATCH",
         );
       }
@@ -847,7 +859,10 @@ function prepareBotRouterRequest(
     }
   }
   const providerSnapshot = buildProviderCenterSnapshot(providerCenterOptionsFor(deps));
-  const budgetExhausted = isBotBudgetExhausted({ bot: target.bot, tenantDir: facts.tenantDir ?? null });
+  const budgetState = readBotBudgetGuardState({
+    bot: target.bot,
+    tenantDir: facts.tenantDir ?? null,
+  });
   let actor: BotRouterActor;
   try {
     actor = buildBotRouterActor({
@@ -865,9 +880,10 @@ function prepareBotRouterRequest(
         page: scope.page,
         scopeKey: scope.scopeKey,
       },
+      scopeActorType: scope.actorType,
       providerOptions: providerCenterOptionsFor(deps),
       providerSnapshot,
-      budgetExhausted,
+      budgetState,
     });
   } catch (error) {
     if (error instanceof BotRouterError) botRouterApiError(error);
@@ -879,6 +895,7 @@ function prepareBotRouterRequest(
 function roleExecutionViewFromResolution(
   roleId: string | null,
   resolution: BotModelResolution,
+  botId?: string,
 ): { execution: HarnessRoleExecutionModel; warnings: string[] } {
   if (resolution.available) {
     const model = resolution.model;
@@ -896,6 +913,24 @@ function roleExecutionViewFromResolution(
       warnings: [],
     };
   }
+  // proposal §12.1：unavailable 時 legacy 欄位保留目前選定 binding 的名義投影 + warning；
+  // 實際執行（headless／responder）仍 fail closed，不得拿顯示投影去執行。
+  if (resolution.nominal_binding) {
+    const nominal = resolution.nominal_binding;
+    return {
+      execution: {
+        role_id: roleId,
+        provider: nominal.provider,
+        model: nominal.model,
+        thinking: nominal.thinking,
+        resolved: `${nominal.provider}/${nominal.model}`,
+        source: "role_binding",
+        ...(resolution.model_source ? { model_source: resolution.model_source } : {}),
+        ...(botId ? { bot_id: botId } : {}),
+      },
+      warnings: [resolution.message],
+    };
+  }
   return {
     execution: { role_id: roleId, provider: null, model: null, resolved: null, source: "none" },
     warnings: [resolution.message],
@@ -904,8 +939,8 @@ function roleExecutionViewFromResolution(
 
 /**
  * Phase 2A（flag on）的「角色執行模型」：
- * - explicit role bot：沿用同一個 actor 的 execute/review ResolvedBotModel。
- * - legacy_workspace：依 scope role 解析對應 role bot 的 execute/review（proposal §12.1）。
+ * - explicit role bot：沿用同一個 actor 的 scoped execute/review ResolvedBotModel。
+ * - legacy_workspace：actor 已解析 scope 對應 role bot 的 execute/review（proposal §12.1）。
  * - virtual executor：維持舊 alias fallback（不偽造 bot model binding，§4.2(5)）。
  */
 function roleExecutionModelForBot(
@@ -920,43 +955,20 @@ function roleExecutionModelForBot(
   if (scope.actorType !== "role" || !scope.roleId || !facts.tenantDir) {
     return { execution: null, warnings: [] };
   }
-  const purpose = scope.roleId.startsWith("reviewers/") ? "review" : "execute";
-  if (actor.bot.kind === "role" && actor.bot.role_ref === scope.roleId) {
-    const resolution = purpose === "review" ? actor.review : actor.execute;
-    if (resolution) {
-      return roleExecutionViewFromResolution(scope.roleId, resolution);
-    }
-  }
-  let target;
-  try {
-    target = resolveBotRouterTarget({
-      registryDir: deps.registryDir,
-      tenantDir: facts.tenantDir,
-      botId: `role:${scope.roleId}`,
-      legacy: false,
-    });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+  const scoped: BotRouterScopedRole | null =
+    actor.scoped_role && actor.scoped_role.role_ref === scope.roleId ? actor.scoped_role : null;
+  if (!scoped) {
     return {
       execution: { role_id: scope.roleId, provider: null, model: null, resolved: null, source: "none" },
-      warnings: [`角色執行模型：${message}`],
+      warnings: [`角色執行模型：找不到 scope 角色 ${scope.roleId} 的 bot 執行綁定。`],
     };
   }
-  const resolution = resolveBotModel({
-    tenant: scope.tenant,
-    botId: target.bot.id,
-    purpose,
-    project: {
-      brandId: scope.brand,
-      campaignId: scope.campaignId,
-      stageId: scope.stageId,
-      roleRef: scope.roleId,
-    },
-    registryDir: deps.registryDir,
-    tenantDir: facts.tenantDir,
-    providerOptions: providerCenterOptionsFor(deps),
-  });
-  return roleExecutionViewFromResolution(scope.roleId, resolution);
+  const purpose = scope.roleId.startsWith("reviewers/") ? "review" : "execute";
+  return roleExecutionViewFromResolution(
+    scope.roleId,
+    purpose === "review" ? scoped.review : scoped.execute,
+    scoped.bot_id,
+  );
 }
 
 /**
@@ -1929,6 +1941,11 @@ export function clearPendingProposalsForTests(): void {
   pendingProposals.clear();
 }
 
+/** 測試斷言用：確認 offline／fail closed 路徑沒有新增 pending proposal。 */
+export function pendingProposalCountForTests(): number {
+  return pendingProposals.size;
+}
+
 function storePendingProposal(entry: Omit<PendingProposal, "createdAt">): void {
   while (pendingProposals.size >= MAX_PENDING_PROPOSALS) {
     const oldest = pendingProposals.keys().next().value;
@@ -2454,6 +2471,16 @@ function handleAssetJobError(error: unknown): never {
   throw error;
 }
 
+/** 從 responder 例外取得 provider 已呼叫部分的累積 usage（P1-7 多輪後例外）。 */
+function readCarriedResponderUsage(error: unknown): unknown {
+  if (error instanceof HarnessResponderError && error.usage) return error.usage;
+  if (error && typeof error === "object" && "usage" in error) {
+    const usage = (error as { usage?: unknown }).usage;
+    if (isPlainObject(usage)) return usage;
+  }
+  return undefined;
+}
+
 /** Phase 2A（flag on）context 回應：bot-aware final route + legacy DTO 欄位相容。 */
 function buildFlagOnContextResponse(
   deps: ApiDeps,
@@ -2653,7 +2680,9 @@ async function runFlagOnHarnessChatRequest(
       reply = parsedReply;
       if (record.guard === true) guard = true;
       responderMode = record.responderMode === "offline_rules" ? "offline_rules" : "model";
-      const rawProposal = isPlainObject(record.proposal) ? record.proposal : undefined;
+      // §4.5 / review P1-2：offline_rules（未呼叫模型）不得核發 mutation proposal。
+      const rawProposal =
+        responderMode === "model" && isPlainObject(record.proposal) ? record.proposal : undefined;
       if (rawProposal) {
         const built = tryBuildProposal(deps, routedScope, rawProposal, route);
         if (built.ok) {
@@ -2671,45 +2700,40 @@ async function runFlagOnHarnessChatRequest(
           usageRecorded = true;
         } catch (usageError) {
           usageRecorded = false;
-          const usageMessage = usageError instanceof Error ? usageError.message : String(usageError);
+          const usageMessage = sanitizeErrorMessage(
+            usageError instanceof Error ? usageError.message : String(usageError),
+          );
           errorNote = errorNote ? `${errorNote}；usage 寫入失敗：${usageMessage}` : `usage 寫入失敗：${usageMessage}`;
         }
       }
     } catch (error) {
       // 模型失敗 → 明確繁中錯誤 + offline_rules fallback（與舊路徑相同）。
+      // offline_rules 不得核發 proposal（review P1-2）；provider 已呼叫的部分若有累積 usage 仍須落帳。
       responderMode = "offline_rules";
       const errorMessage = error instanceof Error ? error.message : String(error);
       const guardFallback = runGuard();
       reply = guardFallback.guard ? guardFallback.reply : errorMessage;
       guard = guardFallback.guard === true;
-      if (guardFallback.kind && guardFallback.payload) {
-        const built = tryBuildProposal(
-          deps,
-          routedScope,
-          { kind: guardFallback.kind, payload: guardFallback.payload },
-          route,
-        );
-        if (built.ok) proposal = built.proposal;
-      }
       errorNote = errorMessage;
+      const carriedUsage = readCarriedResponderUsage(error);
+      if (carriedUsage !== undefined) {
+        try {
+          recordHarnessChatUsage(deps, actor, scope, carriedUsage);
+          usageRecorded = true;
+        } catch (usageError) {
+          usageRecorded = false;
+          const usageMessage = sanitizeErrorMessage(
+            usageError instanceof Error ? usageError.message : String(usageError),
+          );
+          errorNote = `${errorNote}；usage 寫入失敗：${usageMessage}`;
+        }
+      }
     }
   } else {
     const decided = runGuard();
     reply = decided.reply;
     guard = decided.guard === true;
-    if (decided.kind && decided.payload) {
-      const built = tryBuildProposal(
-        deps,
-        routedScope,
-        { kind: decided.kind, payload: decided.payload },
-        route,
-      );
-      if (built.ok) {
-        proposal = built.proposal;
-      } else {
-        reply += `（提案已降級為文字建議：${built.reason}）`;
-      }
-    }
+    // offline（無 responder 或 credential 未就緒）只回文字；不建立 proposal／不呼叫 tool。
     if (deps.harnessResponder && !chatModel.credential_ready) {
       // §4.5：chat 可降級 offline_rules，但必須據實回報 responderMode 與原因。
       errorNote = snapshot.assistant_model?.missing_reason ?? "bot 模型金鑰未就緒；未呼叫模型。";

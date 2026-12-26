@@ -138,9 +138,22 @@ export interface HarnessResponderV2Result {
   guard?: boolean;
   proposal?: Record<string, unknown>;
   error?: string;
-  /** Phase 2A：模型實際呼叫的 token usage（僅當 resolved_bot_model 路徑或 provider 有回報）。 */
+  /** Phase 2A：模型實際呼叫的 token／已知成本 usage（未知成本時省略 estimated_usd）。 */
   usage?: HarnessResponderUsage;
   [key: string]: unknown;
+}
+
+/**
+ * responder 在 provider 已呼叫後失敗時攜帶已累積的 usage（P1-7：多輪 tool call 後例外不得遺失成本）。
+ * `usage.estimated_usd` 只在所有已呼叫回合成本皆已知時才存在；否則省略 → DB 寫 NULL/unknown。
+ */
+export class HarnessResponderError extends Error {
+  usage?: HarnessResponderUsage;
+  constructor(message: string, usage?: HarnessResponderUsage) {
+    super(message);
+    this.name = "HarnessResponderError";
+    this.usage = usage;
+  }
 }
 
 export interface HarnessResponderHandle {
@@ -509,33 +522,66 @@ export function createHarnessResponder(
     const maxToolRounds = Math.max(0, config.maxToolRounds ?? 3);
     const usageTotals = { input_tokens: 0, cached_tokens: 0, output_tokens: 0 };
     let usageSeen = false;
+    let costKnown = true;
+    let costUsd = 0;
     const accumulateUsage = (assistant: AssistantMessage): void => {
       const raw = (assistant as unknown as { usage?: Record<string, unknown> }).usage;
-      if (!raw || typeof raw !== "object") return;
+      if (!raw || typeof raw !== "object") {
+        // 這一通已呼叫 provider 但回應完全沒有 usage 物件 → 成本不可知，整體聚合標 unknown
+        // （其他已知回合的 token／成本明細保留，但不得冒充完整總成本；review M1）。
+        usageSeen = true;
+        costKnown = false;
+        return;
+      }
       const num = (value: unknown): number =>
         typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
       usageSeen = true;
       usageTotals.input_tokens += num(raw.input);
       usageTotals.cached_tokens += num(raw.cacheRead);
       usageTotals.output_tokens += num(raw.output);
+      // pi-ai Usage.cost.total 是既有欄位：已知成本必須保留，不得降級成 unknown（review P1-7）。
+      const rawCost = (raw as { cost?: unknown }).cost;
+      const total =
+        rawCost && typeof rawCost === "object"
+          ? (rawCost as Record<string, unknown>).total
+          : undefined;
+      if (typeof total === "number" && Number.isFinite(total) && total >= 0) {
+        costUsd += total;
+      } else {
+        costKnown = false;
+      }
     };
-    const withUsage = (result: HarnessResponderV2Result): HarnessResponderV2Result =>
-      usageSeen ? { ...result, usage: { ...usageTotals } } : result;
+    const currentUsage = (): HarnessResponderUsage | undefined =>
+      usageSeen
+        ? {
+            ...usageTotals,
+            ...(costKnown ? { estimated_usd: costUsd } : {}),
+          }
+        : undefined;
+    const withUsage = (result: HarnessResponderV2Result): HarnessResponderV2Result => {
+      const usage = currentUsage();
+      return usage ? { ...result, usage } : result;
+    };
+    let providerCallInFlight = false;
+    try {
     for (let round = 0; round <= maxToolRounds; round += 1) {
       const context: Context = {
         systemPrompt,
         messages: [...messages],
         ...(tools.length > 0 ? { tools } : {}),
       };
+      providerCallInFlight = true;
       const assistant = await doComplete(model, context, {
         signal,
         apiKey: credential.apiKey,
         maxTokens: model.maxTokens,
       });
+      providerCallInFlight = false;
+      // 先累積 usage（即使 errorMessage 也可能帶 usage），再判斷錯誤。
+      accumulateUsage(assistant);
       if (assistant.errorMessage) {
         throw new Error(sanitizeErrorMessage(assistant.errorMessage));
       }
-      accumulateUsage(assistant);
       const toolCalls = Array.isArray(assistant.content)
         ? assistant.content.filter(
             (block): block is Extract<(typeof assistant.content)[number], { type: "toolCall" }> =>
@@ -627,6 +673,22 @@ export function createHarnessResponder(
           });
         }
       }
+    }
+    } catch (error) {
+      // doComplete 本身 throw：無法證明請求從未送出／未計費 → 本次 attempt 成本 unknown
+      // （已完成的回合仍保留 token 與已知金額明細，但聚合 estimated_usd 不再輸出）。
+      if (providerCallInFlight) {
+        usageSeen = true;
+        costKnown = false;
+      }
+      const usage = currentUsage();
+      if (error instanceof HarnessResponderError) {
+        if (!error.usage && usage) error.usage = usage;
+        throw error;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      if (usage) throw new HarnessResponderError(message, usage);
+      throw error;
     }
     return withUsage({
       reply: "工具呼叫回合超過上限，已停止；請縮小問題範圍後重試。",

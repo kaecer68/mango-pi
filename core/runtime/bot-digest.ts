@@ -301,31 +301,27 @@ export function computeRoleExecutionContextDigest(input: RoleExecutionContextDig
   let effectiveRoleProfile: Record<string, unknown> | null = null;
   let overlaySha: string | null = null;
   if (input.role_ref && input.registryDir) {
-    try {
-      const loaded = loadEffectiveRoleProfile(input.registryDir, input.role_ref, input.tenantDir ?? undefined);
-      const profile = loaded.profile as unknown as Record<string, unknown>;
-      const roleSkills = Array.isArray(profile.skills) ? (profile.skills as unknown[]).filter((s): s is string => typeof s === "string") : [];
-      effectiveRoleProfile = {
-        output_rules: profile.output_rules ?? null,
-        hard_boundaries: profile.hard_boundaries ?? null,
-        persona_settings: profile.persona_settings ?? null,
-        role_skills: roleSkills.map((id) => ({
-          id,
-          content_sha256: skillContentSha256(id, {
-            tenantDir: input.tenantDir,
-            registryDir: input.registryDir,
-          }),
-        })),
-      };
-    } catch {
-      effectiveRoleProfile = null;
-    }
-    try {
-      const overlay = loadEffectiveRoleOverlay(input.registryDir, input.role_ref, input.tenantDir ?? undefined);
-      overlaySha = sha256Text(overlay.overlay);
-    } catch {
-      overlaySha = null;
-    }
+    // fail closed：role profile／role skill 內容／overlay 缺失或無法解析一律抛錯，
+    // 不得吞成 null 讓 route 以空 digest 通過（proposal §4.1；review P1-4）。
+    const loaded = loadEffectiveRoleProfile(input.registryDir, input.role_ref, input.tenantDir ?? undefined);
+    const profile = loaded.profile as unknown as Record<string, unknown>;
+    const roleSkills = Array.isArray(profile.skills)
+      ? (profile.skills as unknown[]).filter((s): s is string => typeof s === "string")
+      : [];
+    effectiveRoleProfile = {
+      output_rules: profile.output_rules ?? null,
+      hard_boundaries: profile.hard_boundaries ?? null,
+      persona_settings: profile.persona_settings ?? null,
+      role_skills: roleSkills.map((id) => ({
+        id,
+        content_sha256: skillContentSha256(id, {
+          tenantDir: input.tenantDir,
+          registryDir: input.registryDir,
+        }),
+      })),
+    };
+    const overlay = loadEffectiveRoleOverlay(input.registryDir, input.role_ref, input.tenantDir ?? undefined);
+    overlaySha = sha256Text(overlay.overlay);
   }
   const knownModules = new Set<string>(ASSISTANT_PROMPT_MODULE_IDS);
   const compiledPromptModules = input.prompt_modules

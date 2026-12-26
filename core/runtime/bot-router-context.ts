@@ -6,11 +6,14 @@
  * - effective_bot_digest / resolved_model_digest / project_config_digest /
  *   role_execution_context_digest / policy_digest（proposal §4.1、§9.2）。
  * - bot 無條件規則的資料輸入（capabilities ceiling、chat model vision、budget）。
+ * - workspace-assistant projection drift fail closed（舊權威 assistant_model vs derived projection）。
  *
- * 本模組不呼叫任何 provider、不寫入任何檔案；只讀 registry / tenant projection。
+ * 本模組不呼叫任何 provider；只讀 registry / tenant projection；budget 查詢使用唯讀 SQLite
+ * 連線（不經 CatalogDb.open，避免 read path 觸發 schema／migration 寫入）。
  */
 import fs from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import type { ProviderCenterSnapshot } from "../../shared/types";
 import type {
   BotEntry,
@@ -21,18 +24,22 @@ import type {
   ResolvedBotModel,
 } from "../../shared/bot-types";
 import type { ProviderCenterOptions } from "./model-catalog";
-import type { AssistantRouterBotContext, BotRouterActorClass } from "./assistant-harness-router";
+import type {
+  AssistantRouterBotBudgetState,
+  AssistantRouterBotContext,
+  BotRouterActorClass,
+} from "./assistant-harness-router";
 import type { HarnessV2BotView } from "../../shared/types";
 import { loadBotEntry } from "./bot-registry";
 import { resolveBotModel } from "./bot-model";
 import { BotIdError, WORKSPACE_ASSISTANT_BOT_ID, parseBotId } from "./bot-id";
 import { loadEffectiveRoleProfile } from "../engine/override-resolver";
+import { verifyWorkspaceAssistantProjection } from "./bot-projection";
 import {
   EMPTY_PROJECT_CONFIG_DIGEST,
   computePolicyDigest,
   computeRoleExecutionContextDigest,
 } from "./bot-digest";
-import { CatalogDb } from "../db/catalog-db";
 
 export const BOT_ROUTER_SCOPE_VERSION = 3 as const;
 
@@ -68,6 +75,18 @@ export interface BotRouterTarget {
   legacy: boolean;
 }
 
+/**
+ * scope 對應 role bot 的 execute/review 解析（explicit role bot 與 legacy_workspace 在 role scope 皆有）。
+ * role_execution_context_digest 供 legacy 指紋納入 scoped role 的 role profile/skill/overlay。
+ */
+export interface BotRouterScopedRole {
+  bot_id: string;
+  role_ref: string;
+  execute: BotModelResolution;
+  review: BotModelResolution;
+  role_execution_context_digest: string;
+}
+
 export interface BotRouterActor {
   target: BotRouterTarget;
   bot_id: string;
@@ -77,6 +96,7 @@ export interface BotRouterActor {
   execute: BotModelResolution | null;
   review: BotModelResolution | null;
   a2a_summary: BotModelResolution;
+  scoped_role: BotRouterScopedRole | null;
   router_bot: AssistantRouterBotContext;
   role_execution_context_digest: string;
   policy_digest: string;
@@ -108,12 +128,15 @@ function ensureActiveBotEntry(entry: BotEntry | undefined, botId: string): Loade
  * 解析要服務請求的 bot。
  * - legacy=true：固定映射 workspace-assistant（actor_class=legacy_workspace）。
  * - legacy=false：必須有合法 botId；未知／不可用／停用一律 fail closed，不 fallback。
+ * - workspace-assistant：每次解析前以舊權威（全域 assistant_model）驗證 derived projection；
+ *   漂移／pending rebuild 一律 409 BOT_UNAVAILABLE，不得默默用 stale 模型（review P1-1）。
  */
 export function resolveBotRouterTarget(input: {
   registryDir: string;
   tenantDir: string | null;
   botId?: unknown;
   legacy: boolean;
+  configPath?: string;
 }): BotRouterTarget {
   if (input.legacy) {
     const entry = loadBotEntry({
@@ -122,6 +145,7 @@ export function resolveBotRouterTarget(input: {
       botId: WORKSPACE_ASSISTANT_BOT_ID,
     });
     const bot = ensureActiveBotEntry(entry, WORKSPACE_ASSISTANT_BOT_ID);
+    verifyWorkspaceProjectionAuthority(bot, input);
     return {
       bot,
       bot_id: WORKSPACE_ASSISTANT_BOT_ID,
@@ -156,9 +180,33 @@ export function resolveBotRouterTarget(input: {
       throw new BotRouterError(404, "BOT_NOT_FOUND", `找不到角色：${bot.role_ref}`);
     }
   }
+  verifyWorkspaceProjectionAuthority(bot, input);
   const actor_class: BotRouterActorClass =
     bot.kind === "role" ? "role" : bot.kind === "orchestrator" ? "orchestrator" : "workspace-assistant";
   return { bot, bot_id: botId, actor_class, legacy: false };
+}
+
+function verifyWorkspaceProjectionAuthority(
+  bot: LoadedBot,
+  input: { registryDir: string; tenantDir: string | null; configPath?: string },
+): void {
+  if (bot.kind !== "workspace-assistant" || !input.tenantDir) return;
+  try {
+    verifyWorkspaceAssistantProjection({
+      registryDir: input.registryDir,
+      tenantDir: input.tenantDir,
+      ...(input.configPath ? { configPath: input.configPath } : {}),
+    });
+  } catch (error) {
+    const raw = error instanceof Error ? error.message : String(error);
+    const detail = raw.includes("不一致") ? "WORKSPACE_PROJECTION_DRIFT" : "WORKSPACE_PROJECTION_INVALID";
+    throw new BotRouterError(
+      409,
+      "BOT_UNAVAILABLE",
+      `workspace-assistant 投影與全域 assistant_model 舊權威不一致（fail closed）：${raw}`,
+      detail,
+    );
+  }
 }
 
 /** §9.2：unavailable 以 reason_code + digests token 納入 fingerprint（不放 provider/model 假值）。 */
@@ -172,9 +220,31 @@ export function resolvedModelDigestToken(resolution: BotModelResolution): string
   ].join(":");
 }
 
+function resolutionProjectDigest(resolution: BotModelResolution): string {
+  if (resolution.available) return resolution.model.project_config_digest;
+  return resolution.project_config_digest || EMPTY_PROJECT_CONFIG_DIGEST;
+}
+
+function roleExecutionContextFailClosed(error: unknown): BotRouterError {
+  if (error instanceof BotRouterError) return error;
+  const raw = error instanceof Error ? error.message : String(error);
+  const code = raw.startsWith("SKILL_CONTENT_MISSING")
+    ? "SKILL_CONTENT_MISSING"
+    : "ROLE_EXECUTION_CONTEXT_INVALID";
+  return new BotRouterError(
+    409,
+    code,
+    `無法建立 role execution context（fail closed）：${raw}`,
+  );
+}
+
 function roleExecutionContextDigestFor(input: {
   tenant: string;
-  bot: LoadedBot;
+  botId: string;
+  roleRef: string | null;
+  purpose: "chat" | "execute" | "review";
+  promptModules: readonly string[];
+  skills: readonly string[];
   scope: BotRouterScopeSnapshot;
   tenantDir: string | null;
   registryDir: string;
@@ -182,53 +252,110 @@ function roleExecutionContextDigestFor(input: {
   try {
     return computeRoleExecutionContextDigest({
       tenant: input.tenant,
-      bot_id: input.bot.id,
-      role_ref: input.bot.role_ref,
-      purpose: "chat",
+      bot_id: input.botId,
+      role_ref: input.roleRef,
+      purpose: input.purpose,
       scope: {
         brand: input.scope.brand,
         campaign: input.scope.campaignId,
         stage: input.scope.stageId,
         mode: input.scope.mode,
       },
-      prompt_modules: input.bot.config.prompt_modules,
-      skills: input.bot.config.skills,
+      prompt_modules: input.promptModules,
+      skills: input.skills,
       tenantDir: input.tenantDir,
       registryDir: input.registryDir,
     });
   } catch (error) {
-    // skill 內容缺失等 → fail closed（不得靜默以空 digest 繼續）。
-    throw new BotRouterError(
-      409,
-      "SKILL_CONTENT_MISSING",
-      `無法建立 role execution context（skill 缺內容，fail closed）：${error instanceof Error ? error.message : String(error)}`,
-    );
+    throw roleExecutionContextFailClosed(error);
   }
 }
 
+const USAGE_UNKNOWN_COST_SQL =
+  "(estimated_usd IS NULL OR COALESCE(cost_unknown, 0) = 1)";
+
 /**
- * D11：bot 每日成本上限（best-effort 呼叫前檢查）。
- * 只讀既有 usage_ledger；DB 不存在或無法讀取時回 false（不建立檔案、不阻擋）。
+ * D11：bot 每日成本上限（best-effort 呼叫前檢查，review P1-8）。
+ * - 只讀既有 usage_ledger（唯讀 SQLite 連線；不建立檔案、不跑 migration）。
+ * - 沒有 DB／沒有 usage：視為 0（within），與 DB 故障分開。
+ * - 當日已知合計達上限 → exhausted；存在未知成本紀錄 → unknown_cost（保守封鎖）；
+ *   DB 損壞／鎖定／查詢失敗 → unavailable（保守封鎖）。不可用 boolean 假裝正常。
  */
-export function isBotBudgetExhausted(input: { bot: LoadedBot; tenantDir: string | null; now?: Date }): boolean {
-  const max = input.bot.config.budget.max_cost_usd_per_day;
-  if (typeof max !== "number" || !Number.isFinite(max) || max <= 0 || !input.tenantDir) return false;
+export function readBotBudgetGuardState(input: {
+  bot: LoadedBot;
+  tenantDir: string | null;
+  now?: Date;
+}): AssistantRouterBotBudgetState {
+  const rawLimit = input.bot.config.budget.max_cost_usd_per_day;
+  if (rawLimit === undefined) return { status: "no_budget" };
+  if (typeof rawLimit !== "number" || !Number.isFinite(rawLimit) || rawLimit <= 0) {
+    return { status: "unavailable", limit_usd: 0, reason: "invalid_limit" };
+  }
+  const limit = rawLimit;
+  if (!input.tenantDir) {
+    return { status: "unavailable", limit_usd: limit, reason: "tenant_dir_missing" };
+  }
   const dbFile = path.join(input.tenantDir, "assets", "catalog.db");
-  if (!fs.existsSync(dbFile)) return false;
+  if (!fs.existsSync(dbFile)) {
+    return { status: "within", limit_usd: limit, known_cost_usd: 0 };
+  }
+  const now = input.now ?? new Date();
+  const dayStart = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()),
+  ).toISOString();
+  let db: DatabaseSync | null = null;
   try {
-    const now = input.now ?? new Date();
-    const dayStart = new Date(
-      Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()),
-    ).toISOString();
-    const db = CatalogDb.open(input.tenantDir);
+    db = new DatabaseSync(dbFile, { readOnly: true });
     try {
-      const cost = db.sumBotEstimatedCostUsdSince({ botId: input.bot.id, sinceIso: dayStart });
-      return cost >= max;
-    } finally {
-      db.close();
+      db.exec("PRAGMA busy_timeout = 2000;");
+    } catch {
+      // 唯讀連線的 busy_timeout 設定失敗不單獨判 failure；後續查詢仍會驗證可讀性。
     }
+    // 與 CatalogDb.summarizeBotUsage() 相同的相容歸屬：journal-backed 以 bot_id 歸屬；
+    // 舊列（bot_id IS NULL）以 role_id projection 對應（role bot → role_ref；
+    // workspace-assistant → workspace-assistant；orchestrator → orchestrator）。
+    // 括號必須把 OR 包起來，否則 AND timestamp 會只綁在第二個條件上（review M2）。
+    const roleProjection = roleIdProjectionForBot(input.bot);
+    const row = db
+      .prepare(
+        `SELECT
+           COALESCE(SUM(CASE WHEN estimated_usd IS NOT NULL AND COALESCE(cost_unknown, 0) = 0 THEN estimated_usd ELSE 0 END), 0) AS known_cost_usd,
+           COALESCE(SUM(CASE WHEN ${USAGE_UNKNOWN_COST_SQL} THEN 1 ELSE 0 END), 0) AS unknown_entries
+         FROM usage_ledger
+         WHERE (bot_id = ? OR (bot_id IS NULL AND role_id = ?)) AND timestamp >= ?`,
+      )
+      .get(input.bot.id, roleProjection, dayStart) as
+      | { known_cost_usd?: number | null; unknown_entries?: number | null }
+      | undefined;
+    const known =
+      typeof row?.known_cost_usd === "number" && Number.isFinite(row.known_cost_usd)
+        ? row.known_cost_usd
+        : 0;
+    const unknownEntries =
+      typeof row?.unknown_entries === "number" && Number.isFinite(row.unknown_entries)
+        ? row.unknown_entries
+        : 0;
+    if (known >= limit) {
+      return { status: "exhausted", limit_usd: limit, known_cost_usd: known };
+    }
+    if (unknownEntries > 0) {
+      return {
+        status: "unknown_cost",
+        limit_usd: limit,
+        known_cost_usd: known,
+        unknown_entries: unknownEntries,
+      };
+    }
+    return { status: "within", limit_usd: limit, known_cost_usd: known };
   } catch {
-    return false;
+    // 不把 raw SQLite 錯誤（可能含路徑）帶到 explain／client。
+    return { status: "unavailable", limit_usd: limit, reason: "usage_db_unavailable" };
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // ignore close failure
+    }
   }
 }
 
@@ -238,9 +365,11 @@ export function buildBotRouterActor(input: {
   tenantDir: string | null;
   registryDir: string;
   scope: BotRouterScopeSnapshot;
+  /** scope 的 actorType（"role" 時 legacy_workspace 需納入 scoped role digests）。 */
+  scopeActorType?: "workspace" | "role" | "virtual";
   providerOptions?: ProviderCenterOptions;
   providerSnapshot?: ProviderCenterSnapshot;
-  budgetExhausted?: boolean;
+  budgetState?: AssistantRouterBotBudgetState;
 }): BotRouterActor {
   const { target, tenant, tenantDir, registryDir, scope } = input;
   const bot = target.bot;
@@ -250,25 +379,40 @@ export function buildBotRouterActor(input: {
     stageId: scope.stageId,
     ...(bot.role_ref ? { roleRef: bot.role_ref } : {}),
   };
-  const resolve = (purpose: "chat" | "execute" | "review" | "a2a_summary"): BotModelResolution =>
+  const resolve = (
+    botId: string,
+    purpose: "chat" | "execute" | "review" | "a2a_summary",
+    projectRoleRef?: string | null,
+  ): BotModelResolution =>
     resolveBotModel({
       tenant,
-      botId: bot.id,
+      botId,
       purpose,
-      ...(purpose === "execute" || purpose === "review" ? { project } : {}),
+      ...(purpose === "execute" || purpose === "review"
+        ? {
+            project: {
+              ...project,
+              ...(projectRoleRef ? { roleRef: projectRoleRef } : {}),
+            },
+          }
+        : {}),
       registryDir,
       tenantDir,
       ...(input.providerOptions ? { providerOptions: input.providerOptions } : {}),
       ...(input.providerSnapshot ? { providerSnapshot: input.providerSnapshot } : {}),
     });
-  const chat = resolve("chat");
-  const a2a_summary = resolve("a2a_summary");
-  const execute = bot.kind === "role" ? resolve("execute") : null;
-  const review = bot.kind === "role" ? resolve("review") : null;
+  const chat = resolve(bot.id, "chat");
+  const a2a_summary = resolve(bot.id, "a2a_summary");
+  const execute = bot.kind === "role" ? resolve(bot.id, "execute") : null;
+  const review = bot.kind === "role" ? resolve(bot.id, "review") : null;
 
   const roleExecutionContextDigest = roleExecutionContextDigestFor({
     tenant,
-    bot,
+    botId: bot.id,
+    roleRef: bot.role_ref,
+    purpose: "chat",
+    promptModules: bot.config.prompt_modules,
+    skills: bot.config.skills,
     scope,
     tenantDir,
     registryDir,
@@ -278,6 +422,24 @@ export function buildBotRouterActor(input: {
     tenantDir,
     brand: scope.brand,
   });
+
+  // scope-level role execution（explicit role bot 用自己的 execute/review；
+  // legacy_workspace 在 role scope 另外解析 scope 對應 role bot 的 execute/review）。
+  const scopedRole = resolveScopedRole({
+    bot,
+    execute,
+    review,
+    tenant,
+    tenantDir,
+    registryDir,
+    scope,
+    scopeActorType: input.scopeActorType ?? null,
+    resolve,
+    providerOptions: input.providerOptions,
+    providerSnapshot: input.providerSnapshot,
+  });
+  const routerScopedRole = bot.kind === "role" ? null : scopedRole;
+
   const internalScopeKey = [
     `v${BOT_ROUTER_SCOPE_VERSION}`,
     scope.scopeKey,
@@ -286,13 +448,17 @@ export function buildBotRouterActor(input: {
   ].join("|");
   const resolvedDigests: AssistantRouterBotContext["resolved_model_digest"] = {
     chat: resolvedModelDigestToken(chat),
-    execute: execute ? resolvedModelDigestToken(execute) : null,
-    review: review ? resolvedModelDigestToken(review) : null,
+    execute: scopedRole ? resolvedModelDigestToken(scopedRole.execute) : null,
+    review: scopedRole ? resolvedModelDigestToken(scopedRole.review) : null,
     a2a_summary: resolvedModelDigestToken(a2a_summary),
   };
-  const projectConfigDigest = chat.available
-    ? chat.model.project_config_digest
-    : chat.project_config_digest || EMPTY_PROJECT_CONFIG_DIGEST;
+  // 專案 digest 取自實際 scoped execute resolution（chat 不帶 project，不可拿 chat 的 EMPTY）。
+  const projectConfigDigest = scopedRole
+    ? resolutionProjectDigest(scopedRole.execute)
+    : chat.available
+      ? chat.model.project_config_digest
+      : chat.project_config_digest || EMPTY_PROJECT_CONFIG_DIGEST;
+  const budget = input.budgetState ?? readBotBudgetGuardState({ bot, tenantDir });
   const routerBot: AssistantRouterBotContext = {
     id: bot.id,
     kind: bot.kind,
@@ -310,7 +476,16 @@ export function buildBotRouterActor(input: {
     },
     chat_model_capabilities: chat.available ? [...chat.model.capabilities] : [],
     chat_model_available: chat.available,
-    budget_exhausted: input.budgetExhausted === true,
+    budget,
+    ...(routerScopedRole
+      ? {
+          scoped_role: {
+            bot_id: routerScopedRole.bot_id,
+            role_ref: routerScopedRole.role_ref,
+            role_execution_context_digest: routerScopedRole.role_execution_context_digest,
+          },
+        }
+      : {}),
     internal_scope_key: internalScopeKey,
   };
   return {
@@ -322,10 +497,90 @@ export function buildBotRouterActor(input: {
     execute,
     review,
     a2a_summary,
+    scoped_role: scopedRole,
     router_bot: routerBot,
     role_execution_context_digest: roleExecutionContextDigest,
     policy_digest: policyDigest,
     internal_scope_key: internalScopeKey,
+  };
+}
+
+function resolveScopedRole(input: {
+  bot: LoadedBot;
+  execute: BotModelResolution | null;
+  review: BotModelResolution | null;
+  tenant: string;
+  tenantDir: string | null;
+  registryDir: string;
+  scope: BotRouterScopeSnapshot;
+  scopeActorType: "workspace" | "role" | "virtual" | null;
+  resolve: (
+    botId: string,
+    purpose: "chat" | "execute" | "review" | "a2a_summary",
+    projectRoleRef?: string | null,
+  ) => BotModelResolution;
+  providerOptions?: ProviderCenterOptions;
+  providerSnapshot?: ProviderCenterSnapshot;
+}): BotRouterScopedRole | null {
+  const { bot, scope } = input;
+  if (bot.kind === "role") {
+    if (!bot.role_ref || !input.execute || !input.review) return null;
+    return {
+      bot_id: bot.id,
+      role_ref: bot.role_ref,
+      execute: input.execute,
+      review: input.review,
+      // role bot 自身的 role execution context（route 以 chat 為 purpose 計算，已含 role profile/overlay）：
+      // 這裡僅作為 scoped role 標記；fingerprint 用的是 actor 的 role_execution_context_digest。
+      role_execution_context_digest: roleExecutionContextDigestFor({
+        tenant: input.tenant,
+        botId: bot.id,
+        roleRef: bot.role_ref,
+        purpose: scope.roleId?.startsWith("reviewers/") ? "review" : "execute",
+        promptModules: bot.config.prompt_modules,
+        skills: bot.config.skills,
+        scope,
+        tenantDir: input.tenantDir,
+        registryDir: input.registryDir,
+      }),
+    };
+  }
+  if (!scope.roleId || input.scopeActorType !== "role") return null;
+  const roleRef = scope.roleId;
+  const roleBotId = `role:${roleRef}`;
+  const execute = input.resolve(roleBotId, "execute", roleRef);
+  const review = input.resolve(roleBotId, "review", roleRef);
+  let executionContextDigest: string;
+  try {
+    const entry = loadBotEntry({
+      registryDir: input.registryDir,
+      tenantDir: input.tenantDir ?? undefined,
+      botId: roleBotId,
+    });
+    if (entry && entry.available) {
+      executionContextDigest = roleExecutionContextDigestFor({
+        tenant: input.tenant,
+        botId: roleBotId,
+        roleRef,
+        purpose: roleRef.startsWith("reviewers/") ? "review" : "execute",
+        promptModules: entry.bot.config.prompt_modules,
+        skills: entry.bot.config.skills,
+        scope,
+        tenantDir: input.tenantDir,
+        registryDir: input.registryDir,
+      });
+    } else {
+      executionContextDigest = `unavailable:${entry ? entry.reason_code : "BOT_NOT_FOUND"}:${roleBotId}`;
+    }
+  } catch (error) {
+    throw roleExecutionContextFailClosed(error);
+  }
+  return {
+    bot_id: roleBotId,
+    role_ref: roleRef,
+    execute,
+    review,
+    role_execution_context_digest: executionContextDigest,
   };
 }
 
@@ -352,10 +607,10 @@ export function buildHarnessBotView(actor: BotRouterActor): HarnessV2BotView {
     actor_class: actor.actor_class,
     effective_bot_digest: bot.effective_bot_digest,
     resolved_model_digest: {
-      chat: resolvedModelDigestToken(actor.chat),
-      execute: actor.execute ? resolvedModelDigestToken(actor.execute) : null,
-      review: actor.review ? resolvedModelDigestToken(actor.review) : null,
-      a2a_summary: resolvedModelDigestToken(actor.a2a_summary),
+      chat: actor.router_bot.resolved_model_digest.chat as string,
+      execute: actor.router_bot.resolved_model_digest.execute,
+      review: actor.router_bot.resolved_model_digest.review,
+      a2a_summary: actor.router_bot.resolved_model_digest.a2a_summary as string,
     },
     project_config_digest: actor.router_bot.project_config_digest,
     role_execution_context_digest: actor.role_execution_context_digest,

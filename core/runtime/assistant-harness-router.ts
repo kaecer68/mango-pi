@@ -107,6 +107,21 @@ export const BOT_HARNESS_ROUTE_FINGERPRINT_VERSION = "bot-harness-route-v1" as c
 export type BotRouterActorClass = "legacy_workspace" | "role" | "orchestrator" | "workspace-assistant";
 
 /**
+ * bot_budget_guard 的輸入狀態（D11 best-effort；unknown／DB 故障一律保守 fail closed）。
+ * - no_budget：bot 未設定每日上限 → 不限制。
+ * - within：已知合計低於上限且當日沒有未知成本紀錄。
+ * - exhausted：已知合計已達上限。
+ * - unknown_cost：當日存在未知成本紀錄（estimated_usd IS NULL / cost_unknown=1）→ 保守視為耗盡。
+ * - unavailable：無法讀取 usage（DB 損壞／鎖定／查詢失敗）→ 保守視為不可用。
+ */
+export type AssistantRouterBotBudgetState =
+  | { status: "no_budget" }
+  | { status: "within"; limit_usd: number; known_cost_usd: number }
+  | { status: "exhausted"; limit_usd: number; known_cost_usd: number }
+  | { status: "unknown_cost"; limit_usd: number; known_cost_usd: number | null; unknown_entries: number }
+  | { status: "unavailable"; limit_usd: number; reason: string };
+
+/**
  * bot-aware Router 的已解析事實（server 由 resolveBotModel / digest resolver 取得後傳入；
  * Router 不自行讀設定檔）。所有 digest 都是「已解析後」的值。
  */
@@ -127,8 +142,17 @@ export interface AssistantRouterBotContext {
   /** ResolvedBotModel(chat).capabilities；決定 vision gate。 */
   chat_model_capabilities: readonly string[];
   chat_model_available: boolean;
-  /** bot.budget.max_cost_usd_per_day 當日已達上限（D11 best-effort 呼叫前檢查）。 */
-  budget_exhausted: boolean;
+  /** bot.budget.max_cost_usd_per_day 當日狀態（D11 best-effort 呼叫前檢查；unknown／fault 保守封鎖）。 */
+  budget: AssistantRouterBotBudgetState;
+  /**
+   * legacy_workspace 在 role scope 時，另外納入 scope 對應 role bot 的 execute/review 與其
+   * role execution context（僅供 digest／fingerprint；not execution authority）。
+   */
+  scoped_role?: {
+    bot_id: string;
+    role_ref: string;
+    role_execution_context_digest: string;
+  } | null;
   /** bot-aware 內部 scopeKey（v3 domain）；只用於 fingerprint，不作對外 DTO。 */
   internal_scope_key: string;
 }
@@ -331,8 +355,8 @@ export interface AssistantResolvedRoute {
   warnings: AssistantRouteWarning[];
   denied: AssistantRouteDenied[];
   fingerprint: string;
-  /** 內部 fingerprint domain version（flag off：assistant-harness-route-v1；bot-aware：bot-harness-route-v1）。 */
-  fingerprint_domain: "assistant-harness-route-v1" | typeof BOT_HARNESS_ROUTE_FINGERPRINT_VERSION;
+  /** 內部 fingerprint domain version（僅 bot-aware 路徑 additive；flag off 保持舊 DTO 不輸出）。 */
+  fingerprint_domain?: typeof BOT_HARNESS_ROUTE_FINGERPRINT_VERSION;
   /** bot-aware 路徑（flag on）additive：已解析 bot digests（供稽核與測試斷言）。 */
   bot_digests?: {
     id: string;
@@ -352,6 +376,11 @@ export interface AssistantResolvedRoute {
     profile_id: string;
     profile_revision: number;
     internal_scope_key: string;
+    scoped_role: {
+      bot_id: string;
+      role_ref: string;
+      role_execution_context_digest: string;
+    } | null;
     capabilities_digest: string;
   };
 }
@@ -967,23 +996,37 @@ function applyBotUnconditionalRule(
       return;
     }
     case "bot_budget_guard": {
-      if (bot.budget_exhausted) {
+      const budget = bot.budget;
+      const blocked =
+        budget.status === "exhausted" ||
+        budget.status === "unknown_cost" ||
+        budget.status === "unavailable";
+      if (blocked) {
+        const reason =
+          budget.status === "exhausted"
+            ? "bot_budget_exhausted"
+            : budget.status === "unknown_cost"
+              ? "bot_budget_unknown_cost"
+              : "bot_budget_check_unavailable";
+        const warning =
+          budget.status === "exhausted"
+            ? `bot「${bot.id}」今日成本已達上限，已移除付費生成提案。`
+            : budget.status === "unknown_cost"
+              ? `bot「${bot.id}」今日存在未知成本紀錄，無法確認預算，已保守移除付費生成提案。`
+              : `bot「${bot.id}」目前無法讀取用量（${(budget as { reason: string }).reason}），已保守移除付費生成提案。`;
         for (const kind of HARNESS_ASSET_PROPOSAL_KINDS) {
-          removeCapability(
-            state.proposals,
-            kind,
-            state.denied,
-            state.warnings,
-            "bot_budget_exhausted",
-            `bot「${bot.id}」今日成本已達上限，已移除付費生成提案。`,
-          );
+          removeCapability(state.proposals, kind, state.denied, state.warnings, reason);
+        }
+        // 不論 route 當下是否有付費 kind，都要在 warnings 明確告知預算封鎖（不得只靠 explain）。
+        if (!state.warnings.some((item) => item.code === reason)) {
+          state.warnings.push({ code: reason, message: warning, severity: "warn" });
         }
       }
       state.explain.push({
         layer: "bot",
         rule_id: ruleId,
-        result: bot.budget_exhausted ? "budget_exhausted" : "budget_ok",
-        input_digest: digestOf({ budget_exhausted: bot.budget_exhausted, bot_id: bot.id }),
+        result: budget.status,
+        input_digest: digestOf({ budget, bot_id: bot.id }),
       });
       return;
     }
@@ -1029,8 +1072,12 @@ export function resolveAssistantHarnessRoute(
   // 或 profile 限制（proposal §5.1(6)、§13 H12）；只加入 bot digests 與 chat 模型解析。
   const botEnforced = Boolean(bot && bot.actor_class !== "legacy_workspace");
   const allAvailable = availableAssistantProfiles(scope, registry);
+  // proposal §3.4 / A15：bot.profiles 是保序欄位，也是 Layer 1 auto 選序；
+  // 以 bot.profiles 順序過濾 scope-available profiles（legacy_workspace 維持舊 registry 順序）。
   const available = botEnforced
-    ? allAvailable.filter((item) => bot!.profiles.includes(item.id))
+    ? bot!.profiles
+        .map((id) => allAvailable.find((profile) => profile.id === id))
+        .filter((profile): profile is AssistantHarnessProfile => Boolean(profile))
     : allAvailable;
   let profile: AssistantHarnessProfile | undefined;
   let source: "auto" | "user_selected" = "auto";
@@ -1200,6 +1247,7 @@ export function resolveAssistantHarnessRoute(
         profile_id: profile.id,
         profile_revision: profile.profile_revision,
         internal_scope_key: bot.internal_scope_key,
+        scoped_role: bot.scoped_role ?? null,
         capabilities_digest: sha256(
           canonicalJson({
             tools: [...new Set(finalTools)].sort(),
@@ -1253,7 +1301,9 @@ export function resolveAssistantHarnessRoute(
     warnings: state.warnings,
     denied: state.denied,
     fingerprint,
-    fingerprint_domain: fingerprintDomain,
-    ...(botDigests ? { bot_digests: botDigests } : {}),
+    // flag off（無 bot context）：route shape 保持舊 DTO，不新增 fingerprint_domain。
+    ...(botDigests
+      ? { fingerprint_domain: BOT_HARNESS_ROUTE_FINGERPRINT_VERSION, bot_digests: botDigests }
+      : {}),
   };
 }

@@ -1930,6 +1930,8 @@ export interface HarnessV2ChatRequest {
   assetId?: string;
   writeTarget?: HarnessWriteTargetInput;
   harnessProfileId?: string;
+  /** Phase 2A（flag MANGO_BOT_ROUTER=1）additive：明確 bot-aware 路徑；缺省維持 legacy workspace-assistant 映射。 */
+  botId?: string;
   message: string;
   /** 僅限 user/assistant 純文字；untrusted data，不參與授權或 apply。 */
   history?: Array<{ role: string; content: string }>;
@@ -1971,6 +1973,8 @@ export interface HarnessV2ApplyRequest {
   assetId?: string;
   writeTarget?: HarnessWriteTargetInput;
   harnessProfileId?: string;
+  /** Phase 2A（flag MANGO_BOT_ROUTER=1）additive：必須與核發提案的 bot-aware route 相同。 */
+  botId?: string;
   sourceScope: HarnessScopeV2;
   contextKey?: string;
   /** server 於 chat 核發；同 process 重試同 proposalId 回同結果。 */

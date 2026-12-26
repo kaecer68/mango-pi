@@ -315,12 +315,20 @@ export function resolveBotModel(input: ResolveBotModelInput): BotModelResolution
       })
     : EMPTY_PROJECT_CONFIG_DIGEST;
 
+  const normalizeThinking = (raw: string | undefined): BotThinkingLevel => {
+    const value = raw ?? "off";
+    return (BOT_THINKING_LEVELS as readonly string[]).includes(value)
+      ? (value as BotThinkingLevel)
+      : "off";
+  };
   const baseUnavailable = (params: {
     effective_bot_digest: string;
     reason_code: BotModelUnavailableReason;
     message: string;
     source_ref?: string;
     detail_code?: string;
+    nominal_binding?: { provider: string; model: string; thinking?: string; max_tokens?: number };
+    model_source?: BotModelSource;
   }): BotModelResolution => ({
     available: false,
     reason_code: params.reason_code,
@@ -330,6 +338,30 @@ export function resolveBotModel(input: ResolveBotModelInput): BotModelResolution
     ...(params.source_ref ? { source_ref: params.source_ref } : {}),
     message: params.message,
     ...(params.detail_code ? { detail_code: params.detail_code } : {}),
+    ...(params.nominal_binding
+      ? {
+          nominal_binding: {
+            provider: params.nominal_binding.provider,
+            model: params.nominal_binding.model,
+            thinking: normalizeThinking(params.nominal_binding.thinking),
+            ...(params.nominal_binding.max_tokens !== undefined
+              ? { max_tokens: params.nominal_binding.max_tokens }
+              : {}),
+          },
+        }
+      : {}),
+    ...(params.model_source ? { model_source: params.model_source } : {}),
+  });
+  const nominalOf = (binding: {
+    provider: string;
+    model: string;
+    thinking?: string;
+    max_tokens?: number;
+  }) => ({
+    provider: binding.provider,
+    model: binding.model,
+    ...(binding.thinking !== undefined ? { thinking: binding.thinking } : {}),
+    ...(binding.max_tokens !== undefined ? { max_tokens: binding.max_tokens } : {}),
   });
 
   const entry = loadBotEntry({
@@ -410,13 +442,12 @@ export function resolveBotModel(input: ResolveBotModelInput): BotModelResolution
       reason_code: "MODEL_DISABLED",
       message: `模型 ${selected.binding.provider}/${selected.binding.model} 不在已啟用清單中（未加入供應商、已停用或已隱藏）。`,
       source_ref: selected.source_ref,
+      nominal_binding: nominalOf(selected.binding),
+      model_source: selected.model_source,
     });
   }
   const capabilities = sortUniqueStrings(enabled.capabilities ?? []);
-  const thinkingRaw = selected.binding.thinking ?? "off";
-  const thinking = (BOT_THINKING_LEVELS as readonly string[]).includes(thinkingRaw)
-    ? (thinkingRaw as BotThinkingLevel)
-    : "off";
+  const thinking = normalizeThinking(selected.binding.thinking);
   const credentialReady = credentialReadyFromSnapshot(snapshot, selected.binding.provider);
   // chat 可在 credential_ready=false 時明確降級 offline_rules；execute/review/a2a_summary 必須 fail closed（§4.5/J4）。
   if (purpose !== "chat" && !credentialReady) {
@@ -425,6 +456,8 @@ export function resolveBotModel(input: ResolveBotModelInput): BotModelResolution
       reason_code: "CREDENTIAL_NOT_READY",
       message: `模型 ${selected.binding.provider}/${selected.binding.model} 的憑證尚未就緒；purpose=${purpose} 不可降級或改用其他模型。`,
       source_ref: selected.source_ref,
+      nominal_binding: nominalOf(selected.binding),
+      model_source: selected.model_source,
     });
   }
   const resolvedDigest = computeResolvedModelDigest({

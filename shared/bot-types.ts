@@ -148,6 +148,14 @@ export interface BotModelResolutionAvailable {
   model: ResolvedBotModel;
 }
 
+/** 已選定但 runtime unavailable 時的名義 binding（只供 legacy DTO 顯示投影；不可拿去執行）。 */
+export interface BotModelNominalBinding {
+  provider: string;
+  model: string;
+  thinking: BotThinkingLevel;
+  max_tokens?: number;
+}
+
 export interface BotModelResolutionUnavailable {
   available: false;
   reason_code: BotModelUnavailableReason;
@@ -158,6 +166,9 @@ export interface BotModelResolutionUnavailable {
   message: string;
   /** 隔離的原始原因（例：INVALID_BOT_OVERRIDE）；不取代 reason_code。 */
   detail_code?: string;
+  /** MODEL_DISABLED／CREDENTIAL_NOT_READY 時仍保留已選定的名義 binding（顯示投影用）。 */
+  nominal_binding?: BotModelNominalBinding;
+  model_source?: BotModelSource;
 }
 
 export type BotModelResolution = BotModelResolutionAvailable | BotModelResolutionUnavailable;
@@ -174,6 +185,8 @@ export type BotModelResolutionView =
       source_ref?: string;
       message: string;
       detail_code?: string;
+      nominal_binding?: BotModelNominalBinding;
+      model_source?: BotModelSource;
     };
 
 export interface BotPurposeModelsView {
