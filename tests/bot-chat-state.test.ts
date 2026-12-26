@@ -21,6 +21,8 @@ import {
   makeTempConfig,
   makeTempRegistryCopy,
   makeTempTenants,
+  writeTenantBotOverride,
+  writeTenantRoleOverride,
 } from "./helpers/bot-test-utils";
 import type { BotChatResponder, BotChatResponderInput, BotChatResponderResult } from "../core/runtime/bot-chat";
 
@@ -48,6 +50,17 @@ function setup(options: {
     configPath,
   });
   const tenantDir = path.join(tenants.tenantsRoot, "demo-tenant");
+  writeTenantRoleOverride(tenants.tenantsRoot, "demo-tenant", "copywriter", {
+    provider: "anthropic",
+    model: "claude-sonnet-4-5",
+    thinking: "low",
+  });
+  writeTenantBotOverride(tenants.tenantsRoot, "demo-tenant", "role:copywriter", [
+    "model_binding:",
+    "  provider: anthropic",
+    "  model: claude-sonnet-4-5",
+    "  thinking: low",
+  ]);
   createCampaignStub(tenants.tenantsRoot, "demo-tenant", "nordic-roast", "camp-1");
   const calls: BotChatResponderInput[] = [];
   const inner = options.responder;

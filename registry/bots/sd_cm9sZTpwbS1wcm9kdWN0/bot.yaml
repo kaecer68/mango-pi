@@ -7,10 +7,6 @@ display_name: 產品經理
 description: 定義主／副四維賣法軸、核心承諾、證據鏈、SKU 門檻與 Top 客戶抗拒點拆彈邏輯。
 role_ref: pm-product
 status: active
-model_binding:
-  provider: anthropic
-  model: claude-sonnet-4-5
-  thinking: high
 profiles:
   - content-collab
   - general-advisory

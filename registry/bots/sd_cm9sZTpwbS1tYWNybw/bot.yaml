@@ -7,10 +7,6 @@ display_name: 市場總監
 description: 接收業主年度規模目標，定義市場方向與戰場邊界、排除人群、競品心智空缺與主打產品優先序；不越權決定預算。
 role_ref: pm-macro
 status: active
-model_binding:
-  provider: anthropic
-  model: claude-sonnet-4-5
-  thinking: high
 profiles:
   - content-collab
   - general-advisory

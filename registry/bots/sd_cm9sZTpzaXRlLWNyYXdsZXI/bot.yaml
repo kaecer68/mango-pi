@@ -7,10 +7,6 @@ display_name: 站點探針（內部）
 description: 內部相容用的確定性站點探針角色：抽樣站點公開資訊、拆解全站產品並選定本次目標產品，不列入預設 12 人 UI 團隊名單。
 role_ref: site-crawler
 status: active
-model_binding:
-  provider: anthropic
-  model: claude-sonnet-4-5
-  thinking: high
 profiles:
   - content-collab
   - general-advisory

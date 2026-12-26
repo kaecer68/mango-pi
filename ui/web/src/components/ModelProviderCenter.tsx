@@ -108,6 +108,13 @@ function ProviderFormDialog({
     (effectiveProvider?.base_url || baseUrl) &&
       (effectiveProvider?.api || apiProtocol),
   );
+  const hasExistingCredential = mode === "edit" && provider ? provider.credential.configured : false;
+  const canFetchModels = Boolean(
+    canProbe &&
+      (apiKey.trim() ||
+        hasExistingCredential ||
+        effectiveProvider?.requires_api_key === false),
+  );
 
   const filteredChoices = useMemo(() => {
     const term = search.trim().toLowerCase();
@@ -130,7 +137,7 @@ function ProviderFormDialog({
   };
 
   const fetchModels = async (): Promise<void> => {
-    if (!canProbe || fetching) return;
+    if (!canFetchModels || fetching) return;
     setFetching(true);
     setError(null);
     setMessage(null);
@@ -147,7 +154,7 @@ function ProviderFormDialog({
         setChoices((prev) => mergeModels(prev, result.models));
         setMessage(`${result.message} 請勾選要開放的模型。`);
       } else {
-        setMessage(result.message || "查不到模型，請手動新增。");
+        setError(result.message || "查不到模型；請確認憑證或手動新增模型。");
       }
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -346,6 +353,10 @@ function ProviderFormDialog({
             autoComplete="new-password"
             value={apiKey}
             onChange={(event) => { setApiKey(event.target.value); setClearApiKey(false); }}
+            onBlur={() => {
+              // 使用者輸入憑證後，才主動向供應商取得最新可用模型清單。
+              if (apiKey.trim() && canProbe && !fetching && !busy) void fetchModels();
+            }}
             placeholder={
               mode === "edit"
                 ? "留空保留目前金鑰；輸入新值即可替換"
@@ -401,9 +412,9 @@ function ProviderFormDialog({
             type="button"
             className="btn btn-sm"
             onClick={() => void fetchModels()}
-            disabled={!canProbe || fetching || busy}
+            disabled={!canFetchModels || fetching || busy}
           >
-            {fetching ? "正在取得…" : "取得可用模型"}
+            {fetching ? "正在驗證並取得…" : "驗證憑證並取得模型"}
           </button>
         </div>
         <div className="tiny">只有勾選的模型會出現在角色與 AI 助理的選擇器。</div>
@@ -419,7 +430,9 @@ function ProviderFormDialog({
         )}
         {choices.length === 0 ? (
           <div className="provider-model-empty-box">
-            尚未挑選模型。取得可用模型或手動新增後，只提供勾選的模型。
+            {canFetchModels
+              ? "尚未取得模型清單。按「驗證憑證並取得模型」後，只提供勾選的模型。"
+              : "請先輸入有效 API Key，系統驗證憑證後才會向供應商取得最新模型清單。"}
           </div>
         ) : (
           <div className="provider-model-list">
@@ -580,20 +593,16 @@ export function ModelProviderCenter({
   const deleteProvider = async (provider: ProviderSnapshotItem): Promise<void> => {
     if (!snapshot) return;
     setDeleteTarget(null);
-    const usedBy = providerDependencies(provider.id);
-    if (usedBy.length > 0) {
-      setError(`「${provider.name}」正被 ${usedBy.join("、")} 使用，請先在 Team 或 AI 助理設定改用其他模型，再刪除供應商。`);
-      return;
-    }
     setRefreshing(true);
     setError(null);
     try {
+      // /logout 語義：只移除 setup 掛載的設定，不刪除供應商底座；角色引用不阻擋。
       await api.resetSetupProvider(provider.id, {
         clear_api_key: true,
         expected_sha256: snapshot.config_sha256,
       });
       await load(false);
-      setNotice(`已刪除供應商「${provider.name}」。`);
+      setNotice(`已移除「${provider.name}」的設定（供應商底座仍可重新加入）。`);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -721,11 +730,6 @@ export function ModelProviderCenter({
                       className="provider-action provider-action-danger"
                       disabled={refreshing}
                       onClick={() => {
-                        const usedBy = providerDependencies(provider.id);
-                        if (usedBy.length > 0) {
-                          setError(`「${provider.name}」正被 ${usedBy.join("、")} 使用，請先改用其他模型，再刪除供應商。`);
-                          return;
-                        }
                         setError(null);
                         setDeleteTarget(provider);
                       }}
@@ -792,8 +796,8 @@ export function ModelProviderCenter({
             <h2 id="model-help-title">模型設定</h2>
             <div className="provider-help-copy">
               <p>1. 新增或編輯供應商，填入 API Key。</p>
-              <p>2. 按「取得可用模型」或「新增模型」，只勾選要開放的模型。</p>
-              <p>3. 角色與右側 AI 工作區只會列出這些已勾選的模型。</p>
+              <p>2. 按「驗證憑證並取得模型」向供應商取得最新模型清單（或手動新增），再勾選要開放的模型。</p>
+              <p>3. 角色與右側 AI 工作區只會列出這些已勾選的模型；角色不會預設綁定任何模型。</p>
               <p className="tiny">API Key 只存本機受保護憑證，不會顯示在畫面或 API 回應中。</p>
             </div>
             <div className="provider-confirm-actions">
@@ -806,8 +810,11 @@ export function ModelProviderCenter({
       {deleteTarget && (
         <div className="backdrop center-modal" role="presentation">
           <div className="modal provider-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="delete-provider-title">
-            <h2 id="delete-provider-title">刪除「{deleteTarget.name}」？</h2>
-            <p>刪除會移除這位供應商的設定與已存 API Key。使用中的角色或助理必須先改用其他模型。</p>
+            <h2 id="delete-provider-title">刪除「{deleteTarget.name}」的設定？</h2>
+            <p>這只會從 Setup 移除這位供應商的掛載設定、模型選擇與已存 API Key；供應商底座仍保留，可隨時重新加入。使用此供應商模型的角色需要自行改選其他模型，系統不會替你決定。</p>
+            {providerDependencies(deleteTarget.id).length > 0 && (
+              <p className="tiny">目前引用：{providerDependencies(deleteTarget.id).join("、")}。</p>
+            )}
             <div className="provider-confirm-actions">
               <button type="button" className="btn" onClick={() => setDeleteTarget(null)} disabled={refreshing}>取消</button>
               <button
@@ -816,7 +823,7 @@ export function ModelProviderCenter({
                 onClick={() => void deleteProvider(deleteTarget)}
                 disabled={refreshing}
               >
-                {refreshing ? "刪除中…" : "刪除供應商"}
+                {refreshing ? "刪除中…" : "刪除設定"}
               </button>
             </div>
           </div>

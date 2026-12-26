@@ -27,7 +27,3 @@ output_rules:
   - bash
   - edit
   language: zh-TW
-model_binding:
-  provider: openai
-  model: gpt-4.1
-  thinking: medium

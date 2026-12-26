@@ -7,10 +7,6 @@ display_name: 文案設計
 description: 依載體分流輸出定稿文案與腳本（社群貼文／海報字案／輪播腳本／短影音口播），優先使用正向傳播彈藥，再通過後置機械安檢。
 role_ref: copywriter
 status: active
-model_binding:
-  provider: anthropic
-  model: claude-sonnet-4-5
-  thinking: low
 profiles:
   - content-collab
   - general-advisory

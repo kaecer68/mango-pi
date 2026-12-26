@@ -8,6 +8,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createUiApp } from "../ui/server";
 import { makeTempTenantsCopy, repoRoot } from "./helpers/test-utils";
+import { writeTenantRoleOverride } from "./helpers/bot-test-utils";
 import {
   buildProviderCenterSnapshot,
   updateModelSlots,
@@ -163,6 +164,11 @@ describe("harness v2 context：角色執行模型與助理模型分欄（SSOT §
   it("team scope 角色：role_execution_model 為角色明確 binding；助理模型與其分離", async () => {
     const temp = makeTempTenantsCopy();
     cleanups.push(temp.cleanup);
+    writeTenantRoleOverride(temp.tenantsRoot, "demo-tenant", "copywriter", {
+      provider: "anthropic",
+      model: "claude-sonnet-4-5",
+      thinking: "low",
+    });
     const configPath = tempConfigFile(
       [
         "providers:",

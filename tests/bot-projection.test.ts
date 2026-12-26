@@ -96,17 +96,15 @@ describe("seed / migration（§12.5；I1/I6）", () => {
     expect(ws.available).toBe(true);
     if (ws.available) expect(ws.model.model).toBe("m-chat");
 
-    // copywriter 投影 = 舊 role profile binding（config 未啟用 anthropic → resolver unavailable 屬預期）
+    // 正式 registry 不再硬寫角色 model_binding：初始角色 bot 為 unconfigured（等待人工選擇）。
     const roleProfile = loadEffectiveRoleProfile(f.regDir, "copywriter", f.tenantDir).profile;
+    expect((roleProfile as any).model_binding ?? null).toBeNull();
     const entry = loadBotEntry({ registryDir: f.regDir, tenantDir: f.tenantDir, botId: "role:copywriter" })!;
     expect(entry.available).toBe(true);
-    if (entry.available) {
-      expect(entry.bot.config.model_binding?.provider).toBe((roleProfile.model_binding as any).provider);
-      expect(entry.bot.config.model_binding?.model).toBe((roleProfile.model_binding as any).model);
-    }
+    if (entry.available) expect(entry.bot.config.model_binding).toBeNull();
     const resolved = projectBotModel(f, "role:copywriter", "execute");
     expect(resolved.available).toBe(false);
-    if (!resolved.available) expect(resolved.reason_code).toBe("MODEL_DISABLED");
+    if (!resolved.available) expect(resolved.reason_code).toBe("BOT_MODEL_NOT_CONFIGURED");
 
     // 重跑 idempotent：不再寫入
     const second = runBotProjectionSeed({
@@ -557,13 +555,13 @@ describe("多檔 projection 兩階段：fault injection / 還原 / pending_rebui
     expect(fs.existsSync(botOverrideFile)).toBe(false);
     const marker = path.join(path.dirname(botOverrideFile), "projection_state.json");
     expect(fs.existsSync(marker)).toBe(false);
-    // bot 仍是原 base binding（未寫入新投影）
+    // bot 仍是原 base binding（正式 registry 初始未綁定；未寫入新投影）
     const still = loadBotEntry({ registryDir: f.regDir, tenantDir: f.tenantDir, botId: "role:copywriter" })!;
     expect(still.available).toBe(true);
-    if (still.available) expect(still.bot.config.model_binding?.model).toBe("claude-sonnet-4-5");
-    // 舊團隊讀取也還原
+    if (still.available) expect(still.bot.config.model_binding).toBeNull();
+    // 舊團隊讀取也還原（未綁定）
     const roleAfterFail = await json(await app.request("/api/roles/detail?tenant=demo-tenant&ref=copywriter"));
-    expect(roleAfterFail.role.model_binding.model).toBe("claude-sonnet-4-5");
+    expect(roleAfterFail.role.model_binding ?? null).toBeNull();
 
     // 重試成功
     const retry = await app.request("/api/roles/copywriter", {

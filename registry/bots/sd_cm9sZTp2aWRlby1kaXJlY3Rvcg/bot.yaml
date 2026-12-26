@@ -7,10 +7,6 @@ display_name: 影音導演
 description: 先定腳本與故事線（Gate V1），再定逐鏡分鏡與關鍵幀規格（Gate V2），交付影音雙關卡成品包。
 role_ref: video-director
 status: active
-model_binding:
-  provider: openai
-  model: gpt-4.1
-  thinking: medium
 profiles:
   - visual-asset-workspace
   - general-advisory

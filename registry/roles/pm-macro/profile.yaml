@@ -27,7 +27,3 @@ output_rules:
   - bash
   - edit
   language: zh-TW
-model_binding:
-  provider: anthropic
-  model: claude-sonnet-4-5
-  thinking: high

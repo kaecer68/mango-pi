@@ -284,6 +284,8 @@ function setup(options: SetupOptions = {}) {
   // role 模型權威仍是 role profile（Phase 1 pre-cutover）：寫 tenant role override 後投影。
   setRoleModel(partial, "copywriter", { provider: "p2a-custom", model: "m-chat", thinking: "off" });
   setRoleModel(partial, "art-director", { provider: "p2a-custom", model: "m-vision", thinking: "off" });
+  // 正式 registry 不再硬寫角色預設；測試需要一個未啟用 provider 的角色來驗 MODEL_DISABLED。
+  setRoleModel(partial, "pm-product", { provider: "anthropic", model: "claude-sonnet-4-5", thinking: "high" });
   const seed = runBotProjectionSeed({ registryDir, tenantsRoot, configPath });
   const tenantDir = path.join(tenantsRoot, "demo-tenant");
   seedCampaign(tenantsRoot, "camp-1");

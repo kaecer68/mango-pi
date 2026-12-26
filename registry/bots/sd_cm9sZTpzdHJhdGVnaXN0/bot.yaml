@@ -7,10 +7,6 @@ display_name: 行銷企劃
 description: 把已核准產品價值轉成導流、說服架構與分發作戰藍圖，包含 5 屏銷售頁說服線框、3–5 組切角、載體指令與宣傳分發排程。
 role_ref: strategist
 status: active
-model_binding:
-  provider: anthropic
-  model: claude-sonnet-4-5
-  thinking: high
 profiles:
   - content-collab
   - general-advisory

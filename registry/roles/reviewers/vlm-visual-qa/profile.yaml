@@ -23,7 +23,3 @@ output_rules:
   - bash
   - edit
   language: zh-TW
-model_binding:
-  provider: google
-  model: gemini-2.5-pro
-  thinking: medium

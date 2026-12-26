@@ -1,0 +1,53 @@
+# MANGO-PI — 未完成工作與現況盤查（2026-12-26）
+
+> 本文件整理目前仍存在的缺口、已修正項目與後續優先序；與 `docs/CONSTITUTION-SSOT.md` 衝突時以 SSOT 為準。
+> 所有未標示「已完成」的項目都不得當成已上線。
+
+## 已完成／已修正（本輪）
+
+- Phase 2C 真實 cutover：`self-portfolio` 已執行（cutover_id `cutover_2026-12-26t16-42-04-787z_bfbe69c5`；reverse 未執行）。
+- H1 全頁 legacy v2 DTO fixture、H9 多 process／多 app cutoff→drain、`scripts/bot-cutover.ts` 正式 typecheck、runbook 已補。
+- Cutover readiness 新增 `WORKSPACE_ASSISTANT_MODEL_DISABLED`／`PROVIDER_CENTER_UNAVAILABLE` gate。
+- 2026-12-26 業主修正：角色 registry 不再硬寫預設 `model_binding`（初始未綁定）；角色選單只能從 setup 已啟用模型人工選擇。
+- 2026-12-26 業主修正：setup 的「刪除設定」採 logout／卸載語義（移除 provider 設定、模型選擇與已存 API Key；保留底座定義；不因角色引用阻擋）。`reset` 同時移除該供應商 live model cache。
+- pi-ai 內建目錄只作能力 metadata；不再自動 visible／enabled；使用者輸入憑證並 live fetch 後才出現/勾選模型；UI 新增憑證驗證取得模型流程。
+- 真實 tenant 的 derived projection role default bindings 清理；未授權的 OpenAI／DeepSeek provider 設定已還原（保留原 assistant 使用的 minimax-cn 設定）。
+
+## 尚未完成／待驗收
+
+### Setup、Provider Center、角色 UI
+- Setup 前端實際瀏覽器 UAT：以真實（或隔離 mock）憑證驗證「輸入 API Key → 取得最新模型 → 勾選儲存 → 立即出現在 Team／助理選擇器」；目前只有後端與型別／單元測試，尚未做完整 Playwright 對話框 UAT。
+- Provider snapshot 仍保留 pi-ai 內建模型 metadata（source=builtin，預設 visible=false）；若產品要連 metadata 都不回傳，需再做 API/快照契約調整。
+- 角色未綁定時的 Team 編輯 UX：目前儲存仍要求選模型（`validateModelBindingForSave`）；是否需要允許先儲存其他欄位／明確「未設定」狀態需產品確認。
+- Provider「刪除設定」只在單元/整合測試覆蓋；UI 仍需實機確認確認視窗、角色引用警告與 API key 清除行為。
+- 多供應商並存、真實 provider `/models` 實測（不呼叫付費 completion）與 provider 憑證失效後的重新驗證流程未做完整 UAT。
+
+### Phase 3 A2A／Orchestrator
+- A2A `inbox/outbox`、orchestrator dispatch→人工確認→apply、grantor/recipient digest、durable lease/fence/journal/reconcile、server worker 與 formal grant flow 尚未實作（D4/D6/D7；herdr 第一版不接）。
+- A2A 需獨立 feature flag 與新一輪 staging／fresh review；不得在真實 cutover 後直接混入。
+
+### Phase 4 Bot UI／Phase 5 退場
+- BotRail 的 per-bot conversation、capability card、a2a 狀態與 bot-specific AI 助理入口尚未完整實作（目前路由與部分 operator UI 已有，非完整 Phase 4）。
+- D8：`/api/harness/v2/*` 退場需 active-client 證明、用量觀察、in-flight 遷移與 reverse recovery；Phase 5 未做。
+- `bot_proposals` durable API／狀態機、custom bot tombstone／完整 lifecycle、`recordAssetJobCall` 完整 actor/journal/bot 整合仍未完成。
+
+### Assets／成本／測試
+- Asset chat proposal kinds 仍回 501（目前走專用 Assets 面板 API）；需整合或明確認可維持獨立路徑。
+- D11：cost cap 是 best-effort；max_turns/task max_calls CAS hard 上限之外仍有部分成本護欄需補；usage 未知成本維持 NULL 但 budget/UI 設計需持續驗證。
+- 真實 cutover 後的實體營運：其他 tenant 未 cutover；真實 reverse 未演練／未執行；多主機／多 worker 真實 drain 仍未演練（目前僅單機與 temp process 測試）。
+- 真實 provider 付費 smoke 僅既有一次授權的 MiniMax 影像 smoke；不可自行增加付費呼叫。
+- `docs/ROLE-AGENT-BOT-REDESIGN-PROPOSAL.md` 部分早期條文仍保留舊 PROVIDER_IN_USE 設計（已於文件頂端加 2026-12-26 業主修正註記；後續可整理合併）。
+
+## 驗證（2026-12-26）
+
+- `npm run typecheck` PASS；`npm run typecheck:web` PASS；`npm run build:web` PASS。
+- 全量 `npm test`：65 files / 719 tests PASS。
+- 所有測試使用 temp/mock；未新增真實 provider 付費呼叫。
+
+## 真實環境現況（2026-12-26）
+
+- Tenant：`self-portfolio`（`/Users/kaecer/workspace-1/mango-pi-clients`）。
+- Cutover：已完成、`status` mode=cutover valid=true；reverse 未執行。
+- Setup 目前掛載：`minimax-cn`（既有 assistant_model 相容配置）；OpenAI／DeepSeek 先前由本工作階段誤加設定已移除，底座仍在新增目錄。
+- 角色：所有 role bots 初始 model_binding 未設定；由使用者在 Team 人工選擇。
+- 備份：`/tmp/mango-mpi-clients-backup-*`、`/tmp/mkt.config.local.*`；cutover backup 保留於 tenant `.bot-cutover/backups/`。

@@ -182,7 +182,7 @@ describe("M10A 模組 1：唯寫憑證庫與安全 API", () => {
 });
 
 describe("M10A 模組 2：模型列表刷新", () => {
-  it("Live /models 合併 pi-ai 內建目錄、寫入快取、重複刷新不重複；404／不支援供應商回退 catalog_fallback", async () => {
+  it("Live /models 取得最新清單並寫入快取、重複刷新不重複；404／不支援供應商回 catalog_fallback，不自動啟用內建目錄", async () => {
     const calls: Array<{ url: string; auth?: string }> = [];
     let mode: "live" | "404" = "live";
     const mockFetcher = (async (input: any, init?: any) => {
@@ -237,7 +237,7 @@ describe("M10A 模組 2：模型列表刷新", () => {
     });
     expect(fallback404.status).toBe(200);
     expect(fallback404.body.refresh_mode).toBe("catalog_fallback");
-    expect(fallback404.body.message).toContain("回退");
+    expect(fallback404.body.message).toContain("手動新增");
 
     const noEndpoint = await jsonRequest(app, "/api/setup/providers/minimax-cn/refresh", {
       method: "POST",
@@ -392,7 +392,8 @@ describe("M10A 模組 2：恢復預設", () => {
     expect(provider.base_url).toBe("https://api.deepseek.com");
     expect(provider.credential.configured).toBe(true);
     expect(provider.credential.masked_hint).toBe(maskApiKey("sk-reset-test-key-0000"));
-    expect(provider.models.find((m: any) => m.id === "deepseek-v4-pro").visible).toBe(true);
+    // 未經 live fetch／未勾選的內建目錄模型不再自動 visible（模型清單只在輸入憑證取得後出現）
+    expect(provider.models.find((m: any) => m.id === "deepseek-v4-pro").visible).toBe(false);
     expect(fs.readFileSync(configPath, "utf8")).toContain("# 測試註解：請完整保留");
 
     const resetClear = await jsonRequest(app, "/api/setup/providers/deepseek/reset", {

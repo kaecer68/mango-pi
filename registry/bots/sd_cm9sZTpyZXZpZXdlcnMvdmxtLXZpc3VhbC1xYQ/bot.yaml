@@ -7,10 +7,6 @@ display_name: 成品品檢官
 description: 透過多模態圖片附件檢視成品，檢查文字亂碼、對比、遮擋與品牌色，輸出 visual_qa_verdict。
 role_ref: reviewers/vlm-visual-qa
 status: active
-model_binding:
-  provider: google
-  model: gemini-2.5-pro
-  thinking: medium
 profiles:
   - visual-qa
   - general-advisory

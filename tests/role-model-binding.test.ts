@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { CampaignEngine } from "../core/engine/state-machine";
 import { createUiApp } from "../ui/server";
 import { createMockLLM } from "./helpers/mock-llm";
-import { makeTempTenantsCopy, mockModel, repoRoot } from "./helpers/test-utils";
+import { makeTempTenantsCopy, mockModel, repoRoot, writeLegacyTestRoleBindings } from "./helpers/test-utils";
 import { makeTempConfig } from "./helpers/bot-test-utils";
 
 const registryDir = path.join(repoRoot(), "registry");
@@ -42,6 +42,7 @@ describe("角色 model_binding 引擎執行（SSOT §9.2）", () => {
   it("maker 與 checker 各自使用自己的 binding：tenant override 後模型不同且寫入 trace", async () => {
     const temp = makeTempTenantsCopy();
     cleanups.push(temp.cleanup);
+    writeLegacyTestRoleBindings(temp.tenantsRoot);
     // pm-product（maker）改綁 google/gemini-2.5-flash；checker positioning-auditor 維持 anthropic/claude-sonnet-4-5。
     writeTenantRoleBinding(temp.tenantsRoot, "pm-product", {
       provider: "google",
@@ -100,9 +101,10 @@ describe("角色 model_binding 引擎執行（SSOT §9.2）", () => {
     expect(s1bChecker?.model).toContain("anthropic/");
   });
 
-  it("checker 不再沿用 maker 模型：預設 registry binding 下兩者 provider/model 來自各自 profile", async () => {
+  it("checker 不再沿用 maker 模型：各自 profile binding 下兩者 provider/model 來自各自 profile", async () => {
     const temp = makeTempTenantsCopy();
     cleanups.push(temp.cleanup);
+    writeLegacyTestRoleBindings(temp.tenantsRoot);
     const mock = createMockLLM();
     const engine = new CampaignEngine({
       tenantsRoot: temp.tenantsRoot,
@@ -141,6 +143,7 @@ describe("角色 model_binding 引擎執行（SSOT §9.2）", () => {
   it("角色缺 model_binding → 階段明確失敗（ROLE_MODEL_NOT_CONFIGURED），不默默 fallback 全域 alias", async () => {
     const temp = makeTempTenantsCopy();
     cleanups.push(temp.cleanup);
+    writeLegacyTestRoleBindings(temp.tenantsRoot);
     // 用 override 把 pm-product 的 model_binding 清空（空物件 → 視同缺 binding）。
     const dir = path.join(temp.tenantsRoot, "demo-tenant", "overrides", "roles", "pm-product");
     fs.mkdirSync(dir, { recursive: true });
@@ -198,20 +201,16 @@ describe("Team API：角色 model_binding 持久化（SSOT §9.1/§9.2）", () =
     return (await res.json()) as any;
   }
 
-  it("GET /api/roles 與 detail 回傳明確 model_binding（含 reviewers）", async () => {
+  it("GET /api/roles 與 detail 不再硬寫初始 model_binding（等待人工選擇）", async () => {
     const temp = makeTempTenantsCopy();
     cleanups.push(temp.cleanup);
     const app = createUiApp({ tenantsRoot: temp.tenantsRoot, registryDir, serveSpa: false });
     const list = await json(await app.request("/api/roles?tenant=demo-tenant"));
     const copywriter = list.roles.find((r: any) => r.ref === "copywriter");
-    expect(copywriter.model_binding).toEqual({
-      provider: "anthropic",
-      model: "claude-sonnet-4-5",
-      thinking: "low",
-    });
-    expect(copywriter.default_model_alias).toBe("creative-copy"); // legacy 保留
+    expect(copywriter.model_binding ?? null).toBeNull();
+    expect(copywriter.default_model_alias).toBe("creative-copy"); // legacy alias 仍保留
     const detail = await json(await app.request("/api/roles/detail?tenant=demo-tenant&ref=reviewers/vlm-visual-qa"));
-    expect(detail.role.model_binding.model).toBe("gemini-2.5-pro");
+    expect(detail.role.model_binding ?? null).toBeNull();
   });
 
   it("PATCH model_binding 寫入 tenant override（保留樂觀鎖）；重新讀取生效", async () => {

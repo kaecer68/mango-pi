@@ -7,10 +7,6 @@ display_name: 分發營運專員
 description: 負責授權總檢、UTM 追蹤、安全草稿推送、漏斗數據與輿情回收，並協作 S7 漏斗斷點歸因與修正工單。
 role_ref: distribution-ops
 status: active
-model_binding:
-  provider: google
-  model: gemini-2.5-flash
-  thinking: off
 profiles:
   - content-collab
   - general-advisory

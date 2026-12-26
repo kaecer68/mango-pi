@@ -1,5 +1,8 @@
 # MANGO-PI 角色 Agent Bot 重新設計提案（Role Bot Architecture Proposal）
 
+> **2026-12-26 業主修正（優先於下文舊設計）**：① Setup 刪除供應商設定採 logout／卸載語義：只移除 provider 設定、模型選擇與已存 API Key，**不刪除底座供應商定義，也不因角色引用而阻擋**（角色由使用者自行改選）；② 角色 registry 不硬寫預設 `model_binding`，角色模型由使用者在 Team 從 setup 已驗證憑證後取得的模型清單人工選擇；③ pi-ai 內建模型僅作能力 metadata，不自動 visible／enabled；使用者輸入有效憑證後才向供應商取得最新模型清單。
+>
+
 > **版本 v7（2026-12-25）** — 依 k3.1-pro 第六輪設計審查（Verdict = `REVISE`，只剩 1 組 recipient schema 同步）修訂。逐條處置見 **§20 Sixth-round review response**；**§15–§19 為歷史處置紀錄**，不是最終關閉證明。
 > 狀態：**設計提案（未實作）**。本文件不修改任何實作程式、不新增 migration、不呼叫任何真實 provider API、未輸出任何金鑰／憑證。
 > **2026-12-25 Phase 0 更新**：D1–D12 已由 `docs/ROLE-AGENT-BOT-DECISIONS.md` 正式拍板；Phase 0 決策與 SSOT 同步完成；Phase 1 可依 pre-cutover（舊權威＋derived read-only projection）開始，Phase 2 cutover 仍需 Phase 1 acceptance、drain、reconcile 與 reverse recovery。

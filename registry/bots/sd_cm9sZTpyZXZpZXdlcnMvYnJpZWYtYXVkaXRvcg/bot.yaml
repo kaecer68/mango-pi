@@ -7,10 +7,6 @@ display_name: 視覺構想審查官
 description: 出圖前獨立檢查 Art Brief 是否忠於已核准文案、賣法主軸與 design-tokens，以及安全區與負向約束是否合理。
 role_ref: reviewers/brief-auditor
 status: active
-model_binding:
-  provider: openai
-  model: gpt-4.1
-  thinking: medium
 profiles:
   - content-collab
   - general-advisory

@@ -7,10 +7,6 @@ display_name: 定位審查官
 description: 以 marketing-council 審查市場方向、賣法定位與證據鏈，必須提出至少一位反對派視角。
 role_ref: reviewers/positioning-auditor
 status: active
-model_binding:
-  provider: anthropic
-  model: claude-sonnet-4-5
-  thinking: high
 profiles:
   - content-collab
   - general-advisory

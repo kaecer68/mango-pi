@@ -526,8 +526,8 @@ function buildModelsForProvider(
     string,
     { raw: ProviderModelSeedCache; source: string }
   >();
-  // 只呈現使用者挑選過的模型、線上查到的模型與手動新增模型。
-  // 不再把 registry 的預設模型種子當成已啟用清單，避免出現已下架或未挑選的模型。
+  // 內建目錄只作 metadata／能力推斷，不再自動當成已啟用的可選清單。
+  // 只有使用者透過 live fetch（已驗證憑證）或手動新增並勾選的模型才會 visible／enabled。
   for (const model of builtinModelsFor(definition)) {
     map.set(model.id, {
       raw: {
@@ -584,7 +584,7 @@ function buildModelsForProvider(
     const flags = inferCapabilities(definition.id, raw as unknown as Record<string, any>);
     const visible = visibleSet
       ? visibleSet.has(raw.id) && !hiddenSet.has(raw.id)
-      : !hiddenSet.has(raw.id);
+      : (source === "custom" || source === "live") && !hiddenSet.has(raw.id);
     return {
       id: raw.id,
       name: raw.name ?? raw.id,
@@ -946,6 +946,17 @@ export function resetProviderConfig(
   const { rawAfter } = mutateCatalogConfig(options, payload.expected_sha256, (doc) => {
     if (doc.hasIn(["providers", providerId])) doc.deleteIn(["providers", providerId]);
   });
+  // /logout：同時移除該供應商的 live model cache，避免重新加入時自動出現舊模型清單。
+  const cache = loadModelCatalogCache(options.modelCatalogCachePath, options.env);
+  if (Object.prototype.hasOwnProperty.call(cache.providers, providerId)) {
+    const nextProviders = { ...cache.providers };
+    delete nextProviders[providerId];
+    saveModelCatalogCache(
+      { version: cache.version, providers: nextProviders },
+      options.modelCatalogCachePath,
+      options.env,
+    );
+  }
   return {
     config_sha256: sha256Text(rawAfter),
     snapshot: configResponseSnapshot(options, rawAfter),
@@ -1285,10 +1296,10 @@ export async function refreshProviderModels(
   const live = refreshUrlAndHeaders(definition, baseUrl, apiKey);
   const requiresKey = definition.requiresApiKey;
   if (!definition.supportsRefresh || !live) {
-    return fallback("此供應商不支援線上模型列表，已使用 pi-ai 內建目錄。");
+    return fallback("此供應商不支援線上模型列表，請手動新增模型。");
   }
   if (requiresKey && !apiKey) {
-    return fallback("尚未設定 API 金鑰，已使用 pi-ai 內建目錄。");
+    return fallback("尚未設定 API 金鑰；未取得可用模型清單。");
   }
   const fetcher = options.providerModelFetcher ?? fetch;
   let response: Response | undefined;
@@ -1297,7 +1308,7 @@ export async function refreshProviderModels(
   } catch (error) {
     return fallback(
       sanitizeErrorMessage(
-        `線上模型列表連線失敗，已回退內建目錄：${error instanceof Error ? error.message : String(error)}`,
+        `線上模型列表連線失敗：${error instanceof Error ? error.message : String(error)}`,
       ),
     );
   }
@@ -1316,20 +1327,20 @@ export async function refreshProviderModels(
     );
   }
   if (status === 404 || status === 405) {
-    return fallback("此供應商沒有可用的 /models 端點，已優雅回退至 pi-ai 內建目錄。");
+    return fallback("此供應商沒有可用的 /models 端點，請手動新增模型。");
   }
   if (status < 200 || status >= 300) {
-    return fallback(`線上模型列表暫時不可用（HTTP ${status}），已回退內建目錄。`);
+    return fallback(`線上模型列表暫時不可用（HTTP ${status}），請稍後再試或手動新增模型。`);
   }
   let payload: unknown;
   try {
     payload = await response.json();
   } catch {
-    return fallback("線上模型列表回應無法解析，已回退內建目錄。");
+    return fallback("線上模型列表回應無法解析，請稍後再試或手動新增模型。");
   }
   const liveModels = parseLiveModels(providerId, payload);
   if (liveModels.length === 0) {
-    return fallback("線上模型列表為空，已回退內建目錄。");
+    return fallback("線上模型列表為空，請手動新增模型。");
   }
 
   const cache = loadModelCatalogCache(options.modelCatalogCachePath, options.env);

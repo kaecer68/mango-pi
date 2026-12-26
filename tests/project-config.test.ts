@@ -11,7 +11,7 @@ import { CampaignEngine } from "../core/engine/state-machine";
 import { RunManager } from "../core/runtime/run-manager";
 import { createUiApp } from "../ui/server";
 import { createMockLLM } from "./helpers/mock-llm";
-import { makeTempTenantsCopy, repoRoot } from "./helpers/test-utils";
+import { makeTempTenantsCopy, repoRoot, writeLegacyTestRoleBindings } from "./helpers/test-utils";
 
 const registryDir = path.join(repoRoot(), "registry");
 const cleanups: Array<() => void> = [];
@@ -33,6 +33,7 @@ describe("專案配置（project_config）", () => {
   it("建立專案時保存所選工作流、產品與入口；角色模型預設不凍結", async () => {
     const temp = makeTempTenantsCopy();
     cleanups.push(temp.cleanup);
+    writeLegacyTestRoleBindings(temp.tenantsRoot);
     writeTenantRoleBinding(temp.tenantsRoot, "pm-product", "google", "gemini-2.5-flash");
     const engine = new CampaignEngine({
       tenantsRoot: temp.tenantsRoot,
@@ -62,6 +63,7 @@ describe("專案配置（project_config）", () => {
   it("Team 之後修改角色模型會同步套用到既有專案（不凍結舊值）", async () => {
     const temp = makeTempTenantsCopy();
     cleanups.push(temp.cleanup);
+    writeLegacyTestRoleBindings(temp.tenantsRoot);
     writeTenantRoleBinding(temp.tenantsRoot, "pm-product", "google", "gemini-2.5-flash");
     const mock = createMockLLM();
     const engine = new CampaignEngine({
@@ -95,6 +97,7 @@ describe("專案配置（project_config）", () => {
   it("config API：修改配置、匯出 bundle、跨 tenant 匯入並可重設覆寫", async () => {
     const temp = makeTempTenantsCopy();
     cleanups.push(temp.cleanup);
+    writeLegacyTestRoleBindings(temp.tenantsRoot);
     writeTenantRoleBinding(temp.tenantsRoot, "pm-product", "google", "gemini-2.5-flash");
     const engine = new CampaignEngine({
       tenantsRoot: temp.tenantsRoot,
@@ -236,6 +239,7 @@ describe("專案配置（project_config）", () => {
   it("每關卡模型覆寫：maker 使用專案 stage_models，checker 仍跟隨自己 Team 設定", async () => {
     const temp = makeTempTenantsCopy();
     cleanups.push(temp.cleanup);
+    writeLegacyTestRoleBindings(temp.tenantsRoot);
     writeTenantRoleBinding(temp.tenantsRoot, "pm-product", "google", "gemini-2.5-flash");
     const mock = createMockLLM();
     const engine = new CampaignEngine({

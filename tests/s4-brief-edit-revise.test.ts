@@ -7,6 +7,7 @@ import { createAssistantMessageEventStream } from "@mariozechner/pi-ai";
 import { CampaignEngine, type CampaignState } from "../core/engine/state-machine";
 import { ConflictError, ValidationError, sha256Text } from "../core/runtime/yaml-guard";
 import { createDemoWorkspace, type DemoWorkspace } from "./helpers/m4a-fixture";
+import { writeLegacyTestRoleBindings } from "./helpers/test-utils";
 
 const fixtures: DemoWorkspace[] = [];
 afterEach(() => {
@@ -117,6 +118,7 @@ function makeBriefArtifact(): Record<string, unknown> {
 async function setupCampaign(streamFn?: StreamFn) {
   const fixture = createDemoWorkspace("mkt-s4-");
   fixtures.push(fixture);
+  writeLegacyTestRoleBindings(fixture.root, fixture.tenantId);
   const engine = new CampaignEngine({
     tenantsRoot: fixture.root,
     registryDir: path.join(process.cwd(), "registry"),

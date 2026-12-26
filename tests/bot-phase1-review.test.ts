@@ -1418,7 +1418,7 @@ describe("P1-9 snapshot responder 四象限", () => {
   });
 });
 
-describe("P1-10 PROVIDER_IN_USE reference scan", () => {
+describe("P1-10 provider reference scan + logout（移除設定不刪底座、不阻擋引用）", () => {
   function editBaseBotBinding(regDir: string, botId: string, provider: string, model: string): void {
     const file = path.join(regDir, "bots", botIdSafeDir(botId), "bot.yaml");
     const doc = parseYaml(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
@@ -1426,7 +1426,7 @@ describe("P1-10 PROVIDER_IN_USE reference scan", () => {
     fs.writeFileSync(file, stringifyYaml(doc), "utf8");
   }
 
-  it("base / 兩 tenant / custom / orchestrator+workspace / 三種 project override 引用 → 409 PROVIDER_IN_USE、零變更", async () => {
+  it("引用存在時 logout 仍可移除供應商設定（保留底座與引用，不刪 provider definition）", async () => {
     const f = setup();
     const secondDir = makeSecondTenantCopy(f.tenants.tenantsRoot, "tenant-b");
     // 1. base bot
@@ -1493,18 +1493,16 @@ describe("P1-10 PROVIDER_IN_USE reference scan", () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ clear_api_key: true }),
     });
-    expect(reset.status).toBe(409);
-    const body = await json(reset);
-    expect(body.code).toBe("PROVIDER_IN_USE");
-    expect(Array.isArray(body.detail?.references)).toBe(true);
-    expect(body.detail.references.length).toBe(scan.references.length);
-    // config / credential / projection 零改變
-    expect(fs.readFileSync(f.configPath, "utf8")).toBe(configBefore);
-    expect(fs.readFileSync(f.credentialsPath, "utf8")).toBe(credentialsBefore);
+    expect(reset.status).toBe(200);
+    // config 設定已移除；credentials 已登出；引用資料（bot/project overrides）不被系統改寫
+    expect(fs.readFileSync(f.configPath, "utf8")).not.toBe(configBefore);
+    expect(fs.readFileSync(f.credentialsPath, "utf8")).not.toBe(credentialsBefore);
     expect(fs.readFileSync(wsOverridePath, "utf8")).toBe(wsBefore);
-    // provider 仍存在
+    // 供應商底座定義仍存在，只是不再掛載設定
     const snap = await json(await f.app.request("/api/setup/providers"));
-    expect(snap.providers.some((p: any) => p.id === "custom-openai")).toBe(true);
+    const p = snap.providers.find((x: any) => x.id === "custom-openai");
+    expect(p).toBeTruthy();
+    expect(p.configured).toBe(false);
   }, 15000);
 
   it("無任何引用時 reset 成功刪除 provider config / credential", async () => {
@@ -1760,7 +1758,7 @@ describe("v2 P0-1 settlement 自身失敗：成本保存狀態與回應一致", 
 });
 
 describe("v2 P1-2 provider scan fail-closed / sanitized", () => {
-  it("malformed tenant YAML + malformed campaign JSON → 409 PROVIDER_REFERENCE_SCAN_FAILED、零變更、detail 無絕對路徑", async () => {
+  it("malformed tenant YAML + malformed campaign JSON → scan 仍回報 scan_errors；logout 不依賴掃描、仍可移除設定", async () => {
     const f = setup({ assistant_model: null });
     const badRoleDir = path.join(f.tenantDir, "overrides", "roles", "bad-ref");
     fs.mkdirSync(badRoleDir, { recursive: true });
@@ -1792,19 +1790,16 @@ describe("v2 P1-2 provider scan fail-closed / sanitized", () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ clear_api_key: true }),
     });
-    expect(reset.status).toBe(409);
-    const body = await json(reset);
-    expect(body.code).toBe("PROVIDER_REFERENCE_SCAN_FAILED");
-    expect(body.detail.scan_error_count).toBeGreaterThanOrEqual(2);
-    expect(JSON.stringify(body)).not.toContain(f.tenantDir);
-    expect(JSON.stringify(body)).not.toContain("/private/");
-    expect(fs.readFileSync(f.configPath, "utf8")).toBe(configBefore);
-    expect(fs.readFileSync(f.credentialsPath, "utf8")).toBe(credBefore);
+    // logout 只移除 Provider 設定，不依賴 references 掃描，因此掃描壞資料也不阻擋登出
+    expect(reset.status).toBe(200);
+    expect(fs.readFileSync(f.configPath, "utf8")).not.toBe(configBefore);
+    expect(fs.readFileSync(f.credentialsPath, "utf8")).not.toBe(credBefore);
     const snap = await json(await f.app.request("/api/setup/providers"));
-    expect(snap.providers.some((p: any) => p.id === "custom-openai")).toBe(true);
+    const p = snap.providers.find((x: any) => x.id === "custom-openai");
+    expect(p?.configured).toBe(false);
   }, 15000);
 
-  it("symlink escape / unreadable file → scan_errors，reset fail-closed", async () => {
+  it("symlink escape / unreadable file → scan_errors；logout 仍可移除設定", async () => {
     const f = setup({ assistant_model: null });
     const roleDir = path.join(f.tenantDir, "overrides", "roles", "symlink-ref");
     fs.mkdirSync(roleDir, { recursive: true });
@@ -1823,8 +1818,7 @@ describe("v2 P1-2 provider scan fail-closed / sanitized", () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({}),
     });
-    expect(resetSymlink.status).toBe(409);
-    expect((await json(resetSymlink)).code).toBe("PROVIDER_REFERENCE_SCAN_FAILED");
+    expect(resetSymlink.status).toBe(200);
 
     // 移除 symlink，建立不可讀檔
     fs.unlinkSync(path.join(roleDir, "profile.yaml"));
@@ -1842,7 +1836,7 @@ describe("v2 P1-2 provider scan fail-closed / sanitized", () => {
     }
   }, 15000);
 
-  it("configPath 缺省時沿用 provider center 的 MKT_CONFIG_PATH / baseline 解析，不漏 assistant_model 參照", async () => {
+  it("configPath 缺省時 scan 沿用 provider center 的 MKT_CONFIG_PATH；logout 不阻擋引用", async () => {
     const f = setup();
     const previous = process.env.MKT_CONFIG_PATH;
     process.env.MKT_CONFIG_PATH = f.configPath;
@@ -1864,8 +1858,7 @@ describe("v2 P1-2 provider scan fail-closed / sanitized", () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({}),
       });
-      expect(reset.status).toBe(409);
-      expect((await json(reset)).code).toBe("PROVIDER_IN_USE");
+      expect(reset.status).toBe(200);
     } finally {
       if (previous === undefined) delete process.env.MKT_CONFIG_PATH;
       else process.env.MKT_CONFIG_PATH = previous;

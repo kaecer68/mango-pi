@@ -7,10 +7,6 @@ display_name: 文案審查官
 description: 以 copy-editing Seven Sweeps 審查分流文案，阻擋 AI 味、誇飾與載體違規。
 role_ref: reviewers/copy-auditor
 status: active
-model_binding:
-  provider: anthropic
-  model: claude-sonnet-4-5
-  thinking: high
 profiles:
   - content-collab
   - general-advisory

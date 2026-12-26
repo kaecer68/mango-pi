@@ -36,7 +36,6 @@ import { assertBotStoreWriteAllowed } from "../../core/runtime/bot-cutover-state
 import { withDeploymentLock, ProcessLockBusyError } from "../../core/runtime/bot-cutover-lock";
 import crypto from "node:crypto";
 import { validateBotModelBinding } from "../../shared/bot-model-binding";
-import { findProviderReferences } from "../../core/runtime/provider-usage";
 
 function centerOptions(deps: ApiDeps): ProviderCenterOptions {
   return {
@@ -80,39 +79,6 @@ function requireKnownProvider(providerId: string, deps?: ApiDeps): void {
   }
 }
 
-export function guardProviderMutation(deps: ApiDeps, providerId: string, action: string): void {
-  const scan = findProviderReferences(providerId, {
-    registryDir: deps.registryDir,
-    tenantsRoot: deps.tenantsRoot,
-    ...(deps.configPath ? { configPath: deps.configPath } : {}),
-  });
-  if (scan.scan_errors.length > 0) {
-    throw apiError(
-      409,
-      `供應商 ${providerId} 的模型引用掃描未完成（${scan.scan_errors.length} 個錯誤），無法${action}；請先修復設定檔後重試。`,
-      "PROVIDER_REFERENCE_SCAN_FAILED",
-      {
-        provider_id: providerId,
-        scan_error_count: scan.scan_errors.length,
-        scan_errors: scan.scan_errors,
-        reference_count: scan.references.length,
-      },
-    );
-  }
-  if (scan.references.length > 0) {
-    throw apiError(
-      409,
-      `供應商 ${providerId} 仍被 ${scan.references.length} 處模型設定引用，無法${action}`,
-      "PROVIDER_IN_USE",
-      {
-        provider_id: providerId,
-        reference_count: scan.references.length,
-        references: scan.references,
-      },
-    );
-  }
-}
-
 export function registerProviderRoutes(app: Hono, deps: ApiDeps): void {
   app.get("/api/setup/providers", (c) => {
     const snapshot = buildProviderCenterSnapshot(centerOptions(deps));
@@ -146,7 +112,7 @@ export function registerProviderRoutes(app: Hono, deps: ApiDeps): void {
     requireKnownProvider(providerId, deps);
     const body = await readJsonBody(c);
     const expected = readExpectedSha256(c, body);
-    if (body.clear_api_key === true) guardProviderMutation(deps, providerId, "清除金鑰");
+    // 清除金鑰屬於供應商設定變更（logout／重新登入），不因角色仍引用而阻擋。
     const result = updateProviderConfig(
       providerId,
       { ...body, ...(expected !== undefined ? { expected_sha256: expected } : {}) },
@@ -194,7 +160,8 @@ export function registerProviderRoutes(app: Hono, deps: ApiDeps): void {
     requireKnownProvider(providerId, deps);
     const body = await readJsonBody(c).catch(() => ({} as Record<string, unknown>));
     const expected = readExpectedSha256(c, body);
-    guardProviderMutation(deps, providerId, "重置");
+    // /logout 語義：只移除 setup 掛載的供應商設定與模型選擇，不刪除底座供應商定義，
+    // 也不因角色目前仍引用而阻擋；角色需自行重新選擇其他模型。
     const result = resetProviderConfig(
       providerId,
       {

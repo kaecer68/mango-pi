@@ -141,7 +141,7 @@ describe("assistant_model 獨立全域 binding（SSOT §9.3）", () => {
     expect(resolved.binding.provider).toBe("google");
   });
 
-  it("registry 全部角色（含 reviewers）都有明確初始 model_binding", async () => {
+  it("registry 角色不硬寫預設 model_binding（由使用者在 Team 選擇）", async () => {
     const { loadEffectiveRoleProfile } = await import("../core/engine/override-resolver");
     const { defaultRegistryDir } = await import("../core/tenant/workspace");
     const { normalizeModelBinding } = await import("../shared/model-binding");
@@ -163,7 +163,7 @@ describe("assistant_model 獨立全域 binding（SSOT §9.3）", () => {
     ];
     for (const role of roles) {
       const profile = loadEffectiveRoleProfile(registryDir, role).profile;
-      expect(normalizeModelBinding(profile.model_binding), role).toBeTruthy();
+      expect(normalizeModelBinding(profile.model_binding), role).toBeUndefined();
     }
   });
 });

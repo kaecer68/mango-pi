@@ -7,10 +7,6 @@ display_name: 企劃審查官
 description: 檢核導流、說服架構、載體指令與分發排程是否和定位主／副軸一致且可執行。
 role_ref: reviewers/strategy-auditor
 status: active
-model_binding:
-  provider: anthropic
-  model: claude-sonnet-4-5
-  thinking: high
 profiles:
   - content-collab
   - general-advisory

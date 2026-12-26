@@ -7,10 +7,6 @@ display_name: 美術設計
 description: 依已核准載體指令與定稿字案產生視覺構想與 Art Brief，決定三層渲染策略與 Layout Grammar 參數。
 role_ref: art-director
 status: active
-model_binding:
-  provider: openai
-  model: gpt-4.1
-  thinking: medium
 profiles:
   - visual-asset-workspace
   - general-advisory

@@ -386,6 +386,11 @@ describe("fail closed 與 unavailable 型別（A3/A10/A11；J5）", () => {
       ],
     });
     const credentialsPath = path.join(tenants.tempRoot, "missing-credentials.json");
+    bindRole(tenants.tenantsRoot, "copywriter", {
+      provider: "anthropic",
+      model: "claude-sonnet-4-5",
+      thinking: "low",
+    });
     const res = resolveBotModel({
       tenant: "demo-tenant",
       botId: "role:copywriter",
@@ -549,14 +554,19 @@ describe("selectBotModelForPurpose 純選擇（projection 驗證用）", () => {
   it("無 provider center 也能算出模型來源", () => {
     const tenants = makeTempTenants(cleanups);
     const tenantDir = path.join(tenants.tenantsRoot, "demo-tenant");
+    bindRole(tenants.tenantsRoot, "copywriter", {
+      provider: "custom-openai",
+      model: "m-primary",
+      thinking: "low",
+    });
     const entry = loadBotEntry({ registryDir, tenantDir, botId: "role:copywriter" })!;
     expect(entry.available).toBe(true);
     if (!entry.available) return;
     const selected = selectBotModelForPurpose({ bot: entry.bot, purpose: "chat" });
     expect(selected.ok).toBe(true);
     if (selected.ok) {
-      expect(selected.binding.provider).toBe("anthropic");
-      expect(selected.binding.model).toBe("claude-sonnet-4-5");
+      expect(selected.binding.provider).toBe("custom-openai");
+      expect(selected.binding.model).toBe("m-primary");
       expect(selected.model_source).toBe("bot_primary");
     }
     const profile = loadEffectiveRoleProfile(registryDir, "copywriter", tenantDir).profile;
