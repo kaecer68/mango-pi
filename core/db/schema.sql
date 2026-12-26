@@ -73,7 +73,12 @@ CREATE TABLE IF NOT EXISTS usage_ledger (
   attempt_id TEXT,
   call_index INTEGER,
   journal_id TEXT,
-  cost_unknown INTEGER NOT NULL DEFAULT 0
+  cost_unknown INTEGER NOT NULL DEFAULT 0,
+  CHECK (
+    actor_type IS NULL OR actor_type NOT IN ('bot','orchestrator') OR (
+      role_execution_context_digest IS NOT NULL AND policy_digest IS NOT NULL
+    )
+  )
 );
 
 CREATE TABLE IF NOT EXISTS loop_locks (

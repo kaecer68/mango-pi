@@ -178,6 +178,14 @@ describe("purpose precedence（§4.2；A2/A4/A8）", () => {
 
   it("review：checker_stage_models → project role_bindings[checker] → bot purpose_overrides.review → primary", () => {
     const f = setup();
+    bindRole(
+      f.tenants.tenantsRoot,
+      "reviewers/copy-auditor",
+      { provider: "custom-openai", model: "m-primary" },
+      {
+        review: { provider: "custom-openai", model: "m-review" },
+      },
+    );
     const project = {
       brandId: "nordic-roast",
       campaignId: "camp-1",
@@ -186,7 +194,7 @@ describe("purpose precedence（§4.2；A2/A4/A8）", () => {
     };
     const base = {
       tenant: "demo-tenant",
-      botId: "role:copywriter",
+      botId: "role:reviewers/copy-auditor",
       purpose: "review" as const,
       project,
       registryDir,

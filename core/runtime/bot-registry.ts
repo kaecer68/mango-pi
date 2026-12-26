@@ -36,6 +36,7 @@ import {
 } from "./bot-digest";
 import { HARNESS_PROPOSAL_KINDS, HARNESS_TOOL_IDS } from "../../shared/harness-scope";
 import { ASSISTANT_PROMPT_MODULE_IDS } from "./assistant-harness-router";
+import { CORE_SKILL_WHITELIST } from "./skill-composer";
 import { sha256Text } from "./yaml-guard";
 import { loadEffectiveRoleProfile } from "../engine/override-resolver";
 
@@ -112,6 +113,17 @@ function failOverride(message: string): never {
   throw new ValidationFailure("INVALID_BOT_OVERRIDE", message);
 }
 
+function realPathInside(rootDir: string, targetPath: string): boolean {
+  try {
+    if (!fs.existsSync(targetPath)) return false;
+    const rootReal = fs.existsSync(rootDir) ? fs.realpathSync(rootDir) : path.resolve(rootDir);
+    const targetReal = fs.realpathSync(targetPath);
+    return targetReal === rootReal || targetReal.startsWith(rootReal + path.sep);
+  } catch {
+    return false;
+  }
+}
+
 function availableProfileIds(registryDir: string): Set<string> {
   const ids = new Set<string>();
   const dir = path.join(registryDir, "harness-router", "profiles");
@@ -134,7 +146,36 @@ function availableProfileIds(registryDir: string): Set<string> {
   return ids;
 }
 
-function validateSkillList(value: unknown, fail: (message: string) => never, label: string): string[] {
+export interface SkillValidationContext {
+  registryDir: string;
+  tenantDir?: string;
+  requireKnown: boolean;
+}
+
+function skillExists(name: string, ctx: SkillValidationContext): boolean {
+  if ((CORE_SKILL_WHITELIST as readonly string[]).includes(name)) return true;
+  const candidates: string[] = [];
+  if (ctx.tenantDir) {
+    candidates.push(path.join(ctx.tenantDir, "overrides", "skills", name, "SKILL.md"));
+    candidates.push(path.join(ctx.tenantDir, "skills", name, "SKILL.md"));
+  }
+  candidates.push(path.join(ctx.registryDir, "skills", name, "SKILL.md"));
+  for (const file of candidates) {
+    try {
+      if (fs.existsSync(file) && fs.statSync(file).isFile()) return true;
+    } catch {
+      // ignore
+    }
+  }
+  return false;
+}
+
+function validateSkillList(
+  value: unknown,
+  fail: (message: string) => never,
+  label: string,
+  ctx: SkillValidationContext,
+): string[] {
   if (!isStringArray(value)) fail(`${label} 必須是字串陣列`);
   const out: string[] = [];
   for (const raw of value as string[]) {
@@ -149,6 +190,9 @@ function validateSkillList(value: unknown, fail: (message: string) => never, lab
       fail(`${label} 含不合法 skill 名稱：${raw}`);
     }
     if (out.includes(name)) fail(`${label} 含重複 skill：${name}`);
+    if (ctx.requireKnown && !skillExists(name, ctx)) {
+      fail(`${label} 含未知或缺少內容的 skill：${name}`);
+    }
     out.push(name);
   }
   return out;
@@ -170,11 +214,10 @@ function validateStringListNoDup(
   return out;
 }
 
-function validateCapabilities(
+function validateCapabilitiesBase(
   value: unknown,
   fail: (message: string) => never,
   label: string,
-  options: { baseCapabilities?: BotCapabilities } = {},
 ): BotCapabilities {
   if (!isRecord(value)) fail(`${label} 必須是物件`);
   for (const key of Object.keys(value)) {
@@ -184,13 +227,9 @@ function validateCapabilities(
     if (raw === undefined) return [];
     if (!isStringArray(raw)) fail(`${label}.${field} 必須是字串陣列`);
     const registrySet = field === "tools" ? TOOL_ID_SET : PROPOSAL_KIND_SET;
-    const baseSet = options.baseCapabilities
-      ? new Set(options.baseCapabilities[field])
-      : null;
     const out: string[] = [];
     for (const id of raw as string[]) {
       if (!registrySet.has(id)) fail(`${label}.${field} 含未註冊 id：${id}`);
-      if (baseSet && !baseSet.has(id)) fail(`${label}.${field} 不得超出 base 宣告：${id}`);
       if (!out.includes(id)) out.push(id);
     }
     return out;
@@ -201,11 +240,41 @@ function validateCapabilities(
   };
 }
 
-function validateA2A(
+type CapabilitiesPatch = { tools?: string[]; proposal_kinds?: string[] };
+
+/** override：只回傳有出現的巢狀欄位（省略就繼承 base，不得變成 []）。 */
+function validateCapabilitiesPatch(
   value: unknown,
   fail: (message: string) => never,
   label: string,
-  options: { baseA2A?: BotA2AConfig; allowModelOnly?: boolean } = {},
+  baseCapabilities: BotCapabilities,
+): CapabilitiesPatch {
+  if (!isRecord(value)) fail(`${label} 必須是物件`);
+  for (const key of Object.keys(value)) {
+    if (key !== "tools" && key !== "proposal_kinds") fail(`${label} 含未知欄位：${key}`);
+  }
+  const out: CapabilitiesPatch = {};
+  for (const field of ["tools", "proposal_kinds"] as const) {
+    if (!Object.prototype.hasOwnProperty.call(value, field)) continue;
+    const raw = value[field];
+    if (!isStringArray(raw)) fail(`${label}.${field} 必須是字串陣列`);
+    const registrySet = field === "tools" ? TOOL_ID_SET : PROPOSAL_KIND_SET;
+    const baseSet = new Set(baseCapabilities[field]);
+    const parsed: string[] = [];
+    for (const id of raw as string[]) {
+      if (!registrySet.has(id)) fail(`${label}.${field} 含未註冊 id：${id}`);
+      if (!baseSet.has(id)) fail(`${label}.${field} 不得超出 base 宣告：${id}`);
+      if (!parsed.includes(id)) parsed.push(id);
+    }
+    out[field] = parsed;
+  }
+  return out;
+}
+
+function validateA2ABase(
+  value: unknown,
+  fail: (message: string) => never,
+  label: string,
 ): BotA2AConfig {
   if (!isRecord(value)) fail(`${label} 必須是物件`);
   for (const key of Object.keys(value)) {
@@ -216,47 +285,112 @@ function validateA2A(
   if (value.auto_reply !== undefined && value.auto_reply !== false) {
     fail(`${label}.auto_reply 必須為 false（v1 固定 false）`);
   }
-  if (value.inbox !== undefined && !isRecord(value.inbox)) fail(`${label}.inbox 必須是物件`);
-  if (value.outbox !== undefined && !isRecord(value.outbox)) fail(`${label}.outbox 必須是物件`);
-  const inboxRaw = (value.inbox ?? {}) as Record<string, unknown>;
-  const outboxRaw = (value.outbox ?? {}) as Record<string, unknown>;
+  if (!isRecord(value.inbox)) fail(`${label}.inbox 必須是物件`);
+  if (!isRecord(value.outbox)) fail(`${label}.outbox 必須是物件`);
+  const inboxRaw = value.inbox as Record<string, unknown>;
+  const outboxRaw = value.outbox as Record<string, unknown>;
   for (const key of Object.keys(inboxRaw)) {
     if (key !== "allow" && key !== "max_hops") fail(`${label}.inbox 含未知欄位：${key}`);
   }
   for (const key of Object.keys(outboxRaw)) {
     if (key !== "allow") fail(`${label}.outbox 含未知欄位：${key}`);
   }
-  const baseInboxAllow = new Set(options.baseA2A?.inbox.allow ?? []);
-  const baseOutboxAllow = new Set(options.baseA2A?.outbox.allow ?? []);
-  const parseAllow = (raw: unknown, baseSet: Set<string>, field: string): string[] => {
+  const parseAllow = (raw: unknown, field: string): string[] => {
     if (raw === undefined) return [];
     if (!isStringArray(raw)) fail(`${label}.${field} 必須是字串陣列`);
     const out: string[] = [];
     for (const id of raw as string[]) {
       if (!isValidBotId(id)) fail(`${label}.${field} 含不合法 bot id：${id}`);
-      if (options.baseA2A && !baseSet.has(id)) fail(`${label}.${field} 不得超出 base：${id}`);
       if (!out.includes(id)) out.push(id);
     }
     return out;
   };
-  const inboxAllow = parseAllow(inboxRaw.allow, baseInboxAllow, "inbox.allow");
-  const outboxAllow = parseAllow(outboxRaw.allow, baseOutboxAllow, "outbox.allow");
-  let maxHops = options.baseA2A?.inbox.max_hops ?? 1;
+  let maxHops = 1;
   if (inboxRaw.max_hops !== undefined) {
     if (typeof inboxRaw.max_hops !== "number" || !Number.isInteger(inboxRaw.max_hops)) {
       fail(`${label}.inbox.max_hops 必須是整數`);
     }
     maxHops = inboxRaw.max_hops as number;
     if (maxHops < 1 || maxHops > 2) fail(`${label}.inbox.max_hops 必須在 1..2`);
-    if (options.baseA2A && maxHops > options.baseA2A.inbox.max_hops) {
-      fail(`${label}.inbox.max_hops 不得大於 base`);
-    }
   }
   return {
-    inbox: { allow: inboxAllow, max_hops: maxHops },
-    outbox: { allow: outboxAllow },
+    inbox: { allow: parseAllow(inboxRaw.allow, "inbox.allow"), max_hops: maxHops },
+    outbox: { allow: parseAllow(outboxRaw.allow, "outbox.allow") },
     auto_reply: false,
   };
+}
+
+interface A2APatch {
+  inbox?: { allow?: string[]; max_hops?: number };
+  outbox?: { allow?: string[] };
+}
+
+/** override：只回傳有出現的巢狀欄位（省略就繼承 base）。 */
+function validateA2APatch(
+  value: unknown,
+  fail: (message: string) => never,
+  label: string,
+  baseA2A: BotA2AConfig,
+): A2APatch {
+  if (!isRecord(value)) fail(`${label} 必須是物件`);
+  for (const key of Object.keys(value)) {
+    if (key !== "inbox" && key !== "outbox") fail(`${label} 含未知欄位：${key}`);
+  }
+  const out: A2APatch = {};
+  if (Object.prototype.hasOwnProperty.call(value, "inbox")) {
+    const inbox = value.inbox;
+    if (!isRecord(inbox)) fail(`${label}.inbox 必須是物件`);
+    for (const key of Object.keys(inbox)) {
+      if (key !== "allow" && key !== "max_hops") fail(`${label}.inbox 含未知欄位：${key}`);
+    }
+    const inboxOut: { allow?: string[]; max_hops?: number } = {};
+    if (Object.prototype.hasOwnProperty.call(inbox, "allow")) {
+      if (!isStringArray(inbox.allow)) fail(`${label}.inbox.allow 必須是字串陣列`);
+      const baseSet = new Set(baseA2A.inbox.allow);
+      const list: string[] = [];
+      for (const id of inbox.allow as string[]) {
+        if (!isValidBotId(id)) fail(`${label}.inbox.allow 含不合法 bot id：${id}`);
+        if (!baseSet.has(id)) fail(`${label}.inbox.allow 不得超出 base：${id}`);
+        if (!list.includes(id)) list.push(id);
+      }
+      inboxOut.allow = list;
+    }
+    if (Object.prototype.hasOwnProperty.call(inbox, "max_hops")) {
+      const hops = inbox.max_hops;
+      if (typeof hops !== "number" || !Number.isInteger(hops)) {
+        fail(`${label}.inbox.max_hops 必須是整數`);
+      }
+      if ((hops as number) < 1 || (hops as number) > 2) {
+        fail(`${label}.inbox.max_hops 必須在 1..2`);
+      }
+      if ((hops as number) > baseA2A.inbox.max_hops) {
+        fail(`${label}.inbox.max_hops 不得大於 base`);
+      }
+      inboxOut.max_hops = hops as number;
+    }
+    out.inbox = inboxOut;
+  }
+  if (Object.prototype.hasOwnProperty.call(value, "outbox")) {
+    const outbox = value.outbox;
+    if (!isRecord(outbox)) fail(`${label}.outbox 必須是物件`);
+    for (const key of Object.keys(outbox)) {
+      if (key !== "allow") fail(`${label}.outbox 含未知欄位：${key}`);
+    }
+    if (Object.prototype.hasOwnProperty.call(outbox, "allow")) {
+      if (!isStringArray(outbox.allow)) fail(`${label}.outbox.allow 必須是字串陣列`);
+      const baseSet = new Set(baseA2A.outbox.allow);
+      const list: string[] = [];
+      for (const id of outbox.allow as string[]) {
+        if (!isValidBotId(id)) fail(`${label}.outbox.allow 含不合法 bot id：${id}`);
+        if (!baseSet.has(id)) fail(`${label}.outbox.allow 不得超出 base：${id}`);
+        if (!list.includes(id)) list.push(id);
+      }
+      out.outbox = { allow: list };
+    } else {
+      out.outbox = {};
+    }
+  }
+  return out;
 }
 
 function validateBudget(
@@ -320,15 +454,21 @@ interface ParsedOverride {
   profiles?: string[];
   prompt_modules?: string[];
   skills?: string[]; // null-yaml → []
-  capabilities?: Partial<BotCapabilities>;
-  a2a?: { inbox?: { allow?: string[]; max_hops?: number }; outbox?: { allow?: string[] } };
+  capabilities?: CapabilitiesPatch;
+  a2a?: A2APatch;
   budget?: BotBudget;
   description?: string;
 }
 
 function parseBaseBot(
   raw: unknown,
-  context: { decodedId: string; safeDir: string; profileIds: Set<string>; registryDir: string },
+  context: {
+    decodedId: string;
+    safeDir: string;
+    profileIds: Set<string>;
+    registryDir: string;
+    tenantDir?: string;
+  },
 ): ParsedBase {
   if (!isRecord(raw)) failBase("bot.yaml 必須是物件");
   for (const key of Object.keys(raw)) {
@@ -356,8 +496,16 @@ function parseBaseBot(
       failBase("kind=role 必須有合法 role_ref");
     }
     roleRef = raw.role_ref;
-  } else if (raw.role_ref !== undefined && raw.role_ref !== null) {
-    failBase(`${kind} 不得有 role_ref`);
+    if (id !== `role:${roleRef}`) {
+      failBase(`kind=role 的 id 必須等於 role:<role_ref>（收到 id=${id}, role_ref=${roleRef}）`);
+    }
+  } else {
+    if (raw.role_ref !== undefined && raw.role_ref !== null) {
+      failBase(`${kind} 不得有 role_ref`);
+    }
+    if (id !== kind) {
+      failBase(`kind=${kind} 的 id 必須為 ${kind}（收到 ${id}）`);
+    }
   }
   const status = raw.status;
   if (status !== "active" && status !== "disabled" && status !== "deleted") {
@@ -397,10 +545,14 @@ function parseBaseBot(
   for (const required of SAFE_PROMPT_MODULES) {
     if (!promptModules.includes(required)) failBase(`prompt_modules 必須包含安全段 ${required}`);
   }
-  const skills = validateSkillList(raw.skills ?? [], failBase, "skills");
-  const capabilities = validateCapabilities(raw.capabilities ?? { tools: [], proposal_kinds: [] }, failBase, "capabilities");
+  const skills = validateSkillList(raw.skills ?? [], failBase, "skills", {
+    registryDir: context.registryDir,
+    tenantDir: context.tenantDir,
+    requireKnown: true,
+  });
+  const capabilities = validateCapabilitiesBase(raw.capabilities ?? { tools: [], proposal_kinds: [] }, failBase, "capabilities");
   if (raw.a2a === undefined) failBase("a2a 必須存在");
-  const a2a = validateA2A(raw.a2a, failBase, "a2a");
+  const a2a = validateA2ABase(raw.a2a, failBase, "a2a");
   if (a2a.inbox.max_hops < 1 || a2a.inbox.max_hops > 2) failBase("a2a.inbox.max_hops 必須在 1..2");
   const budget = raw.budget === undefined || raw.budget === null ? {} : validateBudget(raw.budget, failBase, "budget");
   return {
@@ -425,7 +577,7 @@ function parseBaseBot(
 function parseTenantOverride(
   raw: unknown,
   base: ParsedBase,
-  context: { profileIds: Set<string> },
+  context: { profileIds: Set<string>; registryDir: string; tenantDir?: string },
 ): ParsedOverride {
   if (!isRecord(raw)) failOverride("bot.override.yaml 必須是物件");
   const singleton = base.kind === "orchestrator" || base.kind === "workspace-assistant";
@@ -483,24 +635,28 @@ function parseTenantOverride(
   }
   if (raw.skills !== undefined) {
     if (raw.skills === null) out.skills = [];
-    else out.skills = validateSkillList(raw.skills, failOverride, "override.skills");
+    else {
+      out.skills = validateSkillList(raw.skills, failOverride, "override.skills", {
+        registryDir: context.registryDir,
+        tenantDir: context.tenantDir,
+        requireKnown: true,
+      });
+    }
   }
   if (raw.capabilities !== undefined) {
-    const caps = validateCapabilities(raw.capabilities, failOverride, "override.capabilities", {
-      baseCapabilities: base.capabilities,
-    });
-    out.capabilities = caps;
+    out.capabilities = validateCapabilitiesPatch(
+      raw.capabilities,
+      failOverride,
+      "override.capabilities",
+      base.capabilities,
+    );
   }
   if (raw.a2a !== undefined) {
     if (!isRecord(raw.a2a)) failOverride("override.a2a 必須是物件");
     if (Object.prototype.hasOwnProperty.call(raw.a2a, "auto_reply")) {
       failOverride("override.a2a.auto_reply 是不可變欄位");
     }
-    const a2a = validateA2A(raw.a2a, failOverride, "override.a2a", { baseA2A: base.a2a });
-    out.a2a = {
-      ...(raw.a2a.inbox !== undefined ? { inbox: a2a.inbox } : {}),
-      ...(raw.a2a.outbox !== undefined ? { outbox: a2a.outbox } : {}),
-    };
+    out.a2a = validateA2APatch(raw.a2a, failOverride, "override.a2a", base.a2a);
   }
   if (raw.budget !== undefined) {
     out.budget = validateBudget(raw.budget, failOverride, "override.budget", base.budget);
@@ -635,6 +791,7 @@ export interface BotLoadContext {
 function readPendingMarker(dir: string): "pending_rebuild" | null {
   const marker = path.join(dir, "projection_state.json");
   if (!fs.existsSync(marker)) return null;
+  if (!realPathInside(dir, marker)) return "pending_rebuild";
   try {
     const parsed = JSON.parse(fs.readFileSync(marker, "utf8")) as Record<string, unknown>;
     if (parsed.state === "pending_rebuild") return "pending_rebuild";
@@ -705,13 +862,24 @@ function listTenantCustomRoleRefs(registryDir: string, tenantDir: string): strin
   const root = path.join(tenantDir, "overrides", "roles");
   const walk = (dir: string, prefix: string): void => {
     if (!fs.existsSync(dir)) return;
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      // 無法列舉的單一目錄不拖垮整份 registry；該角色不會被視為可用。
+      return;
+    }
+    for (const entry of entries) {
       if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
       const abs = path.join(dir, entry.name);
-      if (fs.existsSync(path.join(abs, "profile.yaml"))) {
-        const baseProfile = path.join(registryDir, "roles", rel, "profile.yaml");
-        if (!fs.existsSync(baseProfile)) out.push(rel);
+      try {
+        if (fs.existsSync(path.join(abs, "profile.yaml"))) {
+          const baseProfile = path.join(registryDir, "roles", rel, "profile.yaml");
+          if (!fs.existsSync(baseProfile)) out.push(rel);
+        }
+      } catch {
+        // 單一角色檔案錯誤由後續 per-role boundary quarantine。
       }
       walk(abs, rel);
     }
@@ -730,7 +898,9 @@ function synthesizeCustomBase(
   const profile = loaded.profile as unknown as Record<string, unknown>;
   const modelBinding = (() => {
     const raw = profile.model_binding;
-    if (raw === undefined || raw === null) return null;
+    if (raw === undefined || raw === null) {
+      throw new ValidationFailure("PROVISIONING_INCOMPLETE", `自訂角色 ${roleRef} 缺少 model_binding`);
+    }
     const validated = validateBotModelBinding(raw, { label: `${roleRef}.model_binding` });
     if (!validated.ok) {
       throw new ValidationFailure("PROVISIONING_INCOMPLETE", validated.message);
@@ -781,7 +951,22 @@ function tryLoadBaseBot(
   safeDir: string,
   profileIds: Set<string>,
   basePath: string,
+  tenantDir?: string,
 ): { entry: BotEntry; parsed?: ParsedBase; baseDigest?: string } {
+  const botsRoot = path.join(registryDir, "bots");
+  if (!realPathInside(botsRoot, basePath)) {
+    const decodedGuess = botIdFromSafeDir(safeDir) ?? safeDir;
+    return {
+      entry: {
+        bot_id: decodedGuess,
+        available: false,
+        reason_code: "INVALID_BOT_REGISTRY",
+        message: "bot.yaml 路徑逃出 registry/bots 邊界（symlink/realpath containment 失敗）",
+        projection_state: null,
+        base_path: basePath,
+      },
+    };
+  }
   let raw: unknown;
   try {
     raw = parseYaml(fs.readFileSync(basePath, "utf8"));
@@ -812,7 +997,7 @@ function tryLoadBaseBot(
     };
   }
   try {
-    const parsed = parseBaseBot(raw, { decodedId: decoded, safeDir, profileIds, registryDir });
+    const parsed = parseBaseBot(raw, { decodedId: decoded, safeDir, profileIds, registryDir, tenantDir });
     const baseDigest = sha256Text(fs.readFileSync(basePath, "utf8"));
     // 完整流程（含 override/verify）由呼叫端跑；先回暫存 parsed。
     return { entry: null as unknown as BotEntry, parsed, baseDigest };
@@ -841,10 +1026,11 @@ function finalizeBaseBot(params: {
   overrideRaw?: string | null;
   overrideDigest: string | null;
   custom?: boolean;
+  ignorePending?: boolean;
 }): BotEntry {
   const { base, tenantDir, registryDir } = params;
   const safeDir = resolveSafeDirForBot(base.id);
-  if (tenantDir) {
+  if (tenantDir && params.ignorePending !== true) {
     const pendingTenant = readPendingMarker(tenantBotDir(tenantDir, safeDir));
     if (pendingTenant === "pending_rebuild") {
       return {
@@ -858,7 +1044,7 @@ function finalizeBaseBot(params: {
       };
     }
   }
-  const pendingBase = readPendingMarker(path.dirname(params.basePath));
+  const pendingBase = params.ignorePending === true ? null : readPendingMarker(path.dirname(params.basePath));
   if (pendingBase === "pending_rebuild") {
     return {
       bot_id: base.id,
@@ -878,7 +1064,7 @@ function finalizeBaseBot(params: {
       if (raw === null || raw === undefined) {
         parsedOverride = null;
       } else {
-        parsedOverride = parseTenantOverride(raw, base, { profileIds });
+        parsedOverride = parseTenantOverride(raw, base, { profileIds, registryDir, tenantDir });
       }
     } catch (error) {
       const code = error instanceof ValidationFailure ? error.reasonCode : "INVALID_BOT_OVERRIDE";
@@ -947,6 +1133,8 @@ export interface LoadBotRegistryOptions {
   tenantId?: string;
   /** 不掃 tenant custom role（只用於 base 列表）。 */
   baseOnly?: boolean;
+  /** projection 交易進行中（marker 仍存在）：驗證時暫時忽略 pending marker，驗完才清。 */
+  ignorePending?: boolean;
 }
 
 /** 載入 base registry + 可選 tenant override。singleton 缺失／重複 → throw（fail closed）。 */
@@ -965,12 +1153,20 @@ export function loadBotRegistry(options: LoadBotRegistryOptions): BotEntry[] {
   }> = [];
 
   const dirs = fs.existsSync(botsDir)
-    ? fs.readdirSync(botsDir, { withFileTypes: true }).filter((d) => d.isDirectory() && !d.name.startsWith("."))
+    ? fs
+        .readdirSync(botsDir, { withFileTypes: true })
+        .filter((d) => (d.isDirectory() || d.isSymbolicLink()) && !d.name.startsWith("."))
     : [];
   for (const dir of dirs) {
     const basePath = path.join(botsDir, dir.name, "bot.yaml");
-    if (!fs.existsSync(basePath)) continue;
-    const attempt = tryLoadBaseBot(registryDir, dir.name, profileIds, basePath);
+    let basePathExists = false;
+    try {
+      basePathExists = fs.existsSync(basePath);
+    } catch {
+      basePathExists = false;
+    }
+    if (!basePathExists) continue;
+    const attempt = tryLoadBaseBot(registryDir, dir.name, profileIds, basePath, options.tenantDir);
     if (attempt.entry) {
       entries.push(attempt.entry);
       continue;
@@ -1019,6 +1215,19 @@ export function loadBotRegistry(options: LoadBotRegistryOptions): BotEntry[] {
     if (tenantDir) {
       const candidate = tenantOverridePath(tenantDir, prepared.safeDir);
       if (fs.existsSync(candidate)) {
+        const overridesRoot = path.join(tenantDir, "overrides", "bots");
+        if (!realPathInside(overridesRoot, candidate)) {
+          entries.push({
+            bot_id: prepared.base.id,
+            available: false,
+            reason_code: "INVALID_BOT_OVERRIDE",
+            message: "bot.override.yaml 路徑逃出 tenant overrides/bots 邊界（symlink/realpath containment 失敗）",
+            projection_state: null,
+            base_path: prepared.basePath,
+            override_path: candidate,
+          });
+          continue;
+        }
         overridePath = candidate;
         overrideRaw = fs.readFileSync(candidate, "utf8");
         overrideDigest = sha256Text(overrideRaw);
@@ -1034,6 +1243,7 @@ export function loadBotRegistry(options: LoadBotRegistryOptions): BotEntry[] {
         overridePath,
         overrideRaw,
         overrideDigest,
+        ignorePending: options.ignorePending,
       }),
     );
   }
@@ -1043,79 +1253,134 @@ export function loadBotRegistry(options: LoadBotRegistryOptions): BotEntry[] {
     for (const roleRef of listTenantCustomRoleRefs(registryDir, tenantDir)) {
       const botId = `role:${roleRef}`;
       if (knownIds.has(botId)) continue;
-      const safeDir = botIdSafeDir(botId);
-      const overridePath = tenantOverridePath(tenantDir, safeDir);
-      const hasProjection = fs.existsSync(overridePath);
-      const pending = readPendingMarker(tenantBotDir(tenantDir, safeDir));
-      if (pending === "pending_rebuild") {
+      let safeDir: string;
+      try {
+        safeDir = botIdSafeDir(botId);
+      } catch {
+        // 舊資料／手動編輯留下的非法 custom role id：只隔離該角色，不得拋出拖垮其他 bots。
         entries.push({
           bot_id: botId,
           available: false,
-          reason_code: "PROJECTION_PENDING_REBUILD",
-          message: "自訂角色 bot 投影標記為 pending_rebuild；請重跑 provisioning。",
-          projection_state: "pending_rebuild",
-          override_path: overridePath,
-        });
-        continue;
-      }
-      if (!hasProjection) {
-        entries.push({
-          bot_id: botId,
-          available: false,
-          reason_code: "PROVISIONING_INCOMPLETE",
-          message: "自訂角色尚無 bot 投影；請重跑 provisioning（POST /api/roles 的 projection 步驟）。",
+          reason_code: "INVALID_BOT_ID_PATH",
+          message: "自訂角色 id 不符合 bot grammar（已隔離，不影響其他 bot）",
           projection_state: null,
           override_path: null,
         });
         continue;
       }
-      let base: ParsedBase;
       try {
-        base = synthesizeCustomBase(registryDir, tenantDir, roleRef, profileIds);
+        const overridePath = tenantOverridePath(tenantDir, safeDir);
+        const hasProjection = fs.existsSync(overridePath);
+        if (hasProjection && !realPathInside(path.join(tenantDir, "overrides", "bots"), overridePath)) {
+          entries.push({
+            bot_id: botId,
+            available: false,
+            reason_code: "INVALID_BOT_OVERRIDE",
+            message: "自訂角色投影路徑逃出 tenant overrides/bots 邊界",
+            projection_state: null,
+            override_path: overridePath,
+          });
+          continue;
+        }
+        const pending =
+          options.ignorePending === true ? null : readPendingMarker(tenantBotDir(tenantDir, safeDir));
+        if (pending === "pending_rebuild") {
+          entries.push({
+            bot_id: botId,
+            available: false,
+            reason_code: "PROJECTION_PENDING_REBUILD",
+            message: "自訂角色 bot 投影標記為 pending_rebuild；請重跑 provisioning。",
+            projection_state: "pending_rebuild",
+            override_path: overridePath,
+          });
+          continue;
+        }
+        if (!hasProjection) {
+          entries.push({
+            bot_id: botId,
+            available: false,
+            reason_code: "PROVISIONING_INCOMPLETE",
+            message: "自訂角色尚無 bot 投影；請重跑 provisioning（POST /api/roles 的 projection 步驟）。",
+            projection_state: null,
+            override_path: null,
+          });
+          continue;
+        }
+        let base: ParsedBase;
+        try {
+          base = synthesizeCustomBase(registryDir, tenantDir, roleRef, profileIds);
+        } catch (error) {
+          const code = error instanceof ValidationFailure ? error.reasonCode : "PROVISIONING_INCOMPLETE";
+          entries.push({
+            bot_id: botId,
+            available: false,
+            reason_code: code,
+            message: error instanceof Error ? error.message : String(error),
+            projection_state: null,
+            override_path: overridePath,
+          });
+          continue;
+        }
+        const basePath = path.join(tenantBotDir(tenantDir, safeDir), "bot.base.synthetic");
+        const overrideRaw = fs.readFileSync(overridePath, "utf8");
+        entries.push(
+          finalizeBaseBot({
+            registryDir,
+            tenantDir,
+            base,
+            baseDigest: sha256Text(
+              JSON.stringify({
+                synthetic_custom_role: roleRef,
+                model_binding: normalizeBindingForDigest(base.model_binding),
+              }),
+            ),
+            basePath,
+            overridePath,
+            overrideRaw,
+            overrideDigest: sha256Text(overrideRaw),
+            custom: true,
+            ignorePending: options.ignorePending,
+          }),
+        );
       } catch (error) {
-        const code = error instanceof ValidationFailure ? error.reasonCode : "PROVISIONING_INCOMPLETE";
         entries.push({
           bot_id: botId,
           available: false,
-          reason_code: code,
+          reason_code: error instanceof ValidationFailure ? error.reasonCode : "INVALID_BOT_OVERRIDE",
           message: error instanceof Error ? error.message : String(error),
           projection_state: null,
-          override_path: overridePath,
+          override_path: null,
         });
-        continue;
       }
-      const basePath = path.join(tenantBotDir(tenantDir, safeDir), "bot.base.synthetic");
-      const overrideRaw = fs.readFileSync(overridePath, "utf8");
-      entries.push(
-        finalizeBaseBot({
-          registryDir,
-          tenantDir,
-          base,
-          baseDigest: sha256Text(
-            JSON.stringify({
-              synthetic_custom_role: roleRef,
-              model_binding: normalizeBindingForDigest(base.model_binding),
-            }),
-          ),
-          basePath,
-          overridePath,
-          overrideRaw,
-          overrideDigest: sha256Text(overrideRaw),
-          custom: true,
-        }),
-      );
     }
     // tenant 投影檔指向不存在的 base bot（自訂但 role 已無 profile）→ 隔離該 bot，不影響其他
     const overridesDir = path.join(tenantDir, "overrides", "bots");
     if (fs.existsSync(overridesDir)) {
       for (const dir of fs.readdirSync(overridesDir, { withFileTypes: true })) {
-        if (!dir.isDirectory() || dir.name.startsWith(".")) continue;
+        if ((!dir.isDirectory() && !dir.isSymbolicLink()) || dir.name.startsWith(".")) continue;
         const candidate = path.join(overridesDir, dir.name, "bot.override.yaml");
-        if (!fs.existsSync(candidate)) continue;
+        let candidateExists = false;
+        try {
+          candidateExists = fs.existsSync(candidate);
+        } catch {
+          candidateExists = false;
+        }
+        if (!candidateExists) continue;
         const decoded = botIdFromSafeDir(dir.name);
         if (decoded === null || knownIds.has(decoded)) continue;
         if (entries.some((entry) => entry.bot_id === decoded)) continue;
-        const pending = readPendingMarker(path.join(overridesDir, dir.name));
+        if (!realPathInside(overridesDir, candidate)) {
+          entries.push({
+            bot_id: decoded,
+            available: false,
+            reason_code: "INVALID_BOT_OVERRIDE",
+            message: "tenant bot override 路徑逃出 overrides/bots 邊界",
+            projection_state: null,
+            override_path: candidate,
+          });
+          continue;
+        }
+        const pending = options.ignorePending === true ? null : readPendingMarker(path.join(overridesDir, dir.name));
         entries.push({
           bot_id: decoded,
           available: false,
@@ -1155,7 +1420,13 @@ export function validateTenantBotOverrideForWrite(params: {
   const safeDir = botIdSafeDir(params.botId);
   let base: ParsedBase;
   if (fs.existsSync(basePath)) {
-    const attempt = tryLoadBaseBot(params.registryDir, safeDir, profileIds, basePath);
+    const attempt = tryLoadBaseBot(
+      params.registryDir,
+      safeDir,
+      profileIds,
+      basePath,
+      params.tenantDir,
+    );
     if (!attempt.parsed) {
       throw new ValidationFailure(
         "INVALID_BOT_REGISTRY",
@@ -1168,7 +1439,11 @@ export function validateTenantBotOverrideForWrite(params: {
   } else {
     throw new ValidationFailure("BOT_NOT_FOUND", `找不到 bot base：${params.botId}`);
   }
-  const parsed = parseTenantOverride(params.override, base, { profileIds });
+  const parsed = parseTenantOverride(params.override, base, {
+    profileIds,
+    registryDir: params.registryDir,
+    tenantDir: params.tenantDir,
+  });
   const config = mergeBotConfig(base, parsed);
   postMergeInvariants(config, base, params.registryDir, params.tenantDir);
 }

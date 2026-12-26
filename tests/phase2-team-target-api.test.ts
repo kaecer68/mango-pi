@@ -6,6 +6,7 @@ import { createUiApp } from "../ui/server";
 import { RunManager } from "../core/runtime/run-manager";
 import { CatalogDb } from "../core/db/catalog-db";
 import { makeTempTenantsCopy, repoRoot } from "./helpers/test-utils";
+import { makeTempConfig } from "./helpers/bot-test-utils";
 
 const registryDir = path.join(repoRoot(), "registry");
 
@@ -65,8 +66,10 @@ function seedCampaign(
 
 describe("Phase 2 Team API", () => {
   let temp: ReturnType<typeof makeTempTenantsCopy> | null = null;
+  let extraCleanups: Array<() => void> = [];
 
   afterEach(() => {
+    for (const fn of extraCleanups.splice(0)) fn();
     temp?.cleanup();
     temp = null;
   });
@@ -169,7 +172,8 @@ describe("Phase 2 Team API", () => {
 
   it("自訂角色建立／衝突 409／刪除；內建刪除只寫 disabled 不刪 registry；restore-defaults 還原", async () => {
     temp = makeTempTenantsCopy();
-    const app = createUiApp({ tenantsRoot: temp.tenantsRoot, registryDir, serveSpa: false });
+    const configPath = makeTempConfig(extraCleanups);
+    const app = createUiApp({ tenantsRoot: temp.tenantsRoot, registryDir, configPath, serveSpa: false });
     const createRes = await app.request("/api/roles", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -180,14 +184,14 @@ describe("Phase 2 Team API", () => {
         kind: "review",
         schema: "positioning.schema.json",
         skills: ["copy-editing"],
-        model_binding: { provider: "openai", model: "gpt-4.1", thinking: "medium" },
+        model_binding: { provider: "custom-openai", model: "m-custom", thinking: "medium" },
       }),
     });
     expect(createRes.status).toBe(200);
     const created = await json(createRes);
     expect(created.role.display_name).toBe("自訂審查官");
-    expect(created.role.model_binding?.provider).toBe("openai");
-    expect(created.role.model_binding?.model).toBe("gpt-4.1");
+    expect(created.role.model_binding?.provider).toBe("custom-openai");
+    expect(created.role.model_binding?.model).toBe("m-custom");
     expect(created.role.role_meta).toBeUndefined();
     const customDir = path.join(
       temp.tenantsRoot,
@@ -199,7 +203,7 @@ describe("Phase 2 Team API", () => {
     const profileText = fs.readFileSync(path.join(customDir, "profile.yaml"), "utf8");
     expect(profileText).toContain("review_verdict.schema.json");
     expect(profileText).toContain("model_binding");
-    expect(profileText).toContain("gpt-4.1");
+    expect(profileText).toContain("m-custom");
     expect(profileText).toContain("write_draft");
     expect(profileText).toContain("bash");
     expect(profileText).toContain("edit");
@@ -212,7 +216,7 @@ describe("Phase 2 Team API", () => {
         tenant: "demo-tenant",
         slug: "custom-reviewer",
         schema: "positioning.schema.json",
-        model_binding: { provider: "openai", model: "gpt-4.1" },
+        model_binding: { provider: "custom-openai", model: "m-custom" },
       }),
     });
     expect(dup.status).toBe(409);
@@ -308,8 +312,10 @@ describe("Phase 2 Team API", () => {
 
 describe("Phase 2 Target API", () => {
   let temp: ReturnType<typeof makeTempTenantsCopy> | null = null;
+  let extraCleanups: Array<() => void> = [];
 
   afterEach(() => {
+    for (const fn of extraCleanups.splice(0)) fn();
     temp?.cleanup();
     temp = null;
   });

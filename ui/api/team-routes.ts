@@ -40,15 +40,28 @@ import type {
 } from "../../shared/types";
 import { normalizeModelBinding } from "../../shared/model-binding";
 import { validateBotModelBinding } from "../../shared/bot-model-binding";
+import { isValidBotId } from "../../core/runtime/bot-id";
+import { isModelEnabledInProviderCenter } from "../../core/runtime/bot-model";
+import { buildProviderCenterSnapshot } from "../../core/runtime/model-catalog";
 import {
-  rebuildTenantRoleProjectionNow,
-  removeTenantRoleBotProjection,
+  deleteCustomRoleWithProjection,
+  restoreTenantRoleDefaultsWithProjection,
   writeCustomRoleWithProjection,
   writeEngineRoleWithProjection,
   writeTenantRoleWithProjection,
 } from "../../core/runtime/bot-projection";
 
 const REVIEWER_LOCKED = ["write_draft", "bash", "edit"];
+const RESERVED_ROLE_SLUGS = new Set(["orchestrator", "workspace-assistant"]);
+
+function providerCenterSnapshotForTeam(deps: ApiDeps) {
+  return buildProviderCenterSnapshot({
+    ...(deps.configPath ? { configPath: deps.configPath } : {}),
+    ...(deps.credentialsPath ? { credentialsPath: deps.credentialsPath } : {}),
+    ...(deps.modelCatalogCachePath ? { modelCatalogCachePath: deps.modelCatalogCachePath } : {}),
+    ...(deps.providerCenterEnv ? { env: deps.providerCenterEnv } : {}),
+  });
+}
 
 function roleParam(c: Context): string {
   const direct = c.req.param("roleId");
@@ -516,8 +529,16 @@ export function registerTeamRoutes(app: Hono, deps: ApiDeps): void {
     const tenantDir = requireTenantDir(deps, tenant);
     const slugRaw = pickString(body.slug, body.id, body.role_id, body.roleId);
     if (!slugRaw) throw apiError(400, "缺少 slug", "INVALID_BODY");
-    if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(slugRaw) || slugRaw.includes("..")) {
-      throw apiError(400, `slug 不合法：${slugRaw}`, "INVALID_PARAM");
+    if (
+      slugRaw.includes("..") ||
+      RESERVED_ROLE_SLUGS.has(slugRaw) ||
+      !isValidBotId(`role:${slugRaw}`)
+    ) {
+      throw apiError(
+        400,
+        `slug 不合法（僅允許小寫字母、數字與 . _ -，且不可為保留字）：${slugRaw}`,
+        "INVALID_PARAM",
+      );
     }
     const slug = slugRaw;
     const kindReview =
@@ -556,6 +577,19 @@ export function registerTeamRoutes(app: Hono, deps: ApiDeps): void {
       throw apiError(400, strictBinding.message, "INVALID_MODEL_BINDING");
     }
     const modelBinding = strictBinding.binding;
+    if (
+      !isModelEnabledInProviderCenter(
+        modelBinding.provider,
+        modelBinding.model,
+        providerCenterSnapshotForTeam(deps),
+      )
+    ) {
+      throw apiError(
+        409,
+        `模型 ${modelBinding.provider}/${modelBinding.model} 不在已啟用清單中（請先於供應商中心加入並勾選模型）。`,
+        "MODEL_DISABLED",
+      );
+    }
     const displayName = pickString(body.display_name, body.name) ?? slug;
     const allowed = Array.isArray(body.allowed_tools) ? stringArray(body.allowed_tools) : [];
     const mustUse = Array.isArray(body.must_use_tools)
@@ -667,8 +701,14 @@ export function registerTeamRoutes(app: Hono, deps: ApiDeps): void {
       return c.json({ ok: true, deleted: false, disabled: true, role });
     }
     if (info.customDir && fs.existsSync(info.customDir)) {
-      fs.rmSync(info.customDir, { recursive: true, force: true });
-      removeTenantRoleBotProjection(tenantDir, roleRef);
+      deleteCustomRoleWithProjection({
+        registryDir: deps.registryDir,
+        tenantsRoot: deps.tenantsRoot,
+        tenant: safeTenant,
+        roleRef,
+        customDir: info.customDir,
+        fault: deps.botProjectionFault,
+      });
       return c.json({ ok: true, deleted: true, disabled: false, custom: true, role_id: roleRef });
     }
     throw apiError(404, `找不到角色：${roleRef}`, "NOT_FOUND");
@@ -703,8 +743,14 @@ export function registerTeamRoutes(app: Hono, deps: ApiDeps): void {
       });
     }
     if (info.customDir && fs.existsSync(info.customDir)) {
-      fs.rmSync(info.customDir, { recursive: true, force: true });
-      removeTenantRoleBotProjection(tenantDir, roleRef);
+      deleteCustomRoleWithProjection({
+        registryDir: deps.registryDir,
+        tenantsRoot: deps.tenantsRoot,
+        tenant,
+        roleRef,
+        customDir: info.customDir,
+        fault: deps.botProjectionFault,
+      });
       return c.json({ ok: true, deleted: true, disabled: false, custom: true, role_id: roleRef });
     }
     throw apiError(404, `找不到角色：${roleRef}`, "NOT_FOUND");
@@ -722,53 +768,13 @@ export function registerTeamRoutes(app: Hono, deps: ApiDeps): void {
       body.purge_custom === true ||
       body.purgeCustom === true;
     const overridesRoot = path.join(tenantDir, "overrides", "roles");
-    let restored = 0;
-    let customRemoved = 0;
-    const affectedRefs = new Set<string>();
-    const walk = (dir: string, prefix: string): void => {
-      if (!fs.existsSync(dir)) return;
-      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-        if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
-        const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
-        affectedRefs.add(rel);
-        const abs = path.join(dir, entry.name);
-        const basePath = path.join(deps.registryDir, "roles", rel, "profile.yaml");
-        if (fs.existsSync(basePath)) {
-          let changed = false;
-          for (const filename of ["profile.override.yaml", "overlay.append.md"]) {
-            const file = path.join(abs, filename);
-            if (fs.existsSync(file)) {
-              fs.rmSync(file, { force: true });
-              changed = true;
-            }
-          }
-          if (changed) restored += 1;
-        } else if (clearCustom) {
-          fs.rmSync(abs, { recursive: true, force: true });
-          customRemoved += 1;
-          continue;
-        }
-        walk(abs, rel);
-      }
-    };
-    walk(overridesRoot, "");
-    // 投影同步：override 已移除的角色重建（或清除殘留投影）；已刪除的自訂角色移除投影
-    for (const ref of affectedRefs) {
-      const baseProfile = path.join(deps.registryDir, "roles", ref, "profile.yaml");
-      const customProfile = path.join(tenantDir, "overrides", "roles", ref, "profile.yaml");
-      if (fs.existsSync(baseProfile) || fs.existsSync(customProfile)) {
-        rebuildTenantRoleProjectionNow({
-          registryDir: deps.registryDir,
-          tenantsRoot: deps.tenantsRoot,
-          tenant,
-          roleRef: ref,
-          fault: deps.botProjectionFault,
-          configPath: deps.configPath,
-        });
-      } else {
-        removeTenantRoleBotProjection(tenantDir, ref);
-      }
-    }
+    const { restored, customRemoved } = restoreTenantRoleDefaultsWithProjection({
+      registryDir: deps.registryDir,
+      tenantsRoot: deps.tenantsRoot,
+      tenant,
+      clearCustom,
+      fault: deps.botProjectionFault,
+    });
     const refs = [
       ...scanRoleRefs(path.join(deps.registryDir, "roles")),
       ...scanRoleRefs(path.join(overridesRoot)),

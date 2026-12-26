@@ -67,12 +67,82 @@ function writeTextAtomic(filePath: string, content: string): void {
   fs.renameSync(tmp, filePath);
 }
 
+/**
+ * 嚴格的檔案刪除：存在就必須真的刪掉；失敗 throw（不得吞錯，尤其用於 restore 路徑）。
+ */
+function removeFileStrict(filePath: string): void {
+  if (!fs.existsSync(filePath) && !isDanglingSymlink(filePath)) return;
+  fs.unlinkSync(filePath);
+  if (fs.existsSync(filePath) || isDanglingSymlink(filePath)) {
+    throw new ProjectionWriteError(`無法刪除檔案：${filePath}`);
+  }
+}
+
+function isDanglingSymlink(filePath: string): boolean {
+  try {
+    const stat = fs.lstatSync(filePath);
+    return stat.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
 function removeFileIfExists(filePath: string): void {
   try {
     if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
   } catch {
-    // ignore
+    // 僅用於 property 衍生前的殘留清理；交易/restore 路徑一律用 removeFileStrict。
   }
+}
+
+/**
+ * 寫入前的 realpath containment（§2.5 / J8）：
+ * - 目標路徑必須在 root 內（lexical）
+ * - 既有 parent / target 的 realpath 必須仍在 root 內（symlink 不得逃出）
+ * - 新檔只驗既有 parent realpath（不要求 target 已存在）
+ */
+function assertContainedTarget(rootDir: string, targetPath: string, label = "target"): void {
+  const rootAbs = path.resolve(rootDir);
+  const targetAbs = path.resolve(targetPath);
+  if (targetAbs !== rootAbs && !targetAbs.startsWith(rootAbs + path.sep)) {
+    throw new ProjectionWriteError(`${label} 路徑逃出 root：${targetPath}`);
+  }
+  let existing = path.dirname(targetAbs);
+  while (!fs.existsSync(existing)) {
+    const parent = path.dirname(existing);
+    if (parent === existing) break;
+    existing = parent;
+  }
+  const rootExists = fs.existsSync(rootAbs);
+  let rootAnchor = rootAbs;
+  while (!fs.existsSync(rootAnchor)) {
+    const parent = path.dirname(rootAnchor);
+    if (parent === rootAnchor) break;
+    rootAnchor = parent;
+  }
+  const rootReal = fs.existsSync(rootAnchor) ? fs.realpathSync(rootAnchor) : rootAnchor;
+  const existingReal = fs.existsSync(existing) ? fs.realpathSync(existing) : existing;
+  const inside = rootExists
+    ? existingReal === rootReal || existingReal.startsWith(rootReal + path.sep)
+    : // root 尚未建立：existing 只能是 rootAnchor（或前提是 target parent 走既有路徑到 rootAnchor）
+      existingReal === rootReal || rootReal.startsWith(existingReal + path.sep);
+  if (!inside) {
+    throw new ProjectionWriteError(`${label} 既有 parent realpath 逃出 root：${existing}`);
+  }
+  if (fs.existsSync(targetAbs) || isDanglingSymlink(targetAbs)) {
+    if (isDanglingSymlink(targetAbs) && !fs.existsSync(targetAbs)) {
+      throw new ProjectionWriteError(`${label} 是 dangling symlink，拒絕寫入：${targetPath}`);
+    }
+    const targetReal = fs.realpathSync(targetAbs);
+    if (targetReal !== rootReal && !targetReal.startsWith(rootReal + path.sep)) {
+      throw new ProjectionWriteError(`${label} target realpath 逃出 root：${targetPath}`);
+    }
+  }
+}
+
+function writeProjectionAtomic(rootDir: string, filePath: string, content: string): void {
+  assertContainedTarget(rootDir, filePath, "projection");
+  writeTextAtomic(filePath, content);
 }
 
 function markerPath(botDir: string): string {
@@ -80,6 +150,8 @@ function markerPath(botDir: string): string {
 }
 
 function writePendingMarker(botDir: string, botId: string, now: string): void {
+  assertContainedTarget(path.dirname(botDir), botDir, "pending marker dir");
+  assertContainedTarget(path.dirname(botDir), markerPath(botDir), "pending marker");
   writeTextAtomic(
     markerPath(botDir),
     `${JSON.stringify({ state: "pending_rebuild", bot_id: botId, at: now }, null, 2)}\n`,
@@ -87,7 +159,75 @@ function writePendingMarker(botDir: string, botId: string, now: string): void {
 }
 
 function clearPendingMarker(botDir: string): void {
-  removeFileIfExists(markerPath(botDir));
+  // strict：marker 若存在卻刪不掉，必須讓呼叫端知道（不得誤以為已清）。
+  const marker = markerPath(botDir);
+  if (fs.existsSync(marker) || isDanglingSymlink(marker)) {
+    assertContainedTarget(path.dirname(botDir), marker, "pending marker");
+    removeFileStrict(marker);
+  }
+}
+
+interface PendingMarkerSnapshot {
+  target: PendingTarget;
+  existed: boolean;
+  content: string | null;
+}
+
+function snapshotPendingMarkers(targets: PendingTarget[]): PendingMarkerSnapshot[] {
+  const snapshots: PendingMarkerSnapshot[] = [];
+  for (const target of targets) {
+    const marker = markerPath(target.dir);
+    let existed = false;
+    let content: string | null = null;
+    if (fs.existsSync(marker) || isDanglingSymlink(marker)) {
+      assertContainedTarget(path.dirname(target.dir), marker, "pending marker snapshot");
+      existed = true;
+      content = fs.readFileSync(marker, "utf8");
+    }
+    snapshots.push({ target, existed, content });
+  }
+  return snapshots;
+}
+
+/** 還原操作前的 marker 狀態：原本存在的恢復原內容；原本不存在且已完整 restore 才清除。 */
+function restorePendingMarkerSnapshots(
+  snapshots: PendingMarkerSnapshot[],
+  targets: PendingTarget[],
+  restoreFailed: boolean,
+  now: string,
+): void {
+  if (snapshots.length === 0) {
+    if (restoreFailed) {
+      for (const target of targets) {
+        try {
+          writePendingMarker(target.dir, target.botId, now);
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return;
+  }
+  for (const snapshot of snapshots) {
+    try {
+      if (snapshot.existed && snapshot.content !== null) {
+        assertContainedTarget(path.dirname(snapshot.target.dir), markerPath(snapshot.target.dir), "marker restore");
+        writeTextAtomic(markerPath(snapshot.target.dir), snapshot.content);
+      } else if (restoreFailed) {
+        writePendingMarker(snapshot.target.dir, snapshot.target.botId, now);
+      } else {
+        clearPendingMarker(snapshot.target.dir);
+      }
+    } catch {
+      if (!restoreFailed) throw new ProjectionWriteError("無法還原 pending_rebuild marker");
+      // restoreFailed 時盡力保留/重建 marker
+      try {
+        writePendingMarker(snapshot.target.dir, snapshot.target.botId, now);
+      } catch {
+        // ignore
+      }
+    }
+  }
 }
 
 function tenantBotDir(tenantDir: string, botId: string): string {
@@ -431,9 +571,7 @@ export function deriveTenantRoleOverride(
   const payload: Record<string, unknown> = {};
   if (binding) payload.model_binding = bindingForYaml(binding);
   if (disabled) payload.status = "disabled";
-  if (typeof profile.description === "string" && profile.description.length > 0) {
-    payload.description = profile.description;
-  }
+  payload.description = typeof profile.description === "string" ? profile.description : "";
   // 保留既有 override 的 tenant 可設定欄位（skills/profiles/capabilities/budget/a2a/purpose_overrides）？
   // Phase 1 projection 是 derived，只寫權威換算得到的欄位；若既有 override 有其他 tenant 設定，
   // 由 Phase 2 Team/bot store 接手；此處不得默默覆蓋 tenant 已刻意設定的 bot override 欄位。
@@ -510,28 +648,40 @@ export function verifyRoleBotProjection(params: {
   registryDir: string;
   tenantDir?: string;
   roleRef: string;
+  ignorePending?: boolean;
 }): LoadedBot {
   const botId = `role:${params.roleRef}`;
   const entry = loadBotEntry({
     registryDir: params.registryDir,
     tenantDir: params.tenantDir,
     botId,
+    ...(params.ignorePending ? { ignorePending: true } : {}),
   });
   if (!entry) throw new ProjectionWriteError(`投影驗證失敗：找不到 ${botId}`);
   if (!entry.available) {
     throw new ProjectionWriteError(`投影驗證失敗：${botId} 被隔離（${entry.reason_code}）：${entry.message}`);
   }
   const effective = loadEffectiveRoleProfile(params.registryDir, params.roleRef, params.tenantDir);
-  const expected = roleModelBindingOrNull(
-    effective.profile as unknown as Record<string, unknown>,
-    params.roleRef,
-  );
+  const profile = effective.profile as unknown as Record<string, unknown>;
+  const expected = roleModelBindingOrNull(profile, params.roleRef);
   if (
     JSON.stringify(normalizeBindingForDigest(entry.bot.config.model_binding)) !==
     JSON.stringify(normalizeBindingForDigest(expected))
   ) {
     throw new ProjectionWriteError(
       `投影驗證失敗：${botId} 的 model_binding 與舊 role profile 不一致`,
+    );
+  }
+  const expectedStatus = profile.disabled === true ? "disabled" : "active";
+  if (entry.bot.config.status !== expectedStatus) {
+    throw new ProjectionWriteError(
+      `投影驗證失敗：${botId} 的 status=${entry.bot.config.status} 與舊 role profile（${expectedStatus}）不一致`,
+    );
+  }
+  const expectedDescription = typeof profile.description === "string" ? profile.description : "";
+  if (entry.bot.description !== expectedDescription) {
+    throw new ProjectionWriteError(
+      `投影驗證失敗：${botId} 的 description 與舊 role profile 不一致`,
     );
   }
   return entry.bot;
@@ -541,11 +691,13 @@ export function verifyWorkspaceAssistantProjection(params: {
   registryDir: string;
   tenantDir: string;
   configPath?: string;
+  ignorePending?: boolean;
 }): LoadedBot {
   const entry = loadBotEntry({
     registryDir: params.registryDir,
     tenantDir: params.tenantDir,
     botId: WORKSPACE_ASSISTANT_BOT_ID,
+    ...(params.ignorePending ? { ignorePending: true } : {}),
   });
   if (!entry) throw new ProjectionWriteError("投影驗證失敗：找不到 workspace-assistant");
   if (!entry.available) {
@@ -568,11 +720,13 @@ export function verifyWorkspaceAssistantProjection(params: {
 export function verifyOrchestratorProjection(params: {
   registryDir: string;
   tenantDir: string;
+  ignorePending?: boolean;
 }): LoadedBot {
   const entry = loadBotEntry({
     registryDir: params.registryDir,
     tenantDir: params.tenantDir,
     botId: ORCHESTRATOR_BOT_ID,
+    ...(params.ignorePending ? { ignorePending: true } : {}),
   });
   if (!entry || !entry.available) {
     throw new ProjectionWriteError(
@@ -598,11 +752,17 @@ function recordRevisionIfPossible(tenantDir: string, bot: LoadedBot): void {
 export interface ProjectionFileOp {
   path: string;
   content: string | null;
+  /** 寫入 containment root；省略時以 path.dirname 為 root。 */
+  rootDir?: string;
 }
 
 export interface PendingTarget {
   dir: string;
   botId: string;
+}
+
+function projectionRootFor(op: ProjectionFileOp): string {
+  return op.rootDir ?? path.dirname(op.path);
 }
 
 export interface LegacyProjectionWriteParams {
@@ -618,7 +778,10 @@ export interface LegacyProjectionWriteParams {
 
 /**
  * 兩階段備份／atomic rename／驗證／失敗還原。
- * 失敗一律 throw ProjectionWriteError（statusCode 500 code PROJECTION_WRITE_FAILED）。
+ * - marker 在 verify 成功前不得清除（verify 期間由 loader `ignorePending` 忽略；crash 仍可被隔離）。
+ * - restore 的每個 write/remove 必須真的成功；失敗一律保留/重建 pending_rebuild marker。
+ * - 失敗一律 throw ProjectionWriteError（statusCode 500 code PROJECTION_WRITE_FAILED），除非是舊權威
+ *   writeAuthority 自己的 HTTP 錯誤（409/422）且已完整還原。
  */
 export function applyLegacyWriteWithProjection(params: LegacyProjectionWriteParams): void {
   const now = params.now ?? new Date().toISOString();
@@ -626,12 +789,13 @@ export function applyLegacyWriteWithProjection(params: LegacyProjectionWritePara
   const backupFile = path.join(backupDir, "backup.json");
   const backup: {
     authorities: Array<{ path: string; before: string | null; sha256: string | null }>;
-    projections: Array<{ path: string; existed: boolean; content: string | null }>;
+    projections: Array<{ path: string; rootDir: string; existed: boolean; content: string | null }>;
   } = { authorities: [], projections: [] };
-  let pendingMarked: PendingTarget[] = [];
-  let markerWritten = false;
+  const pendingMarked: PendingTarget[] = [];
+  let markerSnapshots: PendingMarkerSnapshot[] = [];
   try {
     params.fault?.("backup");
+    markerSnapshots = snapshotPendingMarkers(params.pendingTargets);
     for (const auth of params.authorityFiles) {
       backup.authorities.push({
         path: auth.path,
@@ -644,7 +808,6 @@ export function applyLegacyWriteWithProjection(params: LegacyProjectionWritePara
       writePendingMarker(target.dir, target.botId, now);
       pendingMarked.push(target);
     }
-    markerWritten = pendingMarked.length > 0;
     params.writeAuthority();
     params.fault?.("write_authority");
     const files = params.computeProjections();
@@ -653,6 +816,7 @@ export function applyLegacyWriteWithProjection(params: LegacyProjectionWritePara
       const existed = fs.existsSync(op.path);
       backup.projections.push({
         path: op.path,
+        rootDir: projectionRootFor(op),
         existed,
         content: existed ? fs.readFileSync(op.path, "utf8") : null,
       });
@@ -660,44 +824,41 @@ export function applyLegacyWriteWithProjection(params: LegacyProjectionWritePara
     fs.writeFileSync(backupFile, JSON.stringify(backup), "utf8");
     for (const op of files) {
       params.fault?.("write_projection");
-      if (op.content === null) removeFileIfExists(op.path);
-      else writeTextAtomic(op.path, op.content);
+      if (op.content === null) {
+        assertContainedTarget(projectionRootFor(op), op.path, "projection");
+        removeFileStrict(op.path);
+      } else {
+        writeProjectionAtomic(projectionRootFor(op), op.path, op.content);
+      }
     }
-    // 舊權威 + 全部投影檔都已 atomic rename 完成 → 清 marker 後讀回驗證。
-    // 若在 writeAuthority 與 writeProjection 之間中斷，marker 仍存在（loader quarantine）。
-    for (const target of pendingMarked) clearPendingMarker(target.dir);
     params.fault?.("verify");
     params.verify(files);
+    // verify 成功後才清除 pending marker（strict：清不掉視為失敗，交由 catch 還原/保留 marker）。
+    for (const target of pendingMarked) clearPendingMarker(target.dir);
     fs.rmSync(backupDir, { recursive: true, force: true });
     params.onSuccess?.();
   } catch (error) {
     let restoreFailed = false;
     try {
       params.fault?.("restore");
-      // 還原舊權威檔
+      // 還原舊權威檔（strict remove；write 必須驗證結果）
       for (const auth of backup.authorities) {
-        if (auth.before === null) removeFileIfExists(auth.path);
+        if (auth.before === null) removeFileStrict(auth.path);
         else writeTextAtomic(auth.path, auth.before);
       }
-      // 還原投影檔
+      // 還原投影檔（strict remove / atomic write）
       for (const proj of backup.projections) {
-        if (proj.existed && proj.content !== null) writeTextAtomic(proj.path, proj.content);
-        else removeFileIfExists(proj.path);
-      }
-    } catch {
-      restoreFailed = true;
-    }
-    if (!restoreFailed) {
-      for (const target of pendingMarked) clearPendingMarker(target.dir);
-    } else {
-      // 還原失敗（或中斷）→ 一律標 pending_rebuild 讓 loader 隔離，不得當可執行設定。
-      for (const target of params.pendingTargets) {
-        try {
-          writePendingMarker(target.dir, target.botId, now);
-        } catch {
-          // ignore
+        if (proj.existed && proj.content !== null) {
+          writeProjectionAtomic(proj.rootDir, proj.path, proj.content);
+        } else {
+          assertContainedTarget(proj.rootDir, proj.path, "projection restore");
+          removeFileStrict(proj.path);
         }
       }
+      restorePendingMarkerSnapshots(markerSnapshots, params.pendingTargets, false, now);
+    } catch {
+      restoreFailed = true;
+      restorePendingMarkerSnapshots(markerSnapshots, params.pendingTargets, true, now);
     }
     try {
       fs.rmSync(backupDir, { recursive: true, force: true });
@@ -723,6 +884,83 @@ export function applyLegacyWriteWithProjection(params: LegacyProjectionWritePara
   }
 }
 
+export interface ProjectionFilesTransactionParams {
+  files: ProjectionFileOp[];
+  pendingTargets: PendingTarget[];
+  verify: (files: ProjectionFileOp[]) => void;
+  fault?: ProjectionFaultHook;
+  now?: string;
+}
+
+/**
+ * 純投影檔多檔交易（seed / restore-defaults follow-up / custom delete）：
+ * 完整 before snapshot → pending marker → atomic write/remove → read-back verify → 清 marker/backup；
+ * 任一失敗全部還原；還原失敗保留 pending_rebuild marker；零半寫、零混合狀態。
+ */
+export function applyProjectionFilesTransaction(params: ProjectionFilesTransactionParams): void {
+  const now = params.now ?? new Date().toISOString();
+  const backupDir = fs.mkdtempSync(path.join(os.tmpdir(), "mango-bot-projection-"));
+  const backup: Array<{ path: string; rootDir: string; existed: boolean; content: string | null }> = [];
+  const pendingMarked: PendingTarget[] = [];
+  let markerSnapshots: PendingMarkerSnapshot[] = [];
+  try {
+    params.fault?.("backup");
+    markerSnapshots = snapshotPendingMarkers(params.pendingTargets);
+    for (const op of params.files) {
+      const existed = fs.existsSync(op.path);
+      backup.push({
+        path: op.path,
+        rootDir: projectionRootFor(op),
+        existed,
+        content: existed ? fs.readFileSync(op.path, "utf8") : null,
+      });
+    }
+    for (const target of params.pendingTargets) {
+      writePendingMarker(target.dir, target.botId, now);
+      pendingMarked.push(target);
+    }
+    for (const op of params.files) {
+      params.fault?.("write_projection");
+      if (op.content === null) {
+        assertContainedTarget(projectionRootFor(op), op.path, "projection");
+        removeFileStrict(op.path);
+      } else {
+        writeProjectionAtomic(projectionRootFor(op), op.path, op.content);
+      }
+    }
+    params.fault?.("verify");
+    params.verify(params.files);
+    for (const target of pendingMarked) clearPendingMarker(target.dir);
+    fs.rmSync(backupDir, { recursive: true, force: true });
+  } catch (error) {
+    let restoreFailed = false;
+    try {
+      params.fault?.("restore");
+      for (const proj of backup) {
+        if (proj.existed && proj.content !== null) {
+          writeProjectionAtomic(proj.rootDir, proj.path, proj.content);
+        } else {
+          assertContainedTarget(proj.rootDir, proj.path, "projection restore");
+          removeFileStrict(proj.path);
+        }
+      }
+      restorePendingMarkerSnapshots(markerSnapshots, params.pendingTargets, false, now);
+    } catch {
+      restoreFailed = true;
+      restorePendingMarkerSnapshots(markerSnapshots, params.pendingTargets, true, now);
+    }
+    try {
+      fs.rmSync(backupDir, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
+    throw new ProjectionWriteError(
+      `bot projection 交易失敗，已嘗試還原${restoreFailed ? "（還原失敗：已標記 pending_rebuild）" : ""}：${error instanceof Error ? error.message : String(error)}`,
+      error,
+    );
+  }
+}
+
 // ── 給 Team / composer 路由用的整合 hook ────────────────────────────────────
 
 export interface RoleProjectionContext {
@@ -743,7 +981,13 @@ export function roleProjectionFilesForTenant(ctx: {
   const derived = deriveTenantRoleOverride(ctx.registryDir, ctx.tenantDir, ctx.roleRef);
   if (!derived.requiresProjection) return { files: [], targets: [], botId: derived.botId };
   return {
-    files: [{ path: derived.path, content: derived.content }],
+    files: [
+      {
+        path: derived.path,
+        content: derived.content,
+        rootDir: path.join(ctx.tenantDir, "overrides", "bots"),
+      },
+    ],
     targets: [{ dir: path.dirname(derived.path), botId: derived.botId }],
     botId: derived.botId,
   };
@@ -791,8 +1035,8 @@ export function writeTenantRoleWithProjection(params: {
         registryDir: params.registryDir,
         tenantDir,
         roleRef: params.roleRef,
+        ignorePending: true,
       });
-      if (verifiedBot) recordRevisionIfPossible(tenantDir, verifiedBot);
     },
     fault: params.fault,
     onSuccess: () => params.onSuccess?.(verifiedBot),
@@ -830,13 +1074,21 @@ export function writeEngineRoleWithProjection(params: {
     computeProjections: () => {
       const files: ProjectionFileOp[] = [];
       const base = deriveBaseRoleBot(params.registryDir, params.roleRef);
-      files.push({ path: base.path, content: base.content });
+      files.push({
+        path: base.path,
+        content: base.content,
+        rootDir: path.join(params.registryDir, "bots"),
+      });
       for (const tenant of tenants) {
         const tenantDir = path.join(params.tenantsRoot, tenant);
         if (hasCustomRoleProfile(params.registryDir, tenantDir, params.roleRef)) continue;
         const derived = deriveTenantRoleOverride(params.registryDir, tenantDir, params.roleRef);
         if (derived.requiresProjection || fs.existsSync(derived.path)) {
-          files.push({ path: derived.path, content: derived.content });
+          files.push({
+            path: derived.path,
+            content: derived.content,
+            rootDir: path.join(tenantDir, "overrides", "bots"),
+          });
         }
       }
       return files;
@@ -847,6 +1099,7 @@ export function writeEngineRoleWithProjection(params: {
         registryDir: params.registryDir,
         botId: `role:${params.roleRef}`,
         baseOnly: true,
+        ignorePending: true,
       });
       if (!baseEntry || !baseEntry.available) {
         throw new ProjectionWriteError(
@@ -860,6 +1113,7 @@ export function writeEngineRoleWithProjection(params: {
           registryDir: params.registryDir,
           tenantDir,
           roleRef: params.roleRef,
+          ignorePending: true,
         });
         verifiedBots.push({ tenantDir, bot });
       }
@@ -903,13 +1157,20 @@ export function writeCustomRoleWithProjection(params: {
     },
     computeProjections: () => {
       const derived = deriveTenantRoleOverride(params.registryDir, tenantDir, params.roleRef);
-      return [{ path: derived.path, content: derived.content }];
+      return [
+        {
+          path: derived.path,
+          content: derived.content,
+          rootDir: path.join(tenantDir, "overrides", "bots"),
+        },
+      ];
     },
     verify: () => {
       verified = verifyRoleBotProjection({
         registryDir: params.registryDir,
         tenantDir,
         roleRef: params.roleRef,
+        ignorePending: true,
       });
     },
     fault: params.fault,
@@ -937,6 +1198,7 @@ export function writeAssistantModelWithProjection<T>(params: {
     botId: WORKSPACE_ASSISTANT_BOT_ID,
   }));
   let result: T | undefined;
+  const verifiedWorkspaceBots: Array<{ tenantDir: string; bot: LoadedBot }> = [];
   applyLegacyWriteWithProjection({
     authorityFiles: [{ path: configFile, before }],
     pendingTargets: targets,
@@ -949,7 +1211,11 @@ export function writeAssistantModelWithProjection<T>(params: {
         const tenantDir = path.join(params.tenantsRoot, tenant);
         const derived = deriveWorkspaceAssistantOverride(params.registryDir, tenantDir, params.configPath);
         if (derived.content !== null || fs.existsSync(derived.path)) {
-          files.push({ path: derived.path, content: derived.content });
+          files.push({
+            path: derived.path,
+            content: derived.content,
+            rootDir: path.join(tenantDir, "overrides", "bots"),
+          });
         }
       }
       return files;
@@ -961,12 +1227,14 @@ export function writeAssistantModelWithProjection<T>(params: {
           registryDir: params.registryDir,
           tenantDir,
           configPath: params.configPath,
+          ignorePending: true,
         });
-        recordRevisionIfPossible(tenantDir, bot);
+        verifiedWorkspaceBots.push({ tenantDir, bot });
       }
     },
     fault: params.fault,
   });
+  for (const { tenantDir, bot } of verifiedWorkspaceBots) recordRevisionIfPossible(tenantDir, bot);
   return result as T;
 }
 
@@ -1009,11 +1277,16 @@ export function writeOrchestratorModelOverride(params: {
   applyLegacyWriteWithProjection({
     authorityFiles: [{ path: file, before }],
     pendingTargets: [{ dir: markerDir, botId }],
-    writeAuthority: () => writeTextAtomic(file, content),
+    writeAuthority: () =>
+      writeProjectionAtomic(path.join(params.tenantDir, "overrides", "bots"), file, content),
     // override 檔同時是 authority 與投影（orchestrator 無舊執行權威）；不得重複備份/還原同一路徑。
     computeProjections: () => [],
     verify: () => {
-      verified = verifyOrchestratorProjection({ registryDir: params.registryDir, tenantDir: params.tenantDir });
+      verified = verifyOrchestratorProjection({
+        registryDir: params.registryDir,
+        tenantDir: params.tenantDir,
+        ignorePending: true,
+      });
     },
     fault: params.fault,
   });
@@ -1024,10 +1297,11 @@ export function writeOrchestratorModelOverride(params: {
 /** 刪除自訂角色後移除其 bot 投影（Phase 1 無 tombstone；歷史 conversation 仍保留）。 */
 export function removeTenantRoleBotProjection(tenantDir: string, roleRef: string): void {
   const botId = `role:${roleRef}`;
-  try {
-    fs.rmSync(tenantBotDir(tenantDir, botId), { recursive: true, force: true });
-  } catch {
-    // ignore
+  const dir = tenantBotDir(tenantDir, botId);
+  if (!fs.existsSync(dir)) return;
+  fs.rmSync(dir, { recursive: true, force: true });
+  if (fs.existsSync(dir)) {
+    throw new ProjectionWriteError(`無法移除 bot projection 目錄：${dir}`);
   }
 }
 
@@ -1049,18 +1323,23 @@ export function rebuildTenantRoleProjectionNow(params: {
   const now = new Date().toISOString();
   try {
     const derived = deriveTenantRoleOverride(params.registryDir, tenantDir, params.roleRef);
-    if (derived.content === null) removeFileIfExists(derived.path);
-    else {
+    const rootDir = path.join(tenantDir, "overrides", "bots");
+    if (derived.content === null) {
+      assertContainedTarget(rootDir, derived.path, "projection");
+      removeFileStrict(derived.path);
+    } else {
       params.fault?.("write_projection");
-      writeTextAtomic(derived.path, derived.content);
+      writeProjectionAtomic(rootDir, derived.path, derived.content);
     }
-    clearPendingMarker(dir);
     params.fault?.("verify");
+    // verify 期間 marker 尚未清除時以 ignorePending 忽略；成功後才清除（strict）。
     const bot = verifyRoleBotProjection({
       registryDir: params.registryDir,
       tenantDir,
       roleRef: params.roleRef,
+      ignorePending: true,
     });
+    clearPendingMarker(dir);
     recordRevisionIfPossible(tenantDir, bot);
     return bot;
   } catch (error) {
@@ -1075,6 +1354,182 @@ export function rebuildTenantRoleProjectionNow(params: {
       error,
     );
   }
+}
+
+function listFilesRecursive(dir: string): string[] {
+  const out: string[] = [];
+  if (!fs.existsSync(dir)) return out;
+  const walk = (current: string): void => {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      if (entry.name.startsWith(".")) continue;
+      const abs = path.join(current, entry.name);
+      if (entry.isDirectory()) walk(abs);
+      else if (entry.isFile() || entry.isSymbolicLink()) out.push(abs);
+    }
+  };
+  walk(dir);
+  return out;
+}
+
+/** 自訂角色刪除：authority（role profile/overlay）與 bot 投影同一交易，失敗完整還原。 */
+export function deleteCustomRoleWithProjection(params: {
+  registryDir: string;
+  tenantsRoot: string;
+  tenant: string;
+  roleRef: string;
+  customDir: string;
+  fault?: ProjectionFaultHook;
+}): void {
+  const tenantDir = path.join(params.tenantsRoot, params.tenant);
+  const botId = `role:${params.roleRef}`;
+  const botDir = tenantBotDir(tenantDir, botId);
+  const botFile = path.join(botDir, "bot.override.yaml");
+  const overridesRoot = path.join(tenantDir, "overrides", "bots");
+  const authorityFiles = listFilesRecursive(params.customDir).map((file) => ({
+    path: file,
+    before: fs.readFileSync(file, "utf8"),
+  }));
+  applyLegacyWriteWithProjection({
+    authorityFiles,
+    pendingTargets: [{ dir: botDir, botId }],
+    writeAuthority: () => {
+      fs.rmSync(params.customDir, { recursive: true, force: true });
+      if (fs.existsSync(params.customDir)) {
+        throw new ProjectionWriteError("無法移除自訂角色目錄");
+      }
+    },
+    computeProjections: () => [{ path: botFile, content: null, rootDir: overridesRoot }],
+    verify: () => {
+      if (fs.existsSync(params.customDir)) {
+        throw new ProjectionWriteError("自訂角色目錄仍存在（刪除未完成）");
+      }
+      if (fs.existsSync(botFile)) {
+        throw new ProjectionWriteError("自訂角色 bot 投影仍存在（刪除未完成）");
+      }
+    },
+    fault: params.fault,
+  });
+  // 交易成功後的非必要 cleanup：失敗只留下空目錄，不得在 commit 後追加會造成 500 的 mutation。
+  try {
+    if (fs.existsSync(botDir)) fs.rmSync(botDir, { recursive: true, force: true });
+  } catch {
+    // 留空目錄比半寫安全；authority 與 bot 投影檔已完整刪除並驗證。
+  }
+}
+
+/**
+ * restore-defaults：先完整備份 overrides/roles 全部檔案，再刪除 override/custom，
+ * 接著重建所有受影響角色的 bot 投影；verify 成功才清 marker；任何失敗還原全部檔案與投影。
+ */
+export function restoreTenantRoleDefaultsWithProjection(params: {
+  registryDir: string;
+  tenantsRoot: string;
+  tenant: string;
+  clearCustom: boolean;
+  fault?: ProjectionFaultHook;
+}): { restored: number; customRemoved: number } {
+  const tenantDir = path.join(params.tenantsRoot, params.tenant);
+  const overridesRoot = path.join(tenantDir, "overrides", "roles");
+  const affectedRefs = new Set<string>();
+  const scan = (dir: string, prefix: string): void => {
+    if (!fs.existsSync(dir)) return;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      affectedRefs.add(rel);
+      scan(path.join(dir, entry.name), rel);
+    }
+  };
+  scan(overridesRoot, "");
+  const authorityFiles = listFilesRecursive(overridesRoot).map((file) => ({
+    path: file,
+    before: fs.readFileSync(file, "utf8"),
+  }));
+  const botOverridesRoot = path.join(tenantDir, "overrides", "bots");
+  const pendingTargets: PendingTarget[] = [...affectedRefs].map((ref) => ({
+    dir: tenantBotDir(tenantDir, `role:${ref}`),
+    botId: `role:${ref}`,
+  }));
+  let restored = 0;
+  let customRemoved = 0;
+  const roleStillExists = (ref: string): boolean =>
+    fs.existsSync(path.join(params.registryDir, "roles", ref, "profile.yaml")) ||
+    fs.existsSync(path.join(tenantDir, "overrides", "roles", ref, "profile.yaml"));
+  applyLegacyWriteWithProjection({
+    authorityFiles,
+    pendingTargets,
+    writeAuthority: () => {
+      const walk = (dir: string, prefix: string): void => {
+        if (!fs.existsSync(dir)) return;
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+          const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+          const abs = path.join(dir, entry.name);
+          const basePath = path.join(params.registryDir, "roles", rel, "profile.yaml");
+          if (fs.existsSync(basePath)) {
+            let changed = false;
+            for (const filename of ["profile.override.yaml", "overlay.append.md"]) {
+              const file = path.join(abs, filename);
+              if (fs.existsSync(file)) {
+                fs.unlinkSync(file);
+                if (fs.existsSync(file)) {
+                  throw new ProjectionWriteError(`無法移除 override 檔：${file}`);
+                }
+                changed = true;
+              }
+            }
+            if (changed) restored += 1;
+          } else if (params.clearCustom) {
+            fs.rmSync(abs, { recursive: true, force: true });
+            if (fs.existsSync(abs)) {
+              throw new ProjectionWriteError(`無法移除自訂角色目錄：${abs}`);
+            }
+            customRemoved += 1;
+            continue;
+          }
+          walk(abs, rel);
+        }
+      };
+      walk(overridesRoot, "");
+    },
+    computeProjections: () => {
+      const ops: ProjectionFileOp[] = [];
+      for (const ref of affectedRefs) {
+        const botId = `role:${ref}`;
+        const botFile = path.join(tenantBotDir(tenantDir, botId), "bot.override.yaml");
+        if (roleStillExists(ref)) {
+          const derived = deriveTenantRoleOverride(params.registryDir, tenantDir, ref);
+          if (derived.content !== null) {
+            ops.push({ path: derived.path, content: derived.content, rootDir: botOverridesRoot });
+          } else if (fs.existsSync(derived.path)) {
+            ops.push({ path: derived.path, content: null, rootDir: botOverridesRoot });
+          }
+        } else if (fs.existsSync(botFile)) {
+          ops.push({ path: botFile, content: null, rootDir: botOverridesRoot });
+        }
+      }
+      return ops;
+    },
+    verify: () => {
+      for (const ref of affectedRefs) {
+        if (!roleStillExists(ref)) {
+          const botFile = path.join(tenantBotDir(tenantDir, `role:${ref}`), "bot.override.yaml");
+          if (fs.existsSync(botFile)) {
+            throw new ProjectionWriteError(`已刪除自訂角色的 bot 投影仍存在：${ref}`);
+          }
+          continue;
+        }
+        verifyRoleBotProjection({
+          registryDir: params.registryDir,
+          tenantDir,
+          roleRef: ref,
+          ignorePending: true,
+        });
+      }
+    },
+    fault: params.fault,
+  });
+  return { restored, customRemoved };
 }
 
 // ── pending_rebuild repair / seed / migration ───────────────────────────────
@@ -1098,10 +1553,20 @@ export function repairPendingProjections(params: {
     const roleRef = botId.slice(5);
     try {
       const derived = deriveTenantRoleOverride(params.registryDir, tenantDir, roleRef);
-      if (derived.content !== null) writeTextAtomic(derived.path, derived.content);
-      // marker 必須在驗證前清除（loader 會把 pending marker 當 quarantine）；失敗再補回。
+      const rootDir = path.join(tenantDir, "overrides", "bots");
+      if (derived.content !== null) writeProjectionAtomic(rootDir, derived.path, derived.content);
+      else {
+        assertContainedTarget(rootDir, derived.path, "projection");
+        removeFileStrict(derived.path);
+      }
+      // marker 尚未清除時以 ignorePending 驗證；驗證成功後才清 marker（strict）。
+      verifyRoleBotProjection({
+        registryDir: params.registryDir,
+        tenantDir,
+        roleRef,
+        ignorePending: true,
+      });
       clearPendingMarker(dir);
-      verifyRoleBotProjection({ registryDir: params.registryDir, tenantDir, roleRef });
       return true;
     } catch {
       try {
@@ -1117,17 +1582,15 @@ export function repairPendingProjections(params: {
     const roleRef = botId.slice(5);
     try {
       const base = deriveBaseRoleBot(params.registryDir, roleRef);
-      writeTextAtomic(base.path, base.content);
-      clearPendingMarker(dir);
+      writeProjectionAtomic(path.join(params.registryDir, "bots"), base.path, base.content);
       const entry = loadBotEntry({
         registryDir: params.registryDir,
         botId,
         baseOnly: true,
+        ignorePending: true,
       });
-      if (!entry || !entry.available) {
-        writePendingMarker(dir, botId, now);
-        return false;
-      }
+      if (!entry || !entry.available) return false;
+      clearPendingMarker(dir);
       return true;
     } catch {
       try {
@@ -1177,14 +1640,19 @@ export function repairPendingProjections(params: {
       if (botId === WORKSPACE_ASSISTANT_BOT_ID) {
         try {
           const derived = deriveWorkspaceAssistantOverride(params.registryDir, tenantDir, params.configPath);
-          if (derived.content !== null) writeTextAtomic(derived.path, derived.content);
-          else removeFileIfExists(derived.path);
-          clearPendingMarker(dir);
+          const rootDir = path.join(tenantDir, "overrides", "bots");
+          if (derived.content !== null) writeProjectionAtomic(rootDir, derived.path, derived.content);
+          else {
+            assertContainedTarget(rootDir, derived.path, "projection");
+            removeFileStrict(derived.path);
+          }
           verifyWorkspaceAssistantProjection({
             registryDir: params.registryDir,
             tenantDir,
             configPath: params.configPath,
+            ignorePending: true,
           });
+          clearPendingMarker(dir);
           ok = true;
         } catch {
           try {
@@ -1196,8 +1664,12 @@ export function repairPendingProjections(params: {
         }
       } else if (botId === ORCHESTRATOR_BOT_ID) {
         try {
+          verifyOrchestratorProjection({
+            registryDir: params.registryDir,
+            tenantDir,
+            ignorePending: true,
+          });
           clearPendingMarker(dir);
-          verifyOrchestratorProjection({ registryDir: params.registryDir, tenantDir });
           ok = true;
         } catch {
           try {
@@ -1281,98 +1753,144 @@ export function runBotProjectionSeed(params: {
     }
   }
 
-  // 1. base role bots (13) + singletons（先確保 singleton base 存在，loader 才不會 fail closed）
+  // 先計算全部投影檔（不落盤）→ 單一多檔交易：backup → marker → write → verify → 清 marker。
+  const files: ProjectionFileOp[] = [];
+  const targetMap = new Map<string, PendingTarget>();
+  const addTarget = (dir: string, botId: string): void => {
+    if (!targetMap.has(dir)) targetMap.set(dir, { dir, botId });
+  };
+
   if (!params.skipBase) {
     for (const singleton of ["orchestrator", "workspace-assistant"] as const) {
       const derived = deriveSingletonBase(singleton, registryDir);
       if (derived.changed) {
-        writeTextAtomic(derived.path, derived.content);
+        files.push({
+          path: derived.path,
+          content: derived.content,
+          rootDir: path.join(registryDir, "bots"),
+        });
         baseWritten.push(derived.botId);
+        addTarget(path.dirname(derived.path), derived.botId);
       }
     }
     for (const ref of roleRefs) {
       const derived = deriveBaseRoleBot(registryDir, ref);
       if (derived.changed) {
-        params.fault?.("write_projection");
-        writeTextAtomic(derived.path, derived.content);
+        files.push({
+          path: derived.path,
+          content: derived.content,
+          rootDir: path.join(registryDir, "bots"),
+        });
         baseWritten.push(derived.botId);
-      }
-      const entry = loadBotEntry({ registryDir, botId: derived.botId, baseOnly: true });
-      if (!entry || !entry.available) {
-        mismatches.push(`base:${derived.botId}: ${entry && !entry.available ? entry.message : "not found"}`);
+        addTarget(path.dirname(derived.path), derived.botId);
       }
     }
   }
 
-  // 2-4. per-tenant projections
   for (const tenant of tenants) {
     const tenantDir = path.join(tenantsRoot, tenant);
+    const overridesRoot = path.join(tenantDir, "overrides", "bots");
     const refs = listTenantOverrideRoleRefs(registryDir, tenantDir);
     for (const ref of refs) {
       const botId = `role:${ref}`;
       const derived = deriveTenantRoleOverride(registryDir, tenantDir, ref);
+      const exists = fs.existsSync(derived.path);
       if (derived.content === null) {
-        if (fs.existsSync(derived.path)) {
-          removeFileIfExists(derived.path);
+        if (exists) {
+          files.push({ path: derived.path, content: null, rootDir: overridesRoot });
           removed.push(`${tenant}:${botId}`);
+          addTarget(path.dirname(derived.path), botId);
         }
       } else {
-        const existing = fs.existsSync(derived.path) ? fs.readFileSync(derived.path, "utf8") : null;
+        const existing = exists ? fs.readFileSync(derived.path, "utf8") : null;
         if (existing !== derived.content) {
-          params.fault?.("write_projection");
-          writeTextAtomic(derived.path, derived.content);
+          files.push({ path: derived.path, content: derived.content, rootDir: overridesRoot });
           tenantWritten.push(`${tenant}:${botId}`);
+          addTarget(path.dirname(derived.path), botId);
         }
       }
     }
-    // workspace-assistant from config assistant_model
     const ws = deriveWorkspaceAssistantOverride(registryDir, tenantDir, params.configPath);
+    const wsExists = fs.existsSync(ws.path);
     if (ws.content === null) {
-      if (fs.existsSync(ws.path)) {
-        removeFileIfExists(ws.path);
+      if (wsExists) {
+        files.push({ path: ws.path, content: null, rootDir: overridesRoot });
         removed.push(`${tenant}:workspace-assistant`);
+        addTarget(path.dirname(ws.path), "workspace-assistant");
       }
     } else {
-      const existing = fs.existsSync(ws.path) ? fs.readFileSync(ws.path, "utf8") : null;
+      const existing = wsExists ? fs.readFileSync(ws.path, "utf8") : null;
       if (existing !== ws.content) {
-        params.fault?.("write_projection");
-        writeTextAtomic(ws.path, ws.content);
+        files.push({ path: ws.path, content: ws.content, rootDir: overridesRoot });
         tenantWritten.push(`${tenant}:workspace-assistant`);
+        addTarget(path.dirname(ws.path), "workspace-assistant");
       }
     }
-    // orchestrator：不建立 override；若既有 override 無效 → 只記錄
-    // 驗證 after vs before
-    const entries = loadBotEntryListSafe(registryDir, tenantDir);
-    for (const [key, beforeNorm] of beforeBindings) {
-      if (!key.startsWith(`${tenant}:`)) continue;
-      const ref = key.slice(tenant.length + 1);
-      const botId = `role:${ref}`;
-      const entry = findBotEntry(entries, botId);
-      if (!entry) {
-        mismatches.push(`${key}: bot 不存在`);
-        continue;
-      }
-      if (!entry.available) {
-        mismatches.push(`${key}: 投影隔離（${entry.reason_code}）${entry.message}`);
-        continue;
-      }
-      const afterNorm = JSON.stringify(bindingForYaml(entry.bot.config.model_binding));
-      if (beforeNorm === "INVALID" || beforeNorm === "MISSING_ROLE") {
-        // 舊權威本身就無效：Phase 1 不執行，projection 隔離屬預期，不算遷移不一致
-        continue;
-      }
-      if (normalizeBindingForDigest(entry.bot.config.model_binding) !== undefined) {
-        const beforeObj = beforeNorm === null ? null : JSON.parse(beforeNorm!);
-        const afterObj = bindingForYaml(entry.bot.config.model_binding);
-        if (JSON.stringify(beforeObj) !== JSON.stringify(afterObj)) {
-          mismatches.push(`${key}: before=${beforeNorm} after=${afterNorm}`);
+  }
+
+  const mismatchesLocal: string[] = [];
+  applyProjectionFilesTransaction({
+    files,
+    pendingTargets: [...targetMap.values()],
+    fault: params.fault,
+    verify: () => {
+      if (!params.skipBase) {
+        for (const botId of [
+          ...roleRefs.map((ref) => `role:${ref}`),
+          "orchestrator",
+          "workspace-assistant",
+        ]) {
+          const entry = loadBotEntry({ registryDir, botId, baseOnly: true, ignorePending: true });
+          if (!entry || !entry.available) {
+            throw new ProjectionWriteError(
+              `base bot 投影驗證失敗（${botId}）：${entry && !entry.available ? entry.message : "不存在"}`,
+            );
+          }
         }
       }
-    }
-    // inventory + revisions
+      for (const tenant of tenants) {
+        const tenantDir = path.join(tenantsRoot, tenant);
+        const entries = loadBotRegistry({ registryDir, tenantDir, ignorePending: true });
+        for (const [key, beforeNorm] of beforeBindings) {
+          if (!key.startsWith(`${tenant}:`)) continue;
+          if (beforeNorm === "INVALID" || beforeNorm === "MISSING_ROLE") continue;
+          const ref = key.slice(tenant.length + 1);
+          const botId = `role:${ref}`;
+          const entry = findBotEntry(entries, botId);
+          if (!entry) {
+            throw new ProjectionWriteError(`投影驗證失敗（${key}）：bot 不存在`);
+          }
+          if (!entry.available) {
+            throw new ProjectionWriteError(`投影驗證失敗（${key}）：${entry.reason_code} ${entry.message}`);
+          }
+          const beforeObj = beforeNorm === null ? null : JSON.parse(beforeNorm);
+          const afterObj = bindingForYaml(entry.bot.config.model_binding);
+          if (JSON.stringify(beforeObj) !== JSON.stringify(afterObj)) {
+            throw new ProjectionWriteError(
+              `投影前後模型不一致（${key}）：before=${beforeNorm} after=${JSON.stringify(afterObj)}`,
+            );
+          }
+        }
+        for (const requiredBot of ["workspace-assistant", "orchestrator"]) {
+          const entry = findBotEntry(entries, requiredBot);
+          if (!entry || !entry.available) {
+            throw new ProjectionWriteError(
+              `tenant ${tenant} 的 ${requiredBot} 投影驗證失敗：${entry && !entry.available ? entry.message : "不存在"}`,
+            );
+          }
+        }
+      }
+    },
+  });
+  mismatches.push(...mismatchesLocal);
+
+  // transaction 成功後：inventory + bot_revisions 觀測
+  for (const tenant of tenants) {
+    const tenantDir = path.join(tenantsRoot, tenant);
+    const entries = loadBotEntryListSafe(registryDir, tenantDir);
     const report = buildInventory(tenant, entries);
     const inventoryPath = path.join(tenantDir, "overrides", "bots", "inventory.json");
-    writeTextAtomic(inventoryPath, `${JSON.stringify(report, null, 2)}\n`);
+    writeProjectionAtomic(path.join(tenantDir, "overrides"), inventoryPath, `${JSON.stringify(report, null, 2)}\n`);
     inventory[tenant] = inventoryPath;
     try {
       const db = CatalogDb.open(tenantDir);
@@ -1384,9 +1902,10 @@ export function runBotProjectionSeed(params: {
         db.close();
       }
     } catch {
-      // ignore inventory DB failure
+      // revision 是觀測投影；DB 失敗不影響 seed 的投影一致性（下次 seed 會補）
     }
   }
+
   // pending markers check
   const repair = repairPendingProjections({ registryDir, tenantsRoot, configPath: params.configPath });
   pendingRebuild.push(...repair.stillPending);

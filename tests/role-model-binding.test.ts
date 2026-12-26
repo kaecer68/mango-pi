@@ -13,6 +13,7 @@ import { CampaignEngine } from "../core/engine/state-machine";
 import { createUiApp } from "../ui/server";
 import { createMockLLM } from "./helpers/mock-llm";
 import { makeTempTenantsCopy, mockModel, repoRoot } from "./helpers/test-utils";
+import { makeTempConfig } from "./helpers/bot-test-utils";
 
 const registryDir = path.join(repoRoot(), "registry");
 const cleanups: Array<() => void> = [];
@@ -267,7 +268,8 @@ describe("Team API：角色 model_binding 持久化（SSOT §9.1/§9.2）", () =
   it("createRole 無 model_binding → 400；有則寫入 profile", async () => {
     const temp = makeTempTenantsCopy();
     cleanups.push(temp.cleanup);
-    const app = createUiApp({ tenantsRoot: temp.tenantsRoot, registryDir, serveSpa: false });
+    const configPath = makeTempConfig(cleanups, { models: ["local-llm"] });
+    const app = createUiApp({ tenantsRoot: temp.tenantsRoot, registryDir, configPath, serveSpa: false });
     const missing = await app.request("/api/roles", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

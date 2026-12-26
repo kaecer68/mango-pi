@@ -176,8 +176,10 @@ function buildSnapshotView(
 ): BotSnapshotView {
   const models = computeModelsView(deps, tenant, tenantDir, entry, providerSnapshot);
   const chat = models.chat;
+  const responderConfigured = Boolean(deps.botChatResponder);
+  // responder_mode 必須反映實際 chat runtime：沒有注入 responder 時 chat 會回 offline_rules。
   const responderMode: "model" | "offline_rules" =
-    chat.available && chat.model.credential_ready ? "model" : "offline_rules";
+    chat.available && chat.model.credential_ready && responderConfigured ? "model" : "offline_rules";
   if (!entry.available) {
     const kind = entry.bot_id.startsWith("role:")
       ? "role"
@@ -213,6 +215,7 @@ function buildSnapshotView(
       skills: [],
       models,
       responder_mode: "offline_rules",
+      responder_configured: responderConfigured,
     };
   }
   const bot = entry.bot;
@@ -238,6 +241,7 @@ function buildSnapshotView(
     skills: bot.config.skills,
     models,
     responder_mode: responderMode,
+    responder_configured: responderConfigured,
   };
 }
 
@@ -787,17 +791,15 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
     const idempotencyKey = pickString(body.idempotency_key, body.idempotencyKey);
     if (!idempotencyKey) throw apiError(400, "缺少 idempotency_key", "INVALID_BODY");
     if (idempotencyKey.length > 200) throw apiError(400, "idempotency_key 過長", "INVALID_BODY");
+    const rawWriteTarget =
+      body.writeTarget !== undefined ? body.writeTarget : body.write_target;
     const turnScope = {
       brand: (pickString(body.brand, body.brand_id, body.brandId) ?? null) as string | null,
       campaign: (pickString(body.campaignId, body.campaign_id, body.campaign) ?? null) as string | null,
       stageId: (pickString(body.stageId, body.stage_id) ?? null) as string | null,
       mode: (pickString(body.mode) ?? null) as string | null,
       page: (pickString(body.page) ?? null) as string | null,
-      writeTarget: isPlainObject(body.writeTarget)
-        ? (body.writeTarget as Record<string, unknown>)
-        : isPlainObject(body.write_target)
-          ? (body.write_target as Record<string, unknown>)
-          : null,
+      writeTarget: rawWriteTarget === undefined || rawWriteTarget === null ? null : rawWriteTarget,
     };
     try {
       const result = await executeBotChat({

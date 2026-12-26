@@ -207,4 +207,6 @@ export interface BotSnapshotView {
   skills: string[];
   models: BotPurposeModelsView;
   responder_mode: "model" | "offline_rules";
+  /** 實際是否注入 chat responder runtime（responder_mode 必須與實際 chat 行為一致）。 */
+  responder_configured: boolean;
 }

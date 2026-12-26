@@ -396,6 +396,8 @@ describe("舊 DB 升級：migrateBotColumns（H4 / §12.5）", () => {
       actor_type: "bot",
       actor_id: "role:copywriter",
       bot_id: "role:copywriter",
+      role_execution_context_digest: "role-exec-digest",
+      policy_digest: "policy-digest",
       purpose: "chat",
     });
     expect(id).toBeGreaterThan(0);
@@ -420,6 +422,8 @@ describe("recordUsage 未知成本保持 NULL（G1 / §10.1）", () => {
       actor_type: "bot",
       actor_id: "role:copywriter",
       bot_id: "role:copywriter",
+      role_execution_context_digest: "role-exec-digest",
+      policy_digest: "policy-digest",
     });
     const knownId = db.recordUsage({
       role_id: "copywriter",

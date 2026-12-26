@@ -21,22 +21,29 @@ import { loadBotEntry } from "./bot-registry";
 import type { BotEntry } from "../../shared/bot-types";
 import { CatalogDb } from "../db/catalog-db";
 import {
+  appendBotCallJournalForChatAttempt,
   appendChatUserMessageWithFence,
+  assertChatAttemptFence,
   claimBotChatRequest,
   commitBotChatCompletion,
+  failBotChatRequest,
   getBotChatRequestByKey,
+  getBotChatRequestById,
   getBotConversation,
+  getOrInsertBotChatRequest,
   insertBotAuditLog,
-  insertBotCallJournal,
   insertBotChatRequest,
   listBotMessages,
+  markBotCallJournalFailedNoCost,
   markBotChatRequestNeedsReconcile,
-  getBotChatRequestById,
+  reconcileBotChatState,
+  settleStaleChatAttemptWithCost,
   type BotChatRequestRow,
   type BotConversationRow,
   type BotMessageInsert,
   type BotMessageRow,
 } from "../db/bot-db";
+import { assertSafeBotToolContent, BotContentGuardError } from "./bot-content-guard";
 
 export class BotChatHttpError extends Error {
   readonly statusCode: number;
@@ -97,7 +104,7 @@ export interface BotChatTurnScope {
   stageId?: string | null;
   mode?: string | null;
   page?: string | null;
-  writeTarget?: Record<string, unknown> | null;
+  writeTarget?: unknown;
 }
 
 export interface ExecuteBotChatParams {
@@ -226,6 +233,114 @@ export interface BotChatExecutionResult {
   body: Record<string, unknown>;
 }
 
+export interface CanonicalWriteTarget {
+  tenant: string;
+  brand: string;
+  campaignId: string;
+}
+
+export function actorTypeForBot(bot: LoadedBot): "bot" | "orchestrator" {
+  return bot.kind === "orchestrator" ? "orchestrator" : "bot";
+}
+
+const WRITE_TARGET_SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+const WRITE_TARGET_KEYS = new Set(["tenant", "brand", "campaignId"]);
+
+/**
+ * 解析並 canonicalize writeTarget（P1-6）：
+ * - 只接受 { tenant, brand, campaignId }（其他 key / alias 一律 400 INVALID_WRITE_TARGET）
+ * - 必須完全等於 conversation scope（campaign-scoped）且 tenant 相符；只能收窄、不可跨 scope
+ * - 不合法時在 request/message/audit 寫入前拒絕
+ */
+export function resolveCanonicalWriteTarget(
+  raw: unknown,
+  ctx: { tenant: string; conversation: BotConversationRow; tenantsRoot: string },
+): CanonicalWriteTarget | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    throw new BotChatHttpError(
+      400,
+      "INVALID_WRITE_TARGET",
+      "writeTarget 必須是物件 { tenant, brand, campaignId }",
+    );
+  }
+  const record = raw as Record<string, unknown>;
+  const keys = Object.keys(record);
+  for (const key of keys) {
+    if (!WRITE_TARGET_KEYS.has(key)) {
+      throw new BotChatHttpError(
+        400,
+        "INVALID_WRITE_TARGET",
+        `writeTarget 含未知或不合法欄位：${key}（只接受 tenant / brand / campaignId）`,
+      );
+    }
+  }
+  if (keys.length === 0) return null;
+  for (const key of ["tenant", "brand", "campaignId"] as const) {
+    const value = record[key];
+    if (typeof value !== "string" || !value.trim()) {
+      throw new BotChatHttpError(400, "INVALID_WRITE_TARGET", `writeTarget.${key} 必須為非空字串`);
+    }
+    const trimmed = value.trim();
+    if (!WRITE_TARGET_SLUG_RE.test(trimmed) || trimmed.includes("..")) {
+      throw new BotChatHttpError(400, "INVALID_WRITE_TARGET", `writeTarget.${key} 不合法`);
+    }
+  }
+  const target: CanonicalWriteTarget = {
+    tenant: (record.tenant as string).trim(),
+    brand: (record.brand as string).trim(),
+    campaignId: (record.campaignId as string).trim(),
+  };
+  if (ctx.conversation.scope_kind !== "campaign") {
+    throw new BotChatHttpError(
+      409,
+      "CONVERSATION_SCOPE_MISMATCH",
+      "writeTarget 只能用於 campaign-scoped conversation（tenant/brand scope 不可寫入專案）。",
+    );
+  }
+  if (
+    target.tenant !== ctx.tenant ||
+    target.brand !== ctx.conversation.brand_id ||
+    target.campaignId !== ctx.conversation.campaign_id
+  ) {
+    throw new BotChatHttpError(
+      409,
+      "CONVERSATION_SCOPE_MISMATCH",
+      "writeTarget 必須完全等於此 conversation 的 tenant/brand/campaign scope（不得跨 scope）。",
+    );
+  }
+  const campaignDir = path.join(ctx.tenantsRoot, ctx.tenant, "campaigns", target.brand, target.campaignId);
+  if (!fs.existsSync(path.join(campaignDir, "campaign_state.json"))) {
+    throw new BotChatHttpError(404, "WRITE_TARGET_NOT_FOUND", "writeTarget 指向不存在的專案");
+  }
+  return target;
+}
+
+function conversationClosedError(status: string | undefined | null): BotChatHttpError | null {
+  if (status === "archived") {
+    return new BotChatHttpError(409, "CONVERSATION_ARCHIVED", "此 conversation 已封存（唯讀），不可再送訊息。");
+  }
+  if (status === "deleted") {
+    return new BotChatHttpError(409, "CONVERSATION_DELETED", "此 conversation 已刪除，不可再送訊息。");
+  }
+  return null;
+}
+
+function errorForRequestState(latest: BotChatRequestRow | null): BotChatHttpError {
+  if (!latest) return new BotChatHttpError(409, "CHAT_REQUEST_IN_PROGRESS", "此 chat request 狀態不可用。");
+  if (latest.status === "needs_reconcile") {
+    return new BotChatHttpError(409, "CHAT_REQUEST_NEEDS_RECONCILE", "此 chat request 需要人工對帳（不自動重試）。");
+  }
+  if (latest.status === "cancelled" || latest.status === "failed") {
+    return new BotChatHttpError(
+      409,
+      latest.error_code ?? (latest.status === "cancelled" ? "CHAT_REQUEST_CANCELLED" : "CHAT_REQUEST_FAILED"),
+      `原請求狀態為 ${latest.status}；如需重試請使用新的 idempotency_key。`,
+    );
+  }
+  return new BotChatHttpError(409, "CHAT_REQUEST_IN_PROGRESS", "此 chat request 正在執行中，請勿重送。");
+}
+
 export async function executeBotChat(params: ExecuteBotChatParams): Promise<BotChatExecutionResult> {
   const now = params.now ?? new Date().toISOString();
   const tenantDir = path.join(params.tenantsRoot, params.tenant);
@@ -247,6 +362,9 @@ export async function executeBotChat(params: ExecuteBotChatParams): Promise<BotC
 
   const catalogDb = CatalogDb.open(tenantDir);
   try {
+    // 入口 reconcile（TTL/lease/journal↔usage）；server startup 另有全域 sweep。
+    reconcileBotChatState(catalogDb.db, now);
+
     const conversation = getBotConversation(catalogDb.db, {
       tenantId: params.tenant,
       botId: params.botId,
@@ -255,13 +373,14 @@ export async function executeBotChat(params: ExecuteBotChatParams): Promise<BotC
     if (!conversation) {
       throw new BotChatHttpError(404, "CONVERSATION_NOT_FOUND", "找不到 conversation");
     }
-    if (conversation.status === "archived") {
-      throw new BotChatHttpError(409, "CONVERSATION_ARCHIVED", "此 conversation 已封存（唯讀），不可再送訊息。");
-    }
-    if (conversation.status === "deleted") {
-      throw new BotChatHttpError(409, "CONVERSATION_DELETED", "此 conversation 已刪除，不可再送訊息。");
-    }
+    const closedError = conversationClosedError(conversation.status);
+    if (closedError) throw closedError;
     const turnScope = assertTurnScopeWithinConversation(conversation, params.turnScope);
+    const canonicalWriteTarget = resolveCanonicalWriteTarget(params.turnScope?.writeTarget, {
+      tenant: params.tenant,
+      conversation,
+      tenantsRoot: params.tenantsRoot,
+    });
 
     // 先 resolve model，unavailable 時零 request、零 provider
     const resolution = resolveBotModel({
@@ -312,27 +431,35 @@ export async function executeBotChat(params: ExecuteBotChatParams): Promise<BotC
         campaign_id: conversation.campaign_id,
       },
       turn_scope: scopeInputs,
+      ...(canonicalWriteTarget ? { write_target: canonicalWriteTarget } : {}),
     };
-    const writeTargetJson = params.turnScope?.writeTarget
-      ? JSON.stringify(params.turnScope.writeTarget)
-      : null;
+    const writeTargetJson = canonicalWriteTarget ? JSON.stringify(canonicalWriteTarget) : null;
 
-    const roleExecutionContextDigest = computeRoleExecutionContextDigest({
-      tenant: params.tenant,
-      bot_id: params.botId,
-      role_ref: bot.role_ref,
-      purpose: "chat",
-      scope: {
-        brand: turnScope.brand,
-        campaign: turnScope.campaign,
-        stage: scopeInputs.stage_id,
-        mode: scopeInputs.mode,
-      },
-      prompt_modules: bot.config.prompt_modules,
-      skills: bot.config.skills,
-      tenantDir,
-      registryDir: params.registryDir,
-    });
+    let roleExecutionContextDigest: string;
+    try {
+      roleExecutionContextDigest = computeRoleExecutionContextDigest({
+        tenant: params.tenant,
+        bot_id: params.botId,
+        role_ref: bot.role_ref,
+        purpose: "chat",
+        scope: {
+          brand: turnScope.brand,
+          campaign: turnScope.campaign,
+          stage: scopeInputs.stage_id,
+          mode: scopeInputs.mode,
+        },
+        prompt_modules: bot.config.prompt_modules,
+        skills: bot.config.skills,
+        tenantDir,
+        registryDir: params.registryDir,
+      });
+    } catch (error) {
+      throw new BotChatHttpError(
+        409,
+        "SKILL_CONTENT_MISSING",
+        `無法建立 role execution context（skill 缺內容，fail closed）：${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
     const policyDigest = computePolicyDigest({
       registryDir: params.registryDir,
       tenantDir,
@@ -340,7 +467,7 @@ export async function executeBotChat(params: ExecuteBotChatParams): Promise<BotC
     });
     const routeFingerprint = sha256Text(
       canonicalJson({
-        digest_version: "bot-chat-route-v1",
+        digest_version: "bot-chat-route-v2",
         bot_id: params.botId,
         effective_bot_digest: bot.effective_bot_digest,
         resolved_model_digest: model.resolved_model_digest,
@@ -348,29 +475,32 @@ export async function executeBotChat(params: ExecuteBotChatParams): Promise<BotC
         role_execution_context_digest: roleExecutionContextDigest,
         policy_digest: policyDigest,
         scope_key: scopeKey,
+        write_target: canonicalWriteTarget,
       }),
     );
     const idempotencyDigest = sha256Text(
       canonicalJson({
-        digest_version: "idem-v1",
+        digest_version: "idem-v2",
         tenant: params.tenant,
         kind: "chat",
         bot_id: params.botId,
         conversation_id: params.conversationId,
         message: params.message,
         scope_inputs: scopeInputs,
+        write_target: canonicalWriteTarget,
         purpose: "chat",
       }),
     );
     const executionBindingDigest = sha256Text(
       canonicalJson({
-        digest_version: "chat-exec-binding-v1",
+        digest_version: "chat-exec-binding-v2",
         effective_bot_digest: bot.effective_bot_digest,
         resolved_model_digest: model.resolved_model_digest,
         project_config_digest: model.project_config_digest,
         role_execution_context_digest: roleExecutionContextDigest,
         policy_digest: policyDigest,
         route_fingerprint: routeFingerprint,
+        write_target: canonicalWriteTarget,
       }),
     );
 
@@ -420,7 +550,23 @@ export async function executeBotChat(params: ExecuteBotChatParams): Promise<BotC
       conversationId: params.conversationId,
       idempotencyKey: params.idempotencyKey,
     });
-    if (request) {
+    let requestCreated = false;
+    if (!request) {
+      const expiresAt = new Date(new Date(now).getTime() + 60 * 60 * 1000).toISOString();
+      const created = getOrInsertBotChatRequest(catalogDb.db, {
+        tenant_id: params.tenant,
+        conversation_id: params.conversationId,
+        bot_id: params.botId,
+        idempotency_key: params.idempotencyKey,
+        idempotency_digest: idempotencyDigest,
+        execution_binding_digest: executionBindingDigest,
+        expires_at: expiresAt,
+        created_at: now,
+      });
+      request = created.request;
+      requestCreated = created.created;
+    }
+    if (!requestCreated && request) {
       if (request.idempotency_digest !== idempotencyDigest) {
         throw new BotChatHttpError(
           409,
@@ -455,30 +601,21 @@ export async function executeBotChat(params: ExecuteBotChatParams): Promise<BotC
           `原請求狀態為 ${request.status}；如需重試請使用新的 idempotency_key。`,
         );
       }
-      // pending：目前 execution binding 必須相同才可 claim（不得偷用新模型）
+      // pending：目前 execution binding 必須相同才可 claim（不得偷用新模型 / 新 writeTarget）
       if (request.status === "pending") {
         if (request.execution_binding_digest !== executionBindingDigest) {
           throw new BotChatHttpError(
             409,
             "CHAT_EXECUTION_BINDING_CHANGED",
-            "同 idempotency_key 的 pending request 執行綁定已改變（bot/route/model）；請使用新的 key。",
+            "同 idempotency_key 的 pending request 執行綁定已改變（bot/route/model/writeTarget）；請使用新的 key。",
           );
         }
       }
-    } else {
-      const expiresAt = new Date(new Date(now).getTime() + 60 * 60 * 1000).toISOString();
-      request = insertBotChatRequest(catalogDb.db, {
-        tenant_id: params.tenant,
-        conversation_id: params.conversationId,
-        bot_id: params.botId,
-        idempotency_key: params.idempotencyKey,
-        idempotency_digest: idempotencyDigest,
-        execution_binding_digest: executionBindingDigest,
-        expires_at: expiresAt,
-        created_at: now,
-      });
     }
 
+    if (!request) {
+      throw new BotChatHttpError(409, "CHAT_REQUEST_IN_PROGRESS", "無法建立或讀取 chat request。");
+    }
     const attemptId = `att_${crypto.randomUUID()}`;
     const leaseOwner = params.leaseOwner ?? `chat-api:${process.pid}`;
     const leaseExpiresAt = new Date(
@@ -490,13 +627,20 @@ export async function executeBotChat(params: ExecuteBotChatParams): Promise<BotC
       leaseOwner,
       leaseExpiresAt,
       now,
+      tenantId: params.tenant,
+      botId: params.botId,
+      conversationId: params.conversationId,
     });
     if (!claimed) {
       const latest = getBotChatRequestById(catalogDb.db, request.request_id);
-      if (latest?.status === "needs_reconcile") {
-        throw new BotChatHttpError(409, "CHAT_REQUEST_NEEDS_RECONCILE", "此 chat request 需要人工對帳。");
-      }
-      throw new BotChatHttpError(409, "CHAT_REQUEST_IN_PROGRESS", "此 chat request 已被其他 attempt 取得。");
+      const convNow = getBotConversation(catalogDb.db, {
+        tenantId: params.tenant,
+        botId: params.botId,
+        conversationId: params.conversationId,
+      });
+      const convErr = conversationClosedError(convNow?.status);
+      if (convErr && latest && (latest.status === "pending" || latest.status === "cancelled")) throw convErr;
+      throw errorForRequestState(latest);
     }
 
     // 讀 server-only history（同一 conversation；在寫入本次 user message 之前）
@@ -513,11 +657,15 @@ export async function executeBotChat(params: ExecuteBotChatParams): Promise<BotC
         untrusted: true,
       }));
 
-    // 寫 user message（同交易 fence 條件）
-    const userMessage = appendChatUserMessageWithFence(catalogDb.db, {
+    // 寫 user message（同交易 fence + conversation open/scope 條件）
+    const appendResult = appendChatUserMessageWithFence(catalogDb.db, {
       requestId: claimed.request_id,
       fenceToken: claimed.fence_token,
+      attemptId,
+      tenantId: params.tenant,
+      botId: params.botId,
       conversationId: params.conversationId,
+      now,
       message: {
         ...baseMessageFields,
         content_text: params.message,
@@ -525,12 +673,21 @@ export async function executeBotChat(params: ExecuteBotChatParams): Promise<BotC
         created_at: now,
       },
     });
-    if (!userMessage) {
-      throw new BotChatHttpError(
-        409,
-        "CHAT_REQUEST_IN_PROGRESS",
-        "chat request 的 fence_token 已失效（舊 attempt 不可繼續）。",
-      );
+    if (!appendResult.ok) {
+      if (appendResult.reason === "conversation_not_open") {
+        const convErr =
+          conversationClosedError(appendResult.conversation_status) ??
+          new BotChatHttpError(409, "CONVERSATION_NOT_OPEN", "conversation 已不是 open 狀態。");
+        failBotChatRequest(catalogDb.db, {
+          requestId: claimed.request_id,
+          fenceToken: claimed.fence_token,
+          errorCode: convErr.code,
+          now: new Date().toISOString(),
+        });
+        throw convErr;
+      }
+      const latest = getBotChatRequestById(catalogDb.db, claimed.request_id);
+      throw errorForRequestState(latest);
     }
 
     let responderMode: "model" | "offline_rules" = "offline_rules";
@@ -540,41 +697,95 @@ export async function executeBotChat(params: ExecuteBotChatParams): Promise<BotC
     let modelCalled = false;
     let journalId: string | null = null;
     let providerIdempotencyKey: string | null = null;
+    const actorType = actorTypeForBot(bot);
 
     if (!model.credential_ready) {
       responderMode = "offline_rules";
       responseText = `模型 ${model.provider}/${model.model} 的憑證尚未就緒（credential_ready=false）；未呼叫模型，僅提供離線規則回覆。`;
     } else if (params.responder) {
       providerIdempotencyKey = sha256Text(`${params.tenant}|chat|${claimed.request_id}|chat`);
-      journalId = insertBotCallJournal(catalogDb.db, {
-        tenant_id: params.tenant,
-        owner_type: "chat",
-        owner_id: claimed.request_id,
-        owner_attempt_id: attemptId,
-        purpose: "chat",
-        call_index: 1,
-        actor_type: "bot",
-        actor_id: params.botId,
-        bot_id: params.botId,
-        effective_bot_digest: bot.effective_bot_digest,
-        resolved_model_digest: model.resolved_model_digest,
-        project_config_digest: model.project_config_digest,
-        role_execution_context_digest: roleExecutionContextDigest,
-        policy_digest: policyDigest,
-        route_fingerprint: routeFingerprint,
-        source_scope_json: JSON.stringify(sourceScope),
-        write_target_json: writeTargetJson,
-        conversation_id: params.conversationId,
-        request_id: claimed.request_id,
-        provider: model.provider,
-        model: model.model,
-        thinking: model.thinking,
-        max_tokens: model.max_tokens ?? null,
-        model_source: model.model_source,
-        fence_token: claimed.fence_token,
-        provider_idempotency_key: providerIdempotencyKey,
-        started_at: now,
+      const journalStart = appendBotCallJournalForChatAttempt(catalogDb.db, {
+        fence: {
+          requestId: claimed.request_id,
+          fenceToken: claimed.fence_token,
+          attemptId,
+          tenantId: params.tenant,
+          botId: params.botId,
+          conversationId: params.conversationId,
+          now,
+        },
+        journal: {
+          tenant_id: params.tenant,
+          owner_type: "chat",
+          owner_id: claimed.request_id,
+          owner_attempt_id: attemptId,
+          purpose: "chat",
+          call_index: 1,
+          actor_type: actorType,
+          actor_id: params.botId,
+          bot_id: params.botId,
+          effective_bot_digest: bot.effective_bot_digest,
+          resolved_model_digest: model.resolved_model_digest,
+          project_config_digest: model.project_config_digest,
+          role_execution_context_digest: roleExecutionContextDigest,
+          policy_digest: policyDigest,
+          route_fingerprint: routeFingerprint,
+          source_scope_json: JSON.stringify(sourceScope),
+          write_target_json: writeTargetJson,
+          conversation_id: params.conversationId,
+          request_id: claimed.request_id,
+          provider: model.provider,
+          model: model.model,
+          thinking: model.thinking,
+          max_tokens: model.max_tokens ?? null,
+          model_source: model.model_source,
+          fence_token: claimed.fence_token,
+          provider_idempotency_key: providerIdempotencyKey,
+          started_at: now,
+        },
       });
+      if (!journalStart.ok) {
+        // owner CAS 失敗：零 provider 呼叫
+        const latest = getBotChatRequestById(catalogDb.db, claimed.request_id);
+        if (journalStart.reason === "conversation_not_open") {
+          const convNow = getBotConversation(catalogDb.db, {
+            tenantId: params.tenant,
+            botId: params.botId,
+            conversationId: params.conversationId,
+          });
+          const convErr =
+            conversationClosedError(convNow?.status) ??
+            new BotChatHttpError(409, "CONVERSATION_NOT_OPEN", "conversation 已不是 open 狀態。");
+          failBotChatRequest(catalogDb.db, {
+            requestId: claimed.request_id,
+            fenceToken: claimed.fence_token,
+            errorCode: convErr.code,
+            now: new Date().toISOString(),
+          });
+          throw convErr;
+        }
+        throw errorForRequestState(latest);
+      }
+      journalId = journalStart.journalId;
+      // 真正 provider boundary 前再驗一次 owner status/fence/lease/conversation
+      const preFence = assertChatAttemptFence(catalogDb.db, {
+        requestId: claimed.request_id,
+        fenceToken: claimed.fence_token,
+        attemptId,
+        tenantId: params.tenant,
+        botId: params.botId,
+        conversationId: params.conversationId,
+        now: new Date().toISOString(),
+      });
+      if (!preFence.ok) {
+        markBotCallJournalFailedNoCost(catalogDb.db, {
+          journalId,
+          errorCode: "FENCE_LOST",
+          now: new Date().toISOString(),
+        });
+        const latest = getBotChatRequestById(catalogDb.db, claimed.request_id);
+        throw errorForRequestState(latest);
+      }
       try {
         const result = await params.responder({
           tenant: params.tenant,
@@ -589,6 +800,7 @@ export async function executeBotChat(params: ExecuteBotChatParams): Promise<BotC
             scope_kind: conversation.scope_kind,
             brand_id: conversation.brand_id,
             campaign_id: conversation.campaign_id,
+            ...(canonicalWriteTarget ? { write_target: canonicalWriteTarget } : {}),
             ...scopeInputs,
           },
         });
@@ -598,6 +810,7 @@ export async function executeBotChat(params: ExecuteBotChatParams): Promise<BotC
         usage = result.usage ?? undefined;
         modelCalled = responderMode === "model";
       } catch (error) {
+        // provider 可能已執行且結果未知：needs_reconcile、零自動重試；journal 保持 started 供 reconcile 掃描。
         markBotChatRequestNeedsReconcile(catalogDb.db, {
           requestId: claimed.request_id,
           errorCode: "CHAT_RESPONDER_FAILED",
@@ -614,44 +827,12 @@ export async function executeBotChat(params: ExecuteBotChatParams): Promise<BotC
       responseText = "Phase 1 尚未接入模型 responder；未呼叫模型，僅提供離線規則回覆。";
     }
 
-    // 若 responder 回報 offline_rules，先前寫入的 journal started 不應被視為模型呼叫：
-    // 標為 failed 且 usage 不寫（零成本）。只有 model 模式才寫 journal finished + usage。
     const costKnown =
       typeof usage?.estimated_usd === "number" && Number.isFinite(usage.estimated_usd);
     const inputTokens = usage?.input_tokens ?? null;
     const cachedTokens = usage?.cached_tokens ?? null;
     const outputTokens = usage?.output_tokens ?? null;
     const mediaUnits = usage?.media_units ?? null;
-
-    const toolInserts: BotMessageInsert[] = toolMessages.map((tool, index) => ({
-      ...baseMessageFields,
-      request_id: claimed!.request_id,
-      message_seq: index + 1,
-      role: "tool",
-      content_text: tool.content_text ?? null,
-      content_json: tool.content_json ? JSON.stringify(tool.content_json) : null,
-      input_tokens: null,
-      cached_tokens: null,
-      output_tokens: null,
-      estimated_usd: null,
-      cost_unknown: false,
-      created_at: now,
-    }));
-
-    const assistantMessage: BotMessageInsert = {
-      ...baseMessageFields,
-      request_id: claimed.request_id,
-      message_seq: toolInserts.length + 1,
-      role: "assistant",
-      content_text: responseText,
-      content_json: null,
-      input_tokens: modelCalled ? inputTokens : null,
-      cached_tokens: modelCalled ? cachedTokens : null,
-      output_tokens: modelCalled ? outputTokens : null,
-      estimated_usd: modelCalled && costKnown ? (usage!.estimated_usd as number) : null,
-      cost_unknown: modelCalled ? !costKnown : false,
-      created_at: now,
-    };
 
     const usageEntry = modelCalled
       ? {
@@ -666,7 +847,7 @@ export async function executeBotChat(params: ExecuteBotChatParams): Promise<BotC
           output_tokens: outputTokens ?? 0,
           media_units: mediaUnits ?? 0,
           estimated_usd: costKnown ? (usage!.estimated_usd as number) : null,
-          actor_type: "bot",
+          actor_type: actorType,
           actor_id: params.botId,
           bot_id: params.botId,
           bot_revision: bot.bot_revision,
@@ -684,129 +865,349 @@ export async function executeBotChat(params: ExecuteBotChatParams): Promise<BotC
           cost_unknown: !costKnown,
         }
       : null;
+    const journalFinish = journalId
+      ? modelCalled
+        ? {
+            journalId,
+            status: "finished" as const,
+            inputTokens,
+            cachedTokens,
+            outputTokens,
+            mediaUnits,
+            estimatedUsd: costKnown ? (usage!.estimated_usd as number) : null,
+            costKnown,
+            providerIdempotencyKey,
+            finishedAt: now,
+          }
+        : {
+            journalId,
+            status: "failed" as const,
+            errorCode: "OFFLINE_RULES",
+            costKnown: false,
+            finishedAt: now,
+          }
+      : undefined;
 
-    const committed = commitBotChatCompletion(
-      catalogDb.db,
-      {
-        requestId: claimed.request_id,
-        fenceToken: claimed.fence_token,
-        now,
-        responseJson: ({ assistantMessage: savedAssistant, extraMessages }) =>
-          JSON.stringify({
-            ok: true,
-            bot_id: params.botId,
-            conversation_id: params.conversationId,
-            request_id: claimed.request_id,
-            status: "completed",
-            responder_mode: responderMode,
-            message: {
-              message_id: savedAssistant.message_id,
-              role: "assistant",
-              content_text: savedAssistant.content_text,
-              seq: savedAssistant.seq,
-              message_seq: savedAssistant.message_seq,
-              created_at: savedAssistant.created_at,
-              effective_bot_digest: savedAssistant.effective_bot_digest,
-              resolved_model_digest: savedAssistant.resolved_model_digest,
-              project_config_digest: savedAssistant.project_config_digest,
-              role_execution_context_digest: savedAssistant.role_execution_context_digest,
-              policy_digest: savedAssistant.policy_digest,
-              route_fingerprint: savedAssistant.route_fingerprint,
-              model_source: savedAssistant.model_source,
-              estimated_usd: savedAssistant.estimated_usd,
-              cost_unknown: savedAssistant.cost_unknown,
-            },
-            tool_messages: extraMessages.map((row) => ({
-              message_id: row.message_id,
-              seq: row.seq,
-              message_seq: row.message_seq,
-              content_text: row.content_text,
-              content_json: row.content_json ? JSON.parse(row.content_json) : null,
-            })),
-            model: {
-              provider: model.provider,
-              model: model.model,
-              thinking: model.thinking,
-              ...(model.max_tokens !== undefined ? { max_tokens: model.max_tokens } : {}),
-              model_source: model.model_source,
-              source_ref: model.source_ref,
-              resolved_model_digest: model.resolved_model_digest,
-              project_config_digest: model.project_config_digest,
-              effective_bot_digest: bot.effective_bot_digest,
-              credential_ready: model.credential_ready,
-            },
-            usage: modelCalled
-              ? {
-                  input_tokens: inputTokens ?? 0,
-                  cached_tokens: cachedTokens ?? 0,
-                  output_tokens: outputTokens ?? 0,
-                  estimated_usd: costKnown ? (usage!.estimated_usd as number) : null,
-                  cost_unknown: !costKnown,
-                }
-              : null,
-          }),
-        beforeAssistantMessages: toolInserts.length > 0 ? toolInserts : undefined,
-        assistantMessage,
-        journal:
-          journalId && modelCalled
-            ? {
-                journalId,
-                status: "finished",
-                inputTokens,
-                cachedTokens,
-                outputTokens,
-                mediaUnits,
-                estimatedUsd: costKnown ? (usage!.estimated_usd as number) : null,
-                costKnown,
-                providerIdempotencyKey,
-                finishedAt: now,
-              }
-            : journalId
-              ? {
+    const settleAfterPostProviderFailure = (error: unknown): never => {
+      const errorCode =
+        error instanceof BotContentGuardError ? "UNSAFE_TOOL_CONTENT" : "CHAT_POSTPROCESS_FAILED";
+      let settleResult: ReturnType<typeof settleStaleChatAttemptWithCost> | null = null;
+      let settleThrow: string | null = null;
+      try {
+        settleResult = settleStaleChatAttemptWithCost(
+          catalogDb.db,
+          {
+            requestId: claimed.request_id,
+            fenceToken: claimed.fence_token,
+            errorCode,
+            now: new Date().toISOString(),
+            journal: journalId
+              ? (journalFinish ?? {
                   journalId,
-                  status: "failed",
-                  errorCode: "OFFLINE_RULES",
-                  costKnown: false,
+                  status: modelCalled ? "finished" : "failed",
+                  inputTokens,
+                  cachedTokens,
+                  outputTokens,
+                  mediaUnits,
+                  estimatedUsd: costKnown ? (usage?.estimated_usd as number) : null,
+                  costKnown,
+                  providerIdempotencyKey,
                   finishedAt: now,
-                }
-              : undefined,
-        usage: usageEntry,
-      },
-      (entryInput) => catalogDb.recordUsage(entryInput),
-    );
-
-    if (!committed.committed) {
+                })
+              : null,
+            usage: usageEntry,
+          },
+          (entryInput) => catalogDb.recordUsage(entryInput),
+        );
+      } catch (settleError) {
+        settleThrow = settleError instanceof Error ? settleError.message : String(settleError);
+      }
+      const complete = Boolean(settleResult?.complete && settleResult?.costSaved);
+      if (!complete) {
+        const failures = settleResult?.failures ?? [];
+        const detailFailures = settleThrow ? [...failures, "settlement_throw"] : failures;
+        try {
+          insertBotAuditLog(catalogDb.db, {
+            tenant_id: params.tenant,
+            bot_id: params.botId,
+            effective_bot_digest: bot.effective_bot_digest,
+            resolved_model_digest: model.resolved_model_digest,
+            project_config_digest: model.project_config_digest,
+            role_execution_context_digest: roleExecutionContextDigest,
+            policy_digest: policyDigest,
+            actor_type: actorType,
+            actor_id: params.botId,
+            action: "settlement_incomplete",
+            scope_key: scopeKey,
+            route_fingerprint: routeFingerprint,
+            decision: "deny",
+            reason_code: "CHAT_SETTLEMENT_INCOMPLETE",
+            detail_json: JSON.stringify({
+              request_id: claimed.request_id,
+              conversation_id: params.conversationId,
+              error_code: errorCode,
+              failures: detailFailures,
+              owner_status: settleResult?.ownerStatus ?? null,
+            }),
+          });
+        } catch {
+          // audit best-effort；回應仍明確告知結算未完成。
+        }
+        throw new BotChatHttpError(
+          409,
+          "CHAT_REQUEST_NEEDS_RECONCILE",
+          `模型已回傳但結果無法提交（${errorCode}）；結算未完成：成本保存狀態未知／失敗，需立即人工對帳（${detailFailures.join(",") || "unknown"}）；不自動重試。`,
+        );
+      }
       throw new BotChatHttpError(
         409,
-        "CHAT_REQUEST_IN_PROGRESS",
-        "完成交易時 fence/status 已改變（舊 attempt 不得提交結果）。",
+        "CHAT_REQUEST_NEEDS_RECONCILE",
+        `模型已回傳但結果無法提交（${errorCode}）；成本已保存、request 已標記 needs_reconcile（不自動重試）：${error instanceof Error ? error.message : String(error)}`,
       );
-    }
-    insertBotAuditLog(catalogDb.db, {
-      tenant_id: params.tenant,
-      bot_id: params.botId,
-      effective_bot_digest: bot.effective_bot_digest,
-      resolved_model_digest: model.resolved_model_digest,
-      project_config_digest: model.project_config_digest,
-      role_execution_context_digest: roleExecutionContextDigest,
-      policy_digest: policyDigest,
-      actor_type: "bot",
-      actor_id: params.botId,
-      action: "chat_completed",
-      scope_key: scopeKey,
-      route_fingerprint: routeFingerprint,
-      decision: "allow",
-      detail_json: JSON.stringify({
+    };
+
+    let committedResult: ReturnType<typeof commitBotChatCompletion>;
+    try {
+      const toolInserts: BotMessageInsert[] = toolMessages.map((tool, index) => {
+        assertSafeBotToolContent(tool.content_text ?? null, tool.content_json ?? null);
+        return {
+          ...baseMessageFields,
+          request_id: claimed!.request_id,
+          message_seq: index + 1,
+          role: "tool",
+          content_text: tool.content_text ?? null,
+          content_json: tool.content_json ? JSON.stringify(tool.content_json) : null,
+          input_tokens: null,
+          cached_tokens: null,
+          output_tokens: null,
+          estimated_usd: null,
+          cost_unknown: false,
+          created_at: now,
+        };
+      });
+
+      const assistantMessage: BotMessageInsert = {
+        ...baseMessageFields,
         request_id: claimed.request_id,
-        conversation_id: params.conversationId,
-        responder_mode: responderMode,
-        cost_unknown: modelCalled ? !costKnown : null,
-      }),
-    });
-    return { status: 200, body: JSON.parse(committed.responseJson ?? "{}") as Record<string, unknown> };
+        message_seq: toolInserts.length + 1,
+        role: "assistant",
+        content_text: responseText,
+        content_json: null,
+        input_tokens: modelCalled ? inputTokens : null,
+        cached_tokens: modelCalled ? cachedTokens : null,
+        output_tokens: modelCalled ? outputTokens : null,
+        estimated_usd: modelCalled && costKnown ? (usage!.estimated_usd as number) : null,
+        cost_unknown: modelCalled ? !costKnown : false,
+        created_at: now,
+      };
+
+      committedResult = commitBotChatCompletion(
+        catalogDb.db,
+        {
+          requestId: claimed.request_id,
+          fenceToken: claimed.fence_token,
+          now: new Date().toISOString(),
+          responseJson: ({ assistantMessage: savedAssistant, extraMessages }) =>
+            JSON.stringify({
+              ok: true,
+              bot_id: params.botId,
+              conversation_id: params.conversationId,
+              request_id: claimed.request_id,
+              status: "completed",
+              responder_mode: responderMode,
+              message: {
+                message_id: savedAssistant.message_id,
+                role: "assistant",
+                content_text: savedAssistant.content_text,
+                seq: savedAssistant.seq,
+                message_seq: savedAssistant.message_seq,
+                created_at: savedAssistant.created_at,
+                effective_bot_digest: savedAssistant.effective_bot_digest,
+                resolved_model_digest: savedAssistant.resolved_model_digest,
+                project_config_digest: savedAssistant.project_config_digest,
+                role_execution_context_digest: savedAssistant.role_execution_context_digest,
+                policy_digest: savedAssistant.policy_digest,
+                route_fingerprint: savedAssistant.route_fingerprint,
+                model_source: savedAssistant.model_source,
+                estimated_usd: savedAssistant.estimated_usd,
+                cost_unknown: savedAssistant.cost_unknown,
+              },
+              tool_messages: extraMessages.map((row) => ({
+                message_id: row.message_id,
+                seq: row.seq,
+                message_seq: row.message_seq,
+                content_text: row.content_text,
+                content_json: row.content_json ? JSON.parse(row.content_json) : null,
+              })),
+              model: {
+                provider: model.provider,
+                model: model.model,
+                thinking: model.thinking,
+                ...(model.max_tokens !== undefined ? { max_tokens: model.max_tokens } : {}),
+                model_source: model.model_source,
+                source_ref: model.source_ref,
+                resolved_model_digest: model.resolved_model_digest,
+                project_config_digest: model.project_config_digest,
+                effective_bot_digest: bot.effective_bot_digest,
+                credential_ready: model.credential_ready,
+              },
+              usage: modelCalled
+                ? {
+                    input_tokens: inputTokens ?? 0,
+                    cached_tokens: cachedTokens ?? 0,
+                    output_tokens: outputTokens ?? 0,
+                    estimated_usd: costKnown ? (usage!.estimated_usd as number) : null,
+                    cost_unknown: !costKnown,
+                  }
+                : null,
+            }),
+          beforeAssistantMessages: toolInserts.length > 0 ? toolInserts : undefined,
+          assistantMessage,
+          journal: journalFinish,
+          usage: usageEntry,
+        },
+        (entryInput) => catalogDb.recordUsage(entryInput),
+      );
+    } catch (error) {
+      if (error instanceof BotChatHttpError) throw error;
+      return settleAfterPostProviderFailure(error);
+    }
+
+    if (!committedResult.committed) {
+      const reason = committedResult.reason ?? "fence_or_owner";
+      const errorCode =
+        reason === "conversation_not_open" ? "CONVERSATION_NOT_OPEN" : "CHAT_COMMIT_FENCE_LOST";
+      let settleResult: ReturnType<typeof settleStaleChatAttemptWithCost> | null = null;
+      let settleThrow: string | null = null;
+      try {
+        settleResult = settleStaleChatAttemptWithCost(
+          catalogDb.db,
+          {
+            requestId: claimed.request_id,
+            fenceToken: claimed.fence_token,
+            errorCode,
+            now: new Date().toISOString(),
+            journal: journalFinish ?? null,
+            usage: usageEntry,
+          },
+          (entryInput) => catalogDb.recordUsage(entryInput),
+        );
+      } catch (settleError) {
+        settleThrow = settleError instanceof Error ? settleError.message : String(settleError);
+      }
+      const complete = Boolean(settleResult?.complete && settleResult?.costSaved);
+      if (!complete) {
+        const failures = settleResult?.failures ?? [];
+        const detailFailures = settleThrow ? [...failures, "settlement_throw"] : failures;
+        try {
+          insertBotAuditLog(catalogDb.db, {
+            tenant_id: params.tenant,
+            bot_id: params.botId,
+            effective_bot_digest: bot.effective_bot_digest,
+            resolved_model_digest: model.resolved_model_digest,
+            project_config_digest: model.project_config_digest,
+            role_execution_context_digest: roleExecutionContextDigest,
+            policy_digest: policyDigest,
+            actor_type: actorType,
+            actor_id: params.botId,
+            action: "settlement_incomplete",
+            scope_key: scopeKey,
+            route_fingerprint: routeFingerprint,
+            decision: "deny",
+            reason_code: "CHAT_SETTLEMENT_INCOMPLETE",
+            detail_json: JSON.stringify({
+              request_id: claimed.request_id,
+              conversation_id: params.conversationId,
+              error_code: errorCode,
+              failures: detailFailures,
+              owner_status: settleResult?.ownerStatus ?? null,
+            }),
+          });
+        } catch {
+          // audit best-effort。
+        }
+        throw new BotChatHttpError(
+          409,
+          "CHAT_REQUEST_NEEDS_RECONCILE",
+          `provider 已回傳但 commit 失敗（${errorCode}）；結算未完成：成本保存狀態未知／失敗，需立即人工對帳（${detailFailures.join(",") || "unknown"}）；不自動重試。`,
+        );
+      }
+      if (reason === "conversation_not_open") {
+        throw new BotChatHttpError(
+          409,
+          "CHAT_REQUEST_NEEDS_RECONCILE",
+          "provider 已回傳但 conversation 已不是 open（成本已保存、request 標記 needs_reconcile）。",
+        );
+      }
+      const latest = getBotChatRequestById(catalogDb.db, claimed.request_id);
+      throw errorForRequestState(latest);
+    }
+
+    try {
+      insertBotAuditLog(catalogDb.db, {
+        tenant_id: params.tenant,
+        bot_id: params.botId,
+        effective_bot_digest: bot.effective_bot_digest,
+        resolved_model_digest: model.resolved_model_digest,
+        project_config_digest: model.project_config_digest,
+        role_execution_context_digest: roleExecutionContextDigest,
+        policy_digest: policyDigest,
+        actor_type: actorType,
+        actor_id: params.botId,
+        action: "chat_completed",
+        scope_key: scopeKey,
+        route_fingerprint: routeFingerprint,
+        decision: "allow",
+        detail_json: JSON.stringify({
+          request_id: claimed.request_id,
+          conversation_id: params.conversationId,
+          responder_mode: responderMode,
+          cost_unknown: modelCalled ? !costKnown : null,
+        }),
+      });
+    } catch {
+      // audit 為 best-effort；durable commit 已完成，不得因 audit 失敗回傳錯誤。
+    }
+    return { status: 200, body: JSON.parse(committedResult.responseJson ?? "{}") as Record<string, unknown> };
   } finally {
     catalogDb.close();
   }
+}
+
+/** server startup / 維運：掃描所有 tenant 的過期 pending/lease 與 journal↔usage 對帳。 */
+export function sweepTenantBotChatState(
+  tenantsRoot: string,
+  now = new Date().toISOString(),
+): { tenants: string[]; flagged: string[] } {
+  const tenants: string[] = [];
+  const flagged: string[] = [];
+  let names: string[] = [];
+  try {
+    names = fs
+      .readdirSync(tenantsRoot, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
+      .map((entry) => entry.name);
+  } catch {
+    return { tenants, flagged };
+  }
+  for (const tenant of names) {
+    const tenantDir = path.join(tenantsRoot, tenant);
+    const dbFile = path.join(tenantDir, "assets", "catalog.db");
+    if (!fs.existsSync(dbFile)) continue;
+    try {
+      const db = CatalogDb.open(tenantDir);
+      try {
+        const summary = reconcileBotChatState(db.db, now);
+        tenants.push(tenant);
+        flagged.push(...summary.flagged_requests);
+      } finally {
+        db.close();
+      }
+    } catch {
+      // 個別 tenant DB 失敗不阻擋 server 啟動；下次入口或維運重跑。
+    }
+  }
+  return { tenants, flagged: [...new Set(flagged)] };
 }
 
 /** 建立 conversation 的 scope 驗證（routes 用）。 */

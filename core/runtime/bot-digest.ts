@@ -187,7 +187,7 @@ export const EMPTY_PROJECT_CONFIG_DIGEST = sha256Text(
 );
 
 function canonicalRecord<T>(record: Record<string, T> | undefined | null): Record<string, T> | null {
-  if (!record) return null;
+  if (!record || typeof record !== "object" || Array.isArray(record)) return null;
   const keys = Object.keys(record).sort();
   if (keys.length === 0) return {};
   const out: Record<string, T> = {};
@@ -282,7 +282,8 @@ function skillContentSha256(
       // continue
     }
   }
-  return sha256Text(`missing-skill:${name}`);
+  // 缺內容不得當正常配置（fail closed）；不得用合成的 missing hash 掩蓋。
+  throw new Error(`SKILL_CONTENT_MISSING：找不到 skill「${name}」的 SKILL.md，無法計算 role execution context digest`);
 }
 
 export interface RoleExecutionContextDigestInput {

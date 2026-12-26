@@ -29,6 +29,7 @@ import { registerAlwaysOnRoutes } from "./api/always-on-routes";
 import { registerProviderRoutes } from "./api/provider-routes";
 import { registerHarnessAssemblyRoutes } from "./api/harness-assembly-routes";
 import { registerBotRoutes } from "./api/bot-routes";
+import { sweepTenantBotChatState } from "../core/runtime/bot-chat";
 import { sanitizeErrorMessage } from "./api/utils";
 import type { ApiDeps, HarnessResponder } from "./api/deps";
 import type { SiteProbeFetcher } from "../core/adapters/site-probe";
@@ -482,6 +483,12 @@ export function createUiApp(options: UiServerOptions = {}): Hono {
     return c.json({ ok: false, error: sanitizeErrorMessage(message) }, 500);
   });
 
+  // Phase 1：server startup 掃描過期 chat lease / pending TTL / journal↔usage 對帳（零自動重試）
+  try {
+    sweepTenantBotChatState(tenantsRoot);
+  } catch {
+    // 個別 tenant DB 失敗不阻擋啟動；下一次 chat 入口與維運會重跑
+  }
   registerRegistryRoutes(app, apiDeps);
   registerCampaignRoutes(app, apiDeps);
   registerRunRoutes(app, apiDeps);

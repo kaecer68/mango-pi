@@ -147,7 +147,7 @@ export interface BotAuditLogInput {
   project_config_digest?: string | null;
   role_execution_context_digest?: string | null;
   policy_digest?: string | null;
-  actor_type: "user" | "bot" | "executor" | "system";
+  actor_type: "user" | "bot" | "orchestrator" | "executor" | "system";
   actor_id?: string | null;
   action: string;
   scope_key?: string | null;
@@ -637,42 +637,235 @@ export function insertBotChatRequest(db: DatabaseSync, input: InsertBotChatReque
   return getBotChatRequestById(db, requestId)!;
 }
 
-export function claimBotChatRequest(
+/**
+ * 同 idempotency key 的 SELECT→INSERT 必須原子化（跨 process 也安全）：
+ * 以 BEGIN IMMEDIATE 序列化；若仍有 UNIQUE 競態，重讀現有 row 回傳 created=false。
+ */
+export function getOrInsertBotChatRequest(
   db: DatabaseSync,
-  params: { requestId: string; attemptId: string; leaseOwner: string; leaseExpiresAt: string; now?: string },
-): BotChatRequestRow | null {
+  input: InsertBotChatRequestInput,
+): { created: boolean; request: BotChatRequestRow } {
+  try {
+    return inTransaction(db, () => {
+      const existing = getBotChatRequestByKey(db, {
+        tenantId: input.tenant_id,
+        conversationId: input.conversation_id,
+        idempotencyKey: input.idempotency_key,
+      });
+      if (existing) return { created: false, request: existing };
+      return { created: true, request: insertBotChatRequest(db, input) };
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/UNIQUE constraint failed/i.test(message)) {
+      const existing = getBotChatRequestByKey(db, {
+        tenantId: input.tenant_id,
+        conversationId: input.conversation_id,
+        idempotencyKey: input.idempotency_key,
+      });
+      if (existing) return { created: false, request: existing };
+    }
+    throw error;
+  }
+}
+
+export type ChatAttemptFenceCheck =
+  | { ok: true; request: BotChatRequestRow }
+  | {
+      ok: false;
+      reason:
+        | "not_found"
+        | "not_in_progress"
+        | "fence_mismatch"
+        | "attempt_mismatch"
+        | "lease_expired"
+        | "conversation_not_open";
+      status?: string;
+      conversation_status?: string;
+    };
+
+/**
+ * 真正的 owner CAS/fence 檢查（§7.1）：status=in_progress + attempt_id + fence_token +
+ * 有效 lease + conversation 仍 open 且 tenant/bot/conversation 完全一致。
+ */
+export function checkChatAttemptFence(
+  db: DatabaseSync,
+  params: {
+    requestId: string;
+    fenceToken: number;
+    attemptId?: string;
+    tenantId?: string;
+    botId?: string;
+    conversationId?: string;
+    now?: string;
+  },
+): ChatAttemptFenceCheck {
   const now = params.now ?? new Date().toISOString();
-  const info = db
-    .prepare(
-      `UPDATE bot_chat_requests
-       SET status = 'in_progress', fence_token = fence_token + 1, attempt_id = ?,
-           attempt_no = attempt_no + 1, lease_owner = ?, lease_expires_at = ?, updated_at = ?
-       WHERE request_id = ? AND status = 'pending'`,
-    )
-    .run(params.attemptId, params.leaseOwner, params.leaseExpiresAt, now, params.requestId);
-  if (Number(info.changes) === 0) return null;
-  return getBotChatRequestById(db, params.requestId);
+  const request = getBotChatRequestById(db, params.requestId);
+  if (!request) return { ok: false, reason: "not_found" };
+  if (request.status !== "in_progress") {
+    return { ok: false, reason: "not_in_progress", status: request.status };
+  }
+  if (Number(request.fence_token) !== Number(params.fenceToken)) {
+    return { ok: false, reason: "fence_mismatch", status: request.status };
+  }
+  if (params.attemptId !== undefined && request.attempt_id !== params.attemptId) {
+    return { ok: false, reason: "attempt_mismatch", status: request.status };
+  }
+  if (
+    params.tenantId !== undefined &&
+    request.tenant_id !== params.tenantId
+  ) {
+    return { ok: false, reason: "conversation_not_open" };
+  }
+  if (params.botId !== undefined && request.bot_id !== params.botId) {
+    return { ok: false, reason: "conversation_not_open" };
+  }
+  if (
+    params.conversationId !== undefined &&
+    request.conversation_id !== params.conversationId
+  ) {
+    return { ok: false, reason: "conversation_not_open" };
+  }
+  if (
+    request.lease_expires_at !== null &&
+    request.lease_expires_at !== undefined &&
+    request.lease_expires_at < now
+  ) {
+    return { ok: false, reason: "lease_expired", status: request.status };
+  }
+  const conversation = db
+    .prepare("SELECT status, tenant_id, bot_id FROM bot_conversations WHERE conversation_id = ?")
+    .get(request.conversation_id) as Record<string, unknown> | undefined;
+  if (
+    !conversation ||
+    conversation.status !== "open" ||
+    String(conversation.tenant_id) !== request.tenant_id ||
+    String(conversation.bot_id) !== request.bot_id
+  ) {
+    return {
+      ok: false,
+      reason: "conversation_not_open",
+      conversation_status: conversation ? String(conversation.status) : undefined,
+    };
+  }
+  return { ok: true, request };
+}
+
+export function assertChatAttemptFence(
+  db: DatabaseSync,
+  params: Parameters<typeof checkChatAttemptFence>[1],
+): ChatAttemptFenceCheck {
+  return checkChatAttemptFence(db, params);
 }
 
 /**
- * 寫 user message，且在 ticket 交易內以 fence_token 條件確認 owner 仍是這個 attempt。
- * 回傳 false = fence 不符（零 provider 呼叫）。
+ * Claim：pending TTL 過期先轉 cancelled；只有未過期、且 conversation 仍 open（tenant/bot/conversation 一致）
+ * 的 pending 才可 CAS 成 in_progress 並遞增 fence_token。
+ */
+export function claimBotChatRequest(
+  db: DatabaseSync,
+  params: {
+    requestId: string;
+    attemptId: string;
+    leaseOwner: string;
+    leaseExpiresAt: string;
+    now?: string;
+    tenantId?: string;
+    botId?: string;
+    conversationId?: string;
+  },
+): BotChatRequestRow | null {
+  const now = params.now ?? new Date().toISOString();
+  return inTransaction(db, () => {
+    db.prepare(
+      `UPDATE bot_chat_requests
+       SET status = 'cancelled', error_code = 'CHAT_REQUEST_EXPIRED',
+           lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
+       WHERE request_id = ? AND status = 'pending' AND expires_at < ?`,
+    ).run(now, params.requestId, now);
+    const info = db
+      .prepare(
+        `UPDATE bot_chat_requests
+         SET status = 'in_progress', fence_token = fence_token + 1, attempt_id = ?,
+             attempt_no = attempt_no + 1, lease_owner = ?, lease_expires_at = ?, updated_at = ?
+         WHERE request_id = ? AND status = 'pending' AND expires_at >= ?
+           AND (? IS NULL OR tenant_id = ?)
+           AND (? IS NULL OR bot_id = ?)
+           AND (? IS NULL OR conversation_id = ?)
+           AND EXISTS (
+             SELECT 1 FROM bot_conversations c
+             WHERE c.conversation_id = bot_chat_requests.conversation_id
+               AND c.status = 'open'
+               AND c.tenant_id = bot_chat_requests.tenant_id
+               AND c.bot_id = bot_chat_requests.bot_id
+           )`,
+      )
+      .run(
+        params.attemptId,
+        params.leaseOwner,
+        params.leaseExpiresAt,
+        now,
+        params.requestId,
+        now,
+        params.tenantId ?? null,
+        params.tenantId ?? null,
+        params.botId ?? null,
+        params.botId ?? null,
+        params.conversationId ?? null,
+        params.conversationId ?? null,
+      );
+    if (Number(info.changes) === 0) return null;
+    return getBotChatRequestById(db, params.requestId);
+  });
+}
+
+export type AppendChatUserMessageResult =
+  | { ok: true; message: BotMessageRow }
+  | {
+      ok: false;
+      reason: "fence_or_owner" | "conversation_not_open";
+      conversation_status?: string;
+      request_status?: string;
+    };
+
+/**
+ * 寫 user message：同一交易內以 owner status/attempt/fence/lease + conversation open 條件驗證；
+ * fence 不符或 conversation 已封存／刪除 → 不寫任何訊息（零 provider）。
  */
 export function appendChatUserMessageWithFence(
   db: DatabaseSync,
   params: {
     requestId: string;
     fenceToken: number;
+    attemptId?: string;
+    tenantId?: string;
+    botId?: string;
     conversationId: string;
+    now?: string;
     message: Omit<BotMessageInsert, "request_id" | "message_seq" | "role">;
   },
-): BotMessageRow | null {
+): AppendChatUserMessageResult {
   return inTransaction(db, () => {
-    const row = db
-      .prepare("SELECT status, fence_token FROM bot_chat_requests WHERE request_id = ?")
-      .get(params.requestId) as { status?: string; fence_token?: number } | undefined;
-    if (!row || row.status !== "in_progress" || Number(row.fence_token) !== params.fenceToken) {
-      return null;
+    const check = checkChatAttemptFence(db, {
+      requestId: params.requestId,
+      fenceToken: params.fenceToken,
+      attemptId: params.attemptId,
+      tenantId: params.tenantId,
+      botId: params.botId,
+      conversationId: params.conversationId,
+      now: params.now,
+    });
+    if (!check.ok) {
+      if (check.reason === "conversation_not_open") {
+        return {
+          ok: false,
+          reason: "conversation_not_open",
+          conversation_status: check.conversation_status,
+          request_status: check.status,
+        };
+      }
+      return { ok: false, reason: "fence_or_owner", request_status: check.status };
     }
     const messages = insertBotMessagesTx(db, params.conversationId, [
       {
@@ -682,7 +875,7 @@ export function appendChatUserMessageWithFence(
         role: "user",
       },
     ]);
-    return messages[0] ?? null;
+    return { ok: true, message: messages[0]! };
   });
 }
 
@@ -709,8 +902,8 @@ export function markBotChatRequestNeedsReconcile(
   const info = db
     .prepare(
       `UPDATE bot_chat_requests
-       SET status = 'needs_reconcile', error_code = COALESCE(?, error_code), updated_at = ?
-       WHERE request_id = ? AND status IN ('in_progress','pending')`,
+       SET status = 'needs_reconcile', error_code = COALESCE(error_code, ?), updated_at = ?
+       WHERE request_id = ? AND status IN ('in_progress','pending','completed')`,
     )
     .run(params.errorCode ?? null, now, params.requestId);
   return Number(info.changes) > 0;
@@ -729,6 +922,125 @@ export function markExpiredChatLeasesNeedsReconcile(db: DatabaseSync, now = new 
     if (markBotChatRequestNeedsReconcile(db, { requestId: id, errorCode: "LEASE_EXPIRED", now })) ids.push(id);
   }
   return ids;
+}
+
+export type BotChatReconcileSummary = {
+  cancelled_pending: string[];
+  lease_expired: string[];
+  journal_started_unsettled: string[];
+  journal_usage_missing: string[];
+  usage_journal_mismatch: string[];
+  flagged_requests: string[];
+};
+
+/**
+ * 完整 reconcile scanner（§7.3 / F11）：
+ * - pending TTL 過期 → cancelled（CHAT_REQUEST_EXPIRED）
+ * - in_progress lease 過期 → needs_reconcile（LEASE_EXPIRED）
+ * - journal started 未結案、journal finished 無 usage、usage 指向非 finished journal → owner needs_reconcile
+ * 零自動重試；需人工對帳。
+ */
+export function reconcileBotChatState(
+  db: DatabaseSync,
+  now = new Date().toISOString(),
+): BotChatReconcileSummary {
+  return inTransaction(db, () => {
+    const summary: BotChatReconcileSummary = {
+      cancelled_pending: [],
+      lease_expired: [],
+      journal_started_unsettled: [],
+      journal_usage_missing: [],
+      usage_journal_mismatch: [],
+      flagged_requests: [],
+    };
+    const cancelled: string[] = [];
+    const expiredPending = db
+      .prepare("SELECT request_id FROM bot_chat_requests WHERE status = 'pending' AND expires_at < ?")
+      .all(now) as Array<Record<string, unknown>>;
+    for (const row of expiredPending) {
+      const id = String(row.request_id);
+      const info = db
+        .prepare(
+          `UPDATE bot_chat_requests
+           SET status = 'cancelled', error_code = 'CHAT_REQUEST_EXPIRED', updated_at = ?
+           WHERE request_id = ? AND status = 'pending'`,
+        )
+        .run(now, id);
+      if (Number(info.changes) > 0) cancelled.push(id);
+    }
+    summary.cancelled_pending = cancelled;
+    summary.lease_expired = markExpiredChatLeasesNeedsReconcile(db, now);
+
+    const flag = (requestId: string | null, code: string): boolean => {
+      if (!requestId) return false;
+      const info = db
+        .prepare(
+          `UPDATE bot_chat_requests
+           SET status = 'needs_reconcile', error_code = COALESCE(error_code, ?), updated_at = ?
+           WHERE request_id = ? AND status IN ('pending','in_progress','completed')`,
+        )
+        .run(code, now, requestId);
+      return Number(info.changes) > 0;
+    };
+
+    const started = db
+      .prepare(
+        "SELECT journal_id, owner_id, request_id FROM bot_call_journal WHERE owner_type = 'chat' AND status = 'started'",
+      )
+      .all() as Array<Record<string, unknown>>;
+    for (const row of started) {
+      const requestId = strOrNull(row.request_id) ?? strOrNull(row.owner_id);
+      summary.journal_started_unsettled.push(String(row.journal_id));
+      // 進行中且 lease 仍有效的 attempt（另有 worker 正在跑）不可被掃描器誤判；
+      // 只有 owner 已非 in_progress 或 lease 過期（崩潰／慢舊 worker）才標 needs_reconcile。
+      if (requestId) {
+        const owner = getBotChatRequestById(db, requestId);
+        const activeWithLease =
+          owner?.status === "in_progress" &&
+          owner.lease_expires_at !== null &&
+          owner.lease_expires_at !== undefined &&
+          owner.lease_expires_at >= now;
+        if (activeWithLease) continue;
+      }
+      if (flag(requestId, "JOURNAL_STARTED_UNSETTLED")) summary.flagged_requests.push(requestId!);
+    }
+
+    const finishedNoUsage = db
+      .prepare(
+        `SELECT j.journal_id, j.owner_id, j.request_id
+         FROM bot_call_journal j
+         LEFT JOIN usage_ledger u ON u.journal_id = j.journal_id
+         WHERE j.owner_type = 'chat' AND j.status = 'finished' AND u.id IS NULL`,
+      )
+      .all() as Array<Record<string, unknown>>;
+    for (const row of finishedNoUsage) {
+      const requestId = strOrNull(row.request_id) ?? strOrNull(row.owner_id);
+      summary.journal_usage_missing.push(String(row.journal_id));
+      if (flag(requestId, "JOURNAL_USAGE_MISSING")) summary.flagged_requests.push(requestId!);
+    }
+
+    const usageMismatch = db
+      .prepare(
+        `SELECT u.journal_id, COALESCE(u.request_id, j.request_id) AS request_id
+         FROM usage_ledger u
+         LEFT JOIN bot_call_journal j ON j.journal_id = u.journal_id
+         WHERE u.journal_id IS NOT NULL
+           AND (
+             j.journal_id IS NULL
+             OR j.status <> 'finished'
+             OR j.usage_ledger_id IS NULL
+             OR j.usage_ledger_id <> u.id
+           )`,
+      )
+      .all() as Array<Record<string, unknown>>;
+    for (const row of usageMismatch) {
+      const requestId = strOrNull(row.request_id);
+      summary.usage_journal_mismatch.push(String(row.journal_id));
+      if (flag(requestId, "USAGE_JOURNAL_MISMATCH")) summary.flagged_requests.push(requestId!);
+    }
+    summary.flagged_requests = [...new Set(summary.flagged_requests)];
+    return summary;
+  });
 }
 
 export interface JournalFinishInput {
@@ -759,23 +1071,46 @@ export interface ChatCompletionParams {
   usage?: UsageLedgerEntryInput | null;
 }
 
+export type ChatCommitResult = {
+  committed: boolean;
+  reason?: "fence_or_owner" | "conversation_not_open";
+  assistantMessage?: BotMessageRow;
+  extraMessages?: BotMessageRow[];
+  responseJson?: string;
+  usageId?: number | null;
+};
+
 /**
  * 完成交易（§7.3 規則 6）：
- * request CAS completed（status+fence）→ 同交易插入 tool/assistant messages、journal finished、
- * usage_ledger；任一寫入失敗整筆 rollback（owner 之後由 reconcile 標 needs_reconcile）。
+ * 交易內先驗 conversation 仍 open + request CAS completed（status+fence）→ 同交易插入 tool/assistant messages、
+ * journal CAS finished（必須 changes===1）、usage_ledger；任一寫入失敗或 invariant 不符整筆 rollback。
  */
 export function commitBotChatCompletion(
   db: DatabaseSync,
   params: ChatCompletionParams,
   recordUsage?: (entry: UsageLedgerEntryInput) => number,
-): {
-  committed: boolean;
-  assistantMessage?: BotMessageRow;
-  extraMessages?: BotMessageRow[];
-  responseJson?: string;
-  usageId?: number | null;
-} {
+): ChatCommitResult {
   return inTransaction(db, () => {
+    // owner status + attempt/fence + 有效 lease + conversation still open（P0-1）。
+    const fenceCheck = checkChatAttemptFence(db, {
+      requestId: params.requestId,
+      fenceToken: params.fenceToken,
+      now: params.now,
+    });
+    if (!fenceCheck.ok) {
+      return {
+        committed: false,
+        reason: fenceCheck.reason === "conversation_not_open" ? "conversation_not_open" : "fence_or_owner",
+        usageId: null,
+      };
+    }
+    const j = params.journal;
+    if (j && (j.status ?? "finished") !== "failed" && !params.usage) {
+      throw new Error("CHAT_JOURNAL_USAGE_INVARIANT：finished journal 必須同交易寫入一筆 usage_ledger");
+    }
+    if (!j && params.usage) {
+      throw new Error("CHAT_JOURNAL_USAGE_INVARIANT：usage 必須對應 journal（journal_id 不可為空）");
+    }
     const info = db
       .prepare(
         `UPDATE bot_chat_requests
@@ -784,7 +1119,7 @@ export function commitBotChatCompletion(
       )
       .run(params.now, params.requestId, params.fenceToken);
     if (Number(info.changes) === 0) {
-      return { committed: false, usageId: null };
+      return { committed: false, reason: "fence_or_owner", usageId: null };
     }
     const request = getBotChatRequestById(db, params.requestId)!;
     const extraMessages = params.beforeAssistantMessages?.length
@@ -800,43 +1135,432 @@ export function commitBotChatCompletion(
       params.requestId,
     );
     let usageId: number | null = null;
-    if (params.journal) {
-      const j = params.journal;
+    if (j) {
       const costKnown =
         j.costKnown !== false &&
         typeof j.estimatedUsd === "number" &&
         Number.isFinite(j.estimatedUsd);
-      db.prepare(
-        `UPDATE bot_call_journal
-         SET status = ?, input_tokens = ?, cached_tokens = ?, output_tokens = ?, media_units = ?,
-             estimated_usd = ?, cost_unknown = ?, provider_idempotency_key = COALESCE(?, provider_idempotency_key),
-             error_code = ?, finished_at = ?
-         WHERE journal_id = ? AND status = 'started'`,
-      ).run(
-        j.status ?? "finished",
-        j.inputTokens ?? null,
-        j.cachedTokens ?? null,
-        j.outputTokens ?? null,
-        j.mediaUnits ?? null,
-        costKnown ? (j.estimatedUsd as number) : null,
-        costKnown ? 0 : 1,
-        j.providerIdempotencyKey ?? null,
-        j.errorCode ?? null,
-        j.finishedAt ?? params.now,
+      const journalInfo = db
+        .prepare(
+          `UPDATE bot_call_journal
+           SET status = ?, input_tokens = ?, cached_tokens = ?, output_tokens = ?, media_units = ?,
+               estimated_usd = ?, cost_unknown = ?, provider_idempotency_key = COALESCE(?, provider_idempotency_key),
+               error_code = ?, finished_at = ?
+           WHERE journal_id = ? AND status = 'started' AND fence_token = ?`,
+        )
+        .run(
+          j.status ?? "finished",
+          j.inputTokens ?? null,
+          j.cachedTokens ?? null,
+          j.outputTokens ?? null,
+          j.mediaUnits ?? null,
+          costKnown ? (j.estimatedUsd as number) : null,
+          costKnown ? 0 : 1,
+          j.providerIdempotencyKey ?? null,
+          j.errorCode ?? null,
+          j.finishedAt ?? params.now,
+          j.journalId,
+          params.fenceToken,
+        );
+      if (Number(journalInfo.changes) !== 1) {
+        throw new Error("CHAT_JOURNAL_FENCE_INVARIANT：journal 不存在、非 started 或 fence 不符");
+      }
+    }
+    if (params.usage && recordUsage && j) {
+      usageId = recordUsage({ ...params.usage, journal_id: j.journalId });
+      db.prepare("UPDATE bot_call_journal SET usage_ledger_id = ? WHERE journal_id = ?").run(
+        usageId,
         j.journalId,
       );
     }
-    if (params.usage && recordUsage) {
-      usageId = recordUsage({ ...params.usage, journal_id: params.journal?.journalId ?? params.usage.journal_id ?? null });
-      if (params.journal) {
-        db.prepare("UPDATE bot_call_journal SET usage_ledger_id = ? WHERE journal_id = ?").run(
-          usageId,
-          params.journal.journalId,
-        );
-      }
-    }
     return { committed: true, assistantMessage, extraMessages, responseJson, usageId };
   });
+}
+
+// ── P0-1：owner CAS journal started / stale-attempt cost settlement ─────────
+
+export function appendBotCallJournalForChatAttempt(
+  db: DatabaseSync,
+  params: {
+    fence: {
+      requestId: string;
+      fenceToken: number;
+      attemptId?: string;
+      tenantId?: string;
+      botId?: string;
+      conversationId?: string;
+      now?: string;
+    };
+    journal: Omit<BotCallJournalInput, "journal_id"> & { journal_id?: string };
+  },
+): { ok: true; journalId: string } | { ok: false; reason: string } {
+  return inTransaction(db, () => {
+    const check = checkChatAttemptFence(db, params.fence);
+    if (!check.ok) return { ok: false as const, reason: check.reason };
+    const journalId = insertBotCallJournal(db, {
+      ...params.journal,
+      started_at: params.journal.started_at ?? params.fence.now,
+    });
+    return { ok: true as const, journalId };
+  });
+}
+
+export function markBotCallJournalFailedNoCost(
+  db: DatabaseSync,
+  params: { journalId: string; errorCode: string; now?: string },
+): boolean {
+  const now = params.now ?? new Date().toISOString();
+  const info = db
+    .prepare(
+      `UPDATE bot_call_journal
+       SET status = 'failed', error_code = ?, cost_unknown = 0, finished_at = ?
+       WHERE journal_id = ? AND status = 'started'`,
+    )
+    .run(params.errorCode, now, params.journalId);
+  return Number(info.changes) > 0;
+}
+
+export interface SettleStaleChatAttemptParams {
+  requestId: string;
+  fenceToken?: number | null;
+  errorCode: string;
+  now: string;
+  journal?: JournalFinishInput | null;
+  usage?: UsageLedgerEntryInput | null;
+}
+
+/**
+ * provider 已回傳但結果未 commit / post-processing 失敗 / fence 已失效時：
+ * - 保留已知成本（journal finished + usage_ledger 同交易；未知成本維持 NULL）
+ * - owner 只在仍屬本 attempt（fence 相符、in_progress/pending）時標 needs_reconcile；
+ *   不覆蓋其他 attempt 的 completed / needs_reconcile 狀態。
+ * - 零自動重試。
+ */
+function usageRowMismatches(
+  row: Record<string, unknown>,
+  expected: UsageLedgerEntryInput,
+): string[] {
+  const mismatches: string[] = [];
+  const expectedCostKnown =
+    expected.cost_unknown !== true &&
+    typeof expected.estimated_usd === "number" &&
+    Number.isFinite(expected.estimated_usd);
+  const numericFields: Array<[string, number]> = [
+    ["input_tokens", expected.input_tokens ?? 0],
+    ["cached_tokens", expected.cached_tokens ?? 0],
+    ["output_tokens", expected.output_tokens ?? 0],
+    ["media_units", expected.media_units ?? 0],
+    ["cost_unknown", expectedCostKnown ? 0 : 1],
+  ];
+  if (expected.bot_revision !== undefined && expected.bot_revision !== null) {
+    numericFields.push(["bot_revision", expected.bot_revision]);
+  }
+  if (expected.call_index !== undefined && expected.call_index !== null) {
+    numericFields.push(["call_index", expected.call_index]);
+  }
+  for (const [field, want] of numericFields) {
+    const got = row[field];
+    if (got === null || got === undefined || Number(got) !== want) mismatches.push(field);
+  }
+  const costMatches = expectedCostKnown
+    ? row.estimated_usd !== null &&
+      row.estimated_usd !== undefined &&
+      Number(row.estimated_usd) === expected.estimated_usd
+    : row.estimated_usd === null || row.estimated_usd === undefined;
+  if (!costMatches) mismatches.push("estimated_usd");
+  const stringFields: Array<[string, string | null]> = [
+    ["role_id", expected.role_id],
+    ["provider", expected.provider],
+    ["model", expected.model],
+    ["journal_id", expected.journal_id ?? null],
+    ["actor_type", expected.actor_type ?? null],
+    ["actor_id", expected.actor_id ?? null],
+    ["bot_id", expected.bot_id ?? null],
+    ["effective_bot_digest", expected.effective_bot_digest ?? null],
+    ["resolved_model_digest", expected.resolved_model_digest ?? null],
+    ["project_config_digest", expected.project_config_digest ?? null],
+    ["role_execution_context_digest", expected.role_execution_context_digest ?? null],
+    ["policy_digest", expected.policy_digest ?? null],
+    ["purpose", expected.purpose ?? null],
+    ["model_source", expected.model_source ?? null],
+    ["conversation_id", expected.conversation_id ?? null],
+    ["request_id", expected.request_id ?? null],
+    ["proposal_id", expected.proposal_id ?? null],
+    ["a2a_task_id", expected.a2a_task_id ?? null],
+    ["attempt_id", expected.attempt_id ?? null],
+    ["campaign_id", expected.campaign_id ?? null],
+    ["task_id", expected.task_id ?? null],
+  ];
+  for (const [field, want] of stringFields) {
+    const got = row[field];
+    const gotNorm = got === null || got === undefined ? null : String(got);
+    if (gotNorm !== want) mismatches.push(field);
+  }
+  return mismatches;
+}
+
+export interface SettleStaleChatAttemptResult {
+  ownerUpdated: boolean;
+  ownerStatus: string | null;
+  journalUpdated: boolean;
+  journalStatus: string | null;
+  journalCostVerified: boolean;
+  usageId: number | null;
+  usageVerified: boolean;
+  linkVerified: boolean;
+  costSaved: boolean;
+  complete: boolean;
+  failures: string[];
+}
+
+/**
+ * provider 已回傳但結果未 commit / post-processing 失敗 / fence 已失效時的成本救援：
+ * - owner、journal、usage 各自獨立可回復，不再把三者綁在單一 transaction 互相拖垮。
+ * - owner 先標 needs_reconcile（獨立）；journal 保存 estimated_usd/cost_unknown（獨立）；
+ *   usage 寫入即使 journal 不可用也保留（journal_id 留空並記錄 failure，不靜默）。
+ * - 每一步讀回驗證；任一缺失 `complete=false`、`costSaved=false`，呼叫端不得宣稱已保存。
+ * - 零自動重試；不重呼叫 provider。
+ */
+export function settleStaleChatAttemptWithCost(
+  db: DatabaseSync,
+  params: SettleStaleChatAttemptParams,
+  recordUsage?: (entry: UsageLedgerEntryInput) => number,
+): SettleStaleChatAttemptResult {
+  const failures: string[] = [];
+  let ownerUpdated = false;
+  let ownerStatus: string | null = null;
+
+  // 1. owner 狀態救援（獨立 autocommit，失敗不影響 journal/usage 保存）
+  try {
+    if (params.fenceToken !== undefined && params.fenceToken !== null) {
+      const info = db
+        .prepare(
+          `UPDATE bot_chat_requests
+           SET status = 'needs_reconcile', error_code = COALESCE(error_code, ?),
+               lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
+           WHERE request_id = ? AND status IN ('in_progress','pending') AND fence_token = ?`,
+        )
+        .run(params.errorCode, params.now, params.requestId, params.fenceToken);
+      ownerUpdated = Number(info.changes) > 0;
+    } else {
+      const info = db
+        .prepare(
+          `UPDATE bot_chat_requests
+           SET status = 'needs_reconcile', error_code = COALESCE(error_code, ?),
+               lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
+           WHERE request_id = ? AND status IN ('in_progress','pending')`,
+        )
+        .run(params.errorCode, params.now, params.requestId);
+      ownerUpdated = Number(info.changes) > 0;
+    }
+  } catch {
+    failures.push("owner_update_failed");
+  }
+  try {
+    const row = db
+      .prepare("SELECT status FROM bot_chat_requests WHERE request_id = ?")
+      .get(params.requestId) as Record<string, unknown> | undefined;
+    ownerStatus = row ? String(row.status) : null;
+    if (ownerStatus !== "needs_reconcile" && ownerStatus !== "completed") {
+      failures.push("owner_not_needs_reconcile");
+    }
+  } catch {
+    failures.push("owner_readback_failed");
+  }
+
+  // 2. journal 成本（獨立）：不存在或 update changes=0 都不得靜默
+  let journalUpdated = false;
+  let journalStatus: string | null = null;
+  let journalCostVerified = false;
+  const j = params.journal ?? null;
+  if (j) {
+    const costKnown =
+      j.costKnown !== false && typeof j.estimatedUsd === "number" && Number.isFinite(j.estimatedUsd);
+    try {
+      const info = db
+        .prepare(
+          `UPDATE bot_call_journal
+           SET status = ?, input_tokens = ?, cached_tokens = ?, output_tokens = ?, media_units = ?,
+               estimated_usd = ?, cost_unknown = ?, provider_idempotency_key = COALESCE(?, provider_idempotency_key),
+               error_code = COALESCE(?, error_code), finished_at = COALESCE(finished_at, ?)
+           WHERE journal_id = ? AND status = 'started'`,
+        )
+        .run(
+          j.status ?? "finished",
+          j.inputTokens ?? null,
+          j.cachedTokens ?? null,
+          j.outputTokens ?? null,
+          j.mediaUnits ?? null,
+          costKnown ? (j.estimatedUsd as number) : null,
+          costKnown ? 0 : 1,
+          j.providerIdempotencyKey ?? null,
+          j.errorCode ?? params.errorCode,
+          j.finishedAt ?? params.now,
+          j.journalId,
+        );
+      journalUpdated = Number(info.changes) > 0;
+    } catch {
+      failures.push("journal_update_failed");
+    }
+    try {
+      const row = db
+        .prepare(
+          "SELECT status, estimated_usd, cost_unknown FROM bot_call_journal WHERE journal_id = ?",
+        )
+        .get(j.journalId) as Record<string, unknown> | undefined;
+      if (!row) {
+        failures.push("journal_missing");
+      } else {
+        journalStatus = String(row.status);
+        const expectedStatus = j.status ?? "finished";
+        const expectedUnknown = costKnown ? 0 : 1;
+        const expectedCost = costKnown ? (j.estimatedUsd as number) : null;
+        const costMatches = expectedCost === null
+          ? row.estimated_usd === null || row.estimated_usd === undefined
+          : Number(row.estimated_usd) === expectedCost;
+        journalCostVerified =
+          journalStatus === expectedStatus &&
+          (expectedStatus === "failed"
+            ? true
+            : Number(row.cost_unknown) === expectedUnknown && costMatches);
+        if (!journalCostVerified) failures.push("journal_cost_not_verified");
+        if (!journalUpdated && !journalCostVerified) failures.push("journal_update_zero_changes");
+      }
+    } catch {
+      failures.push("journal_readback_failed");
+    }
+  }
+
+  // 3. usage（獨立）：保留穩定 logical journal key（永不以 NULL fallback）；UNIQUE(journal_id) 防重複。
+  let usageId: number | null = null;
+  let usageVerified = false;
+  let linkVerified = false;
+  const usageExpected = Boolean(params.usage && recordUsage);
+  if (usageExpected) {
+    const requestedJournalId = j?.journalId ?? params.usage?.journal_id ?? null;
+    // 即使 journal row 暫時缺失，仍保留 caller 的 journal_id；若 caller 完全沒有 journal id，
+    // 用 request/attempt/call 推導穩定 logical call key（非 NULL、可被 UNIQUE 與 reconcile 追蹤）。
+    const stableJournalId =
+      requestedJournalId ??
+      `logical:${params.requestId}:${params.usage?.attempt_id ?? "na"}:${params.usage?.call_index ?? 1}`;
+    const expectedUsage: UsageLedgerEntryInput = {
+      ...params.usage!,
+      journal_id: stableJournalId,
+      request_id: params.usage?.request_id ?? params.requestId,
+    };
+    const journalExpectedStatus = j?.status ?? "finished";
+    const journalRowExists = journalStatus !== null;
+    const journalFinishOk = Boolean(
+      j && journalRowExists && journalStatus === journalExpectedStatus && journalCostVerified,
+    );
+    if (j && !journalFinishOk) failures.push("usage_journal_unavailable");
+    if (!journalRowExists) failures.push("usage_journal_unavailable");
+
+    const adoptExistingUsage = (row: Record<string, unknown> | undefined): boolean => {
+      if (!row) return false;
+      usageId = Number(row.id);
+      const mismatches = usageRowMismatches(row, expectedUsage);
+      if (mismatches.length > 0) {
+        failures.push(`usage_existing_mismatch:${mismatches.join(",")}`);
+        usageVerified = false;
+        return true;
+      }
+      usageVerified = true;
+      return true;
+    };
+
+    // 先查同一 logical journal key（journal missing/started 也照樣查）
+    try {
+      const existing = db
+        .prepare("SELECT * FROM usage_ledger WHERE journal_id = ?")
+        .get(stableJournalId) as Record<string, unknown> | undefined;
+      adoptExistingUsage(existing);
+    } catch {
+      failures.push("usage_lookup_failed");
+    }
+    if (usageId === null) {
+      try {
+        usageId = recordUsage!(expectedUsage);
+        const row = db
+          .prepare("SELECT * FROM usage_ledger WHERE id = ?")
+          .get(usageId) as Record<string, unknown> | undefined;
+        if (!row) {
+          failures.push("usage_missing");
+          usageVerified = false;
+          usageId = null;
+        } else {
+          const mismatches = usageRowMismatches(row, expectedUsage);
+          if (mismatches.length > 0) {
+            failures.push(`usage_readback_mismatch:${mismatches.join(",")}`);
+            usageVerified = false;
+          } else {
+            usageVerified = true;
+          }
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (/UNIQUE constraint failed/i.test(message)) {
+          // 併發救援：另一個 writer 已寫入同 logical key → 重讀並比對，不得新增第二筆。
+          try {
+            const existing = db
+              .prepare("SELECT * FROM usage_ledger WHERE journal_id = ?")
+              .get(stableJournalId) as Record<string, unknown> | undefined;
+            if (!adoptExistingUsage(existing)) failures.push("usage_insert_failed");
+          } catch {
+            failures.push("usage_readback_failed");
+          }
+        } else {
+          failures.push("usage_insert_failed");
+          usageId = null;
+        }
+      }
+    }
+
+    if (usageId !== null) {
+      // journal link：row 存在才可 link；missing/started 仍保留 usage.journal_id 給 reconcile。
+      try {
+        const journalRow = db
+          .prepare("SELECT status, usage_ledger_id FROM bot_call_journal WHERE journal_id = ?")
+          .get(stableJournalId) as Record<string, unknown> | undefined;
+        if (!journalRow) {
+          linkVerified = false;
+        } else {
+          try {
+            db.prepare(
+              "UPDATE bot_call_journal SET usage_ledger_id = COALESCE(usage_ledger_id, ?) WHERE journal_id = ?",
+            ).run(usageId, stableJournalId);
+          } catch {
+            failures.push("journal_link_update_failed");
+          }
+          const linkRow = db
+            .prepare("SELECT usage_ledger_id FROM bot_call_journal WHERE journal_id = ?")
+            .get(stableJournalId) as Record<string, unknown> | undefined;
+          linkVerified = Boolean(linkRow && Number(linkRow.usage_ledger_id) === usageId);
+          if (!linkVerified) failures.push("journal_link_not_verified");
+        }
+      } catch {
+        failures.push("usage_link_or_readback_failed");
+      }
+    }
+  }
+
+  const costSaved =
+    failures.length === 0 &&
+    (!j || journalCostVerified) &&
+    (!usageExpected || (usageVerified && linkVerified));
+  return {
+    ownerUpdated,
+    ownerStatus,
+    journalUpdated,
+    journalStatus,
+    journalCostVerified,
+    usageId,
+    usageVerified,
+    linkVerified,
+    costSaved,
+    complete: failures.length === 0,
+    failures,
+  };
 }
 
 // ── call journal / audit / proposals ───────────────────────────────────────

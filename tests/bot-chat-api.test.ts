@@ -126,7 +126,8 @@ describe("read-only bot API（§11.4；tenant 隔離；不暴露秘密）", () =
     expect(ws.models.chat.available).toBe(true);
     expect(ws.models.chat.model.provider).toBe("custom-openai");
     expect(ws.models.chat.model.model).toBe("m-chat");
-    expect(ws.responder_mode).toBe("model");
+    expect(ws.responder_mode).toBe("offline_rules");
+    expect(ws.responder_configured).toBe(false);
     expect(ws.models.execute).toBeNull();
     const orche = body.bots.find((bot: any) => bot.id === "orchestrator");
     expect(orche.models.chat.available).toBe(false);
@@ -525,7 +526,7 @@ describe("server-only history 與訊息（C2、C6、C7、C8）", () => {
       stageId: "S3_COPY",
       mode: "collab",
       page: "campaign",
-      writeTarget: { tenant: "demo-tenant", brandId: "nordic-roast", campaignId: "camp-1" },
+      writeTarget: { tenant: "demo-tenant", brand: "nordic-roast", campaignId: "camp-1" },
     });
     expect(res.status).toBe(200);
     expect(res.body.status).toBe("completed");
@@ -563,7 +564,7 @@ describe("server-only history 與訊息（C2、C6、C7、C8）", () => {
     }
     expect(JSON.parse(msgs[0].write_target_json)).toEqual({
       tenant: "demo-tenant",
-      brandId: "nordic-roast",
+      brand: "nordic-roast",
       campaignId: "camp-1",
     });
     expect(msgs[1].content_json).toEqual({ tool: "inspect_asset", result: "ok" });

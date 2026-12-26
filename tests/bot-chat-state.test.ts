@@ -98,13 +98,14 @@ async function chat(
 function idemDigest(conversationId: string, message: string, botId = "workspace-assistant"): string {
   return sha256Text(
     canonicalJson({
-      digest_version: "idem-v1",
+      digest_version: "idem-v2",
       tenant: "demo-tenant",
       kind: "chat",
       bot_id: botId,
       conversation_id: conversationId,
       message,
       scope_inputs: { brand: null, campaign: null, stage_id: null, mode: null, page: null },
+      write_target: null,
       purpose: "chat",
     }),
   );
@@ -344,9 +345,20 @@ describe("chat 冪等與請求狀態機（F3/F4/F15/F16/F17；§6.5、§7.3）",
       expect(r3.status).toBe(409);
       expect(r3.body.code).toBe("PROVIDER_REJECTED");
 
+      // 入口 reconcile 已把過期 lease 轉 needs_reconcile（零自動重試）。
+      const afterEntry = rows(f.tenantDir, "bot_chat_requests", "WHERE request_id = ?", [expired.request_id])[0];
+      expect(afterEntry.status).toBe("needs_reconcile");
+      expect(afterEntry.error_code).toBe("LEASE_EXPIRED");
+      // scanner 本身（startup sweep 同函式）仍會處理之後過期的 lease。
+      const freshExpired = make("expired-later", "later");
+      db.db
+        .prepare(
+          "UPDATE bot_chat_requests SET status='in_progress', lease_expires_at='2020-01-01T00:00:00.000Z' WHERE request_id=?",
+        )
+        .run(freshExpired.request_id);
       const reconciled = markExpiredChatLeasesNeedsReconcile(db.db, "2026-01-01T00:00:00.000Z");
-      expect(reconciled).toContain(expired.request_id);
-      const after = rows(f.tenantDir, "bot_chat_requests", "WHERE request_id = ?", [expired.request_id])[0];
+      expect(reconciled).toContain(freshExpired.request_id);
+      const after = rows(f.tenantDir, "bot_chat_requests", "WHERE request_id = ?", [freshExpired.request_id])[0];
       expect(after.status).toBe("needs_reconcile");
       expect(after.error_code).toBe("LEASE_EXPIRED");
       expect(f.calls).toHaveLength(0);

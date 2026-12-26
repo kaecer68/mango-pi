@@ -748,8 +748,9 @@ export class CatalogDb {
     fs.mkdirSync(path.join(this.tenantDir, "assets"), { recursive: true });
     this.dbPath = path.join(this.tenantDir, "assets", "catalog.db");
     this.db = new DatabaseSync(this.dbPath);
-    this.db.exec("PRAGMA journal_mode = DELETE;");
+    // busy_timeout 必須先設，跨 process 同時開啟時才不會因 journal_mode/schema pragma 立刻 SQLITE_BUSY。
     this.db.exec("PRAGMA busy_timeout = 5000;");
+    this.db.exec("PRAGMA journal_mode = DELETE;");
     this.db.exec(fs.readFileSync(schemaFilePath(), "utf8"));
     this.migrateStage4AColumns();
     this.migrateBotColumns();
@@ -806,13 +807,10 @@ export class CatalogDb {
     this.ensureTableColumn("usage_ledger", "call_index", "INTEGER");
     this.ensureTableColumn("usage_ledger", "journal_id", "TEXT");
     this.ensureTableColumn("usage_ledger", "cost_unknown", "INTEGER NOT NULL DEFAULT 0");
-    try {
-      this.db.exec(
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_ledger_journal ON usage_ledger(journal_id) WHERE journal_id IS NOT NULL",
-      );
-    } catch {
-      // 舊資料若有重複 journal_id，保留既有資料；新寫入仍由 journal UNIQUE 與 writer 順序阻擋。
-    }
+    // 不得靜默失去防護：若舊資料已有重複 journal_id，unique index 建立失敗必須讓 migration fail。
+    this.db.exec(
+      "CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_ledger_journal ON usage_ledger(journal_id) WHERE journal_id IS NOT NULL",
+    );
 
     // asset_jobs：durable job 的 bot / resolved model / role context / policy 綁定
     this.ensureTableColumn("asset_jobs", "bot_id", "TEXT");
@@ -932,7 +930,24 @@ export class CatalogDb {
     );
   }
 
+  private assertUsageActorInvariant(entry: UsageLedgerEntryInput): void {
+    const actorType = entry.actor_type ?? null;
+    if (actorType === "bot" || actorType === "orchestrator") {
+      if (!entry.bot_id) {
+        throw new Error(`usage_ledger actor=${actorType} 必須有 bot_id`);
+      }
+      if (!entry.role_execution_context_digest || !entry.policy_digest) {
+        throw new Error(
+          `usage_ledger actor=${actorType} 必須同時寫入 role_execution_context_digest 與 policy_digest（§10.2）`,
+        );
+      }
+    } else if (actorType !== null && entry.bot_id) {
+      throw new Error(`usage_ledger actor=${actorType} 不得填 bot_id（executor/system 無 bot 歸屬）`);
+    }
+  }
+
   recordUsage(entry: UsageLedgerEntryInput): number {
+    this.assertUsageActorInvariant(entry);
     const stmt = this.db.prepare(`
       INSERT INTO usage_ledger (
         timestamp, campaign_id, task_id, role_id, provider, model,
