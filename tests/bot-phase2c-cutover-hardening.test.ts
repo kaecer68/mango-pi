@@ -979,11 +979,21 @@ describe("P1-3：lifecycle 同步、混合未知欄位拒絕、proposal enabled-
       .join("\n");
     expect(nextCfg).not.toBe(cfg);
     fs.writeFileSync(f.configPath, nextCfg, "utf8");
+    const confirmRes = await app.request(
+      `/api/bots/${encodeURIComponent("workspace-assistant")}/proposals/${encodeURIComponent(chat.body.proposal.proposalId)}/confirm`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tenant: "demo-tenant", confirmed_by: "owner-1" }),
+      },
+    );
+    expect(confirmRes.status).toBe(200);
     const applied = await postApply(app, {
       ...chatPayload,
       message: undefined,
       proposalId: chat.body.proposal.proposalId,
       target: chat.body.proposal.target,
+      operator: "owner-1",
     });
     expect(applied.status).toBe(409);
     expect(applied.body.code).toBe("MODEL_DISABLED");

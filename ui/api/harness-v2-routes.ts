@@ -60,8 +60,8 @@ import { loadBotEntry } from "../../core/runtime/bot-registry";
 import { resolveBotModel } from "../../core/runtime/bot-model";
 import { computePolicyDigest, computeRoleExecutionContextDigest } from "../../core/runtime/bot-digest";
 import { canonicalJson } from "../../core/runtime/assistant-harness-router";
-import { getBotProposalById, insertBotProposal, type BotProposalRow } from "../../core/db/bot-db";
-import type { BotProposalExecutionSnapshot } from "../../core/runtime/bot-proposals";
+import { getBotProposalById, insertBotProposal, markBotProposalStale, type BotProposalRow } from "../../core/db/bot-db";
+import { computeBotProposalConfirmationDigest, type BotProposalExecutionSnapshot } from "../../core/runtime/bot-proposals";
 import { isBotRouterEnabled } from "../../shared/feature-flags";
 import type { BotModelResolution } from "../../shared/bot-types";
 import {
@@ -3325,6 +3325,9 @@ async function runFlagOnHarnessChatRequest(
     // 冪等重試（double click/retry）：回放同結果，不做 freshness/capability 複檢
     // （資料指紋可能正是被第一次套用更新，例如 route_s3 會寫 campaign_state）。
     if (pending.result) {
+      if (!markDurableProposalLegacyApplied(deps, scope.tenant, proposalId, pending.result)) {
+        throw apiError(503, "無法同步提案狀態，請重試。", "DURABLE_SYNC_FAILED");
+      }
       unregisterLegacyPendingProposal(deps.tenantsRoot, proposalId);
       const replay: HarnessV2ApplyResponse = {
         ok: true,
@@ -3353,6 +3356,88 @@ async function runFlagOnHarnessChatRequest(
     const payload = requirePayload(pending.kind, pending.payload);
     validateKindPayload(pending.kind, payload);
 
+    // Durable 提案（cutover／bot-aware 核發）必須經 durable confirm／operator／TTL／digest 驗證；
+    // 舊 legacy 路徑不得繞過 durable 狀態（rejected／未確認／過期一律拒絕）。
+    const durableTenantDir = path.join(deps.tenantsRoot, scope.tenant);
+    const durableDbFile = path.join(durableTenantDir, "assets", "catalog.db");
+    if (fs.existsSync(durableDbFile)) {
+      const durableDb = CatalogDb.open(durableTenantDir);
+      try {
+        const durableRow = getBotProposalById(durableDb.db, proposalId);
+        if (durableRow && durableRow.tenant_id === scope.tenant) {
+          const expectedBotId = botActor?.bot_id ?? "workspace-assistant";
+          if (durableRow.bot_id !== expectedBotId) {
+            throw apiError(404, "找不到 proposal。", "PROPOSAL_NOT_FOUND");
+          }
+          if (durableRow.status === "applied") {
+            let rowResult: Record<string, unknown> = {};
+            try {
+              const parsed = durableRow.result_json ? JSON.parse(durableRow.result_json) : {};
+              if (isPlainObject(parsed)) rowResult = parsed;
+            } catch {
+              rowResult = {};
+            }
+            unregisterLegacyPendingProposal(deps.tenantsRoot, proposalId);
+            earlyResponse = c.json({
+              ok: true,
+              proposalId,
+              kind: pending.kind,
+              applied: false,
+              already_applied: true,
+              result: rowResult,
+            });
+            return;
+          }
+          const blocked: Record<string, { status: number; code: string; message: string }> = {
+            pending: { status: 409, code: "PROPOSAL_NOT_CONFIRMED", message: "提案尚未確認；請先確認提案。" },
+            rejected: { status: 409, code: "PROPOSAL_REJECTED", message: "提案已被拒絕，不可套用。" },
+            expired: { status: 409, code: "PROPOSAL_EXPIRED", message: "提案已過期，請重新產生提案。" },
+            stale: { status: 409, code: "PROPOSAL_STALE", message: "提案確認後設定已改變，請重新產生提案。" },
+            applying: { status: 409, code: "PROPOSAL_IN_PROGRESS", message: "提案正在套用中。" },
+            needs_reconcile: {
+              status: 409,
+              code: "PROPOSAL_NEEDS_RECONCILE",
+              message: "提案需要人工對帳。",
+            },
+            failed: { status: 409, code: "PROPOSAL_FAILED", message: "提案套用失敗，請重新產生提案。" },
+          };
+          if (durableRow.status !== "confirmed") {
+            const entry = blocked[durableRow.status] ?? {
+              status: 409,
+              code: "PROPOSAL_NOT_CONFIRMED",
+              message: `proposal 狀態為 ${durableRow.status}，不可套用。`,
+            };
+            throw apiError(entry.status, entry.message, entry.code);
+          }
+          const operator = pickString(body.operator, body.confirmed_by, body.actor);
+          if (!operator || durableRow.confirmed_by !== operator) {
+            throw apiError(403, "只有確認這個提案的人可以套用。", "CONFIRMATION_ACTOR_MISMATCH");
+          }
+          if (durableRow.expires_at < new Date().toISOString()) {
+            throw apiError(409, "提案已過期，請重新產生提案。", "PROPOSAL_EXPIRED");
+          }
+          const snapshot = buildDurableProposalExecutionSnapshot(deps, durableRow);
+          const expectedDigest = durableRow.confirmation_digest ?? "";
+          const actualDigest =
+            snapshot && durableRow.confirmed_by
+              ? computeBotProposalConfirmationDigest(durableRow, durableRow.confirmed_by, snapshot)
+              : "";
+          if (!snapshot || !expectedDigest || actualDigest !== expectedDigest) {
+            markBotProposalStale(durableDb.db, {
+              proposalId: durableRow.proposal_id,
+              tenantId: durableRow.tenant_id,
+              botId: durableRow.bot_id,
+              errorCode: "PROPOSAL_STALE",
+              now: new Date().toISOString(),
+            });
+            throw apiError(409, "提案確認後設定已改變，請重新產生提案。", "PROPOSAL_STALE");
+          }
+        }
+      } finally {
+        durableDb.close();
+      }
+    }
+
     execHolder.promise = executeProposal(deps, { ...pending, target }, scope.tenant);
     };
     try {
@@ -3370,11 +3455,11 @@ async function runFlagOnHarnessChatRequest(
     delete finalResult.already_applied;
     if (!idempotent) {
       pendingRef!.result = finalResult;
+      if (!markDurableProposalLegacyApplied(deps, scope.tenant, proposalId, finalResult)) {
+        throw apiError(503, "無法同步提案狀態，請重試。", "DURABLE_SYNC_FAILED");
+      }
     }
     unregisterLegacyPendingProposal(deps.tenantsRoot, proposalId);
-    if (!idempotent) {
-      markDurableProposalLegacyApplied(deps, scope.tenant, proposalId, finalResult);
-    }
     const response: HarnessV2ApplyResponse = {
       ok: true,
       proposalId,
@@ -3471,6 +3556,7 @@ function persistDurableProposal(
         mode: scope.mode,
         role_id: scope.roleId,
         workflow_id: scope.workflowId,
+        legacy_workspace: actor?.actor_class === "legacy_workspace",
       };
       const idempotencyDigest = sha256Text(
         canonicalJson({
@@ -3523,13 +3609,19 @@ function markDurableProposalLegacyApplied(
   tenant: string,
   proposalId: string,
   result: Record<string, unknown>,
-): void {
+): boolean {
   try {
     const tenantDir = path.join(deps.tenantsRoot, tenant);
+    const dbFile = path.join(tenantDir, "assets", "catalog.db");
+    if (!fs.existsSync(dbFile)) return true;
     const db = CatalogDb.open(tenantDir);
     try {
+      const row = getBotProposalById(db.db, proposalId);
+      if (!row || row.tenant_id !== tenant) return true;
+      if (row.status === "applied") return true;
+      if (row.status !== "pending" && row.status !== "confirmed") return false;
       const now = new Date().toISOString();
-      db.db
+      const info = db.db
         .prepare(
           `UPDATE bot_proposals
            SET status = 'applied', result_json = ?, confirmed_by = COALESCE(confirmed_by, 'legacy-apply'),
@@ -3537,11 +3629,12 @@ function markDurableProposalLegacyApplied(
            WHERE proposal_id = ? AND tenant_id = ? AND status IN ('pending','confirmed')`,
         )
         .run(JSON.stringify(result), now, now, proposalId, tenant);
+      return Number(info.changes) > 0;
     } finally {
       db.close();
     }
   } catch {
-    // legacy apply 結果已成功；durable 狀態同步失敗不反向破壞已提交結果。
+    return false;
   }
 }
 
@@ -3614,13 +3707,23 @@ export function buildDurableProposalExecutionSnapshot(
         : {}),
     };
     // legacy v2 的 workspace-assistant 提案可能帶 roleIntent；以相同 legacy 映射重建 route fingerprint。
-    const useLegacyMapping = row.bot_id === "workspace-assistant" && Boolean(roleIntent);
+    const legacyWorkspace =
+      typeof sourceScope.legacy_workspace === "boolean"
+        ? sourceScope.legacy_workspace
+        : Boolean(roleIntent);
+    const useLegacyMapping = row.bot_id === "workspace-assistant" && legacyWorkspace;
     const prepared = prepareBotRouterRequest(
       deps,
       parseScopeInputFromQuery({ ...routeQuery, tenant: row.tenant_id }),
       useLegacyMapping ? { present: false, value: undefined } : { present: true, value: row.bot_id },
     );
-    const currentRoute = resolveRouteForRequest(deps, prepared.scope, prepared.facts, null, prepared.actor);
+    const currentRoute = resolveRouteForRequest(
+      deps,
+      prepared.scope,
+      prepared.facts,
+      row.profile_id || null,
+      prepared.actor,
+    );
     const policyDigest = computePolicyDigest({
       registryDir: deps.registryDir,
       tenantDir,

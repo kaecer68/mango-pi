@@ -75,6 +75,7 @@ import {
   assertBotStoreWriteAllowed,
   isBotCutoverActive,
   isBotCutoverStateInvalid,
+  isBotCutoverWriteFrozen,
 } from "../../core/runtime/bot-cutover-state";
 import { BotStoreWriteError, writeTenantBotStoreModel } from "../../core/runtime/bot-store-writes";
 import {
@@ -1102,6 +1103,13 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
     const proposalId = parseProposalId(c.req.param("proposalId"));
     const operator = pickString(body.operator, body.confirmed_by, body.confirmedBy);
     if (!operator) throw apiError(400, "缺少 operator", "INVALID_BODY");
+    if (isBotCutoverWriteFrozen(deps.tenantsRoot)) {
+      throw apiError(
+        409,
+        "bot authority cutover 進行中（preparing／reversing）：全域停寫，暫停套用 proposal。",
+        "CUTOVER_FROZEN",
+      );
+    }
     const dbFile = path.join(tenantDir, "assets", "catalog.db");
     if (!fs.existsSync(dbFile)) throw apiError(404, "找不到 proposal", "PROPOSAL_NOT_FOUND");
     const db = CatalogDb.open(tenantDir);

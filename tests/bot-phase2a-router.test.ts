@@ -918,8 +918,21 @@ describe("Phase 2A flag on：bot-aware chat（explicit botId）與 usage 歸屬"
     const legacyApply = await postApply(app, applyBase);
     expect(legacyApply.status).toBe(409);
     expect(legacyApply.body.code).toBe("ROUTE_STALE");
-    // 帶 botId 的 bot-aware apply → 同一 route 驗證通過
-    const applied = await postApply(app, { ...applyBase, botId: "role:copywriter" });
+    // durable 提案必須先確認；帶 botId 的 bot-aware legacy apply 才可套用
+    const confirmRes = await app.request(
+      `/api/bots/${encodeURIComponent("role:copywriter")}/proposals/${encodeURIComponent(chat.body.proposal.proposalId)}/confirm`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tenant: "demo-tenant", confirmed_by: "owner-1" }),
+      },
+    );
+    expect(confirmRes.status).toBe(200);
+    const applied = await postApply(app, {
+      ...applyBase,
+      botId: "role:copywriter",
+      operator: "owner-1",
+    });
     expect(applied.status).toBe(200);
     expect(applied.body.applied).toBe(true);
     expect(fs.readFileSync(draftPath, "utf8")).toBe("新的安全文案 https://nordic-roast.example/box");
