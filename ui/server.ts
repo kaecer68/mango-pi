@@ -29,6 +29,7 @@ import { registerAlwaysOnRoutes } from "./api/always-on-routes";
 import { registerProviderRoutes } from "./api/provider-routes";
 import { registerHarnessAssemblyRoutes } from "./api/harness-assembly-routes";
 import { registerBotRoutes } from "./api/bot-routes";
+import { registerA2ARoutes } from "./api/a2a-routes";
 import { sweepTenantBotChatState } from "../core/runtime/bot-chat";
 import { sanitizeErrorMessage } from "./api/utils";
 import type { ApiDeps, HarnessResponder } from "./api/deps";
@@ -532,6 +533,7 @@ export function createUiApp(options: UiServerOptions = {}): Hono {
   registerProviderRoutes(app, apiDeps);
   registerHarnessAssemblyRoutes(app, apiDeps);
   registerBotRoutes(app, apiDeps);
+  registerA2ARoutes(app, apiDeps);
 
   const renderLegacyHome = (c: Context) => {
     const tenantIds = workspace.listTenantIds();
