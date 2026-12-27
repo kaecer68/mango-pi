@@ -31,6 +31,19 @@ export interface BotCapabilities {
   proposal_kinds: string[];
 }
 
+/** GET /api/bots/:botId/capabilities（Phase 2A flag on 回 final route；flag off 回 declared）。 */
+export interface BotCapabilitiesResponseDto {
+  ok: true;
+  botApiVersion: typeof BOT_API_VERSION;
+  tenant: string;
+  bot_id: string;
+  source: "final_route" | "declared";
+  allowed_tools: string[] | null;
+  allowed_proposal_kinds: string[] | null;
+  advisory_only: boolean | null;
+  warnings: string[];
+}
+
 export interface BotA2AConfig {
   inbox: { allow: string[]; max_hops: number };
   outbox: { allow: string[] };

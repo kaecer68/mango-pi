@@ -193,6 +193,18 @@ describe("botUi：roster 卡片（白話身份、模型來源、能做不能做�
     expect((card as unknown as Record<string, unknown>).kind).toBeUndefined();
   });
 
+  it("K3：能力卡使用 final route 的 allowed 能力，而非 declared", () => {
+    const card = buildBotRosterCard(makeBot(), {
+      finalRoute: {
+        allowed_tools: ["read_input"],
+        allowed_proposal_kinds: ["update_s4_copy"],
+      },
+    });
+    expect(card.canDo).toContain("更新 S3 文案草稿");
+    expect(card.canDo).not.toContain("安裝租戶角色技能");
+    expect(card.notes.join(" ")).toContain("目前專案與頁面範圍內");
+  });
+
   it("模型不可用：對應可行動的缺什麼，且摘要不顯示原因代碼", () => {
     const bot = makeBot({
       models: {

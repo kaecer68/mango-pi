@@ -114,6 +114,21 @@ async function main(): Promise<void> {
       thinking: "low",
     });
     createCampaignStub(tenants.tenantsRoot, TENANT, BRAND, CAMP);
+    const campaignStateFile = path.join(
+      tenants.tenantsRoot,
+      TENANT,
+      "campaigns",
+      BRAND,
+      CAMP,
+      "campaign_state.json",
+    );
+    const campaignState = JSON.parse(fs.readFileSync(campaignStateFile, "utf8")) as {
+      stages?: Record<string, unknown>;
+      pipeline_id?: string;
+    };
+    campaignState.pipeline_id = campaignState.pipeline_id ?? "full-launch";
+    campaignState.stages = { ...(campaignState.stages ?? {}), S3_COPY: { status: "ready" } };
+    fs.writeFileSync(campaignStateFile, JSON.stringify(campaignState, null, 2), "utf8");
     const seed = runBotProjectionSeed({
       registryDir: regDir,
       tenantsRoot: tenants.tenantsRoot,
@@ -149,6 +164,7 @@ async function main(): Promise<void> {
         throw new Error("E2E：不得呼叫外部模型 API");
       }) as unknown as typeof fetch,
       providerCenterEnv: {},
+      botRouterEnabled: true,
     });
     activeServer = server;
     return { server, responderCalls, tenantDir: path.join(tenants.tenantsRoot, TENANT) };
@@ -169,6 +185,26 @@ async function main(): Promise<void> {
   assert.equal(copyApi.models.chat.model.model, "m-chat");
   assert.equal(copyApi.models.chat.model.model_source, "bot_primary");
   assert.ok(copyApi.declared_capabilities.proposal_kinds.includes("update_s4_copy"));
+  const capsRes = await apiJson(
+    base,
+    `/api/bots/${encodeURIComponent(COPY_BOT)}/capabilities?tenant=${TENANT}&brand=${BRAND}&campaignId=${CAMP}&page=${encodeURIComponent("/")}`,
+  );
+  assert.equal(capsRes.status, 200, `K3 capabilities API 失敗：${JSON.stringify(capsRes.body)}`);
+  assert.equal(capsRes.body.source, "final_route");
+  assert.ok(
+    !capsRes.body.allowed_proposal_kinds.includes("update_s4_copy"),
+    "K3：home 的 final route 不應照抄 declared proposal kinds",
+  );
+  const scopedCapsRes = await apiJson(
+    base,
+    `/api/bots/${encodeURIComponent(COPY_BOT)}/capabilities?tenant=${TENANT}&brand=${BRAND}&campaignId=${CAMP}&stageId=S3_COPY&page=${encodeURIComponent("/verify")}`,
+  );
+  assert.equal(scopedCapsRes.status, 200, `K3 scoped capabilities 失敗：${JSON.stringify(scopedCapsRes.body)}`);
+  assert.equal(scopedCapsRes.body.source, "final_route");
+  assert.ok(
+    scopedCapsRes.body.allowed_proposal_kinds.includes("update_s4_copy"),
+    "K3：S3 copywriter 在 verify 範圍的 final route 應允許 update_s4_copy",
+  );
   const orchApi = apiBots.find((bot) => bot.id === "orchestrator");
   assert.ok(orchApi);
   assert.equal(orchApi.models.chat.available, false);
@@ -302,7 +338,7 @@ async function main(): Promise<void> {
   const cardMainText = await card.innerText();
   assert.ok(cardMainText.includes("可用"));
   assert.ok(cardMainText.includes("此 bot 的主要設定"));
-  assert.ok(cardMainText.includes("更新 S3 文案草稿"));
+  assert.ok(!cardMainText.includes("更新 S3 文案草稿"), "K3：home 主畫面不得顯示 declared proposal");
   assert.ok(cardMainText.includes("能做"));
   assert.ok(cardMainText.includes("不能做"));
   assert.ok(cardMainText.includes("缺什麼"));
@@ -313,6 +349,10 @@ async function main(): Promise<void> {
   if (copyApi.models.review?.available) {
     assert.ok(cardMainText.includes("審查模型"));
   }
+  assert.ok(
+    botRequests.some((request) => request.url.includes("/capabilities")),
+    "K3：UI 必須向 capabilities final route 對照能力",
+  );
   // K5：主流程不顯示 raw provider/model；展開進階診斷才顯示。
   assert.ok(!cardMainText.includes("custom-openai/m-chat"), "主流程不應顯示 raw provider/model id");
   await card.locator("details summary").click();
@@ -369,6 +409,17 @@ async function main(): Promise<void> {
   );
   await page.locator('[data-bot-approval-modal="true"] button:has-text("關閉")').click();
   pass("跨 bot 審批佇列：集中列出待審批提案並可直接確認");
+  await page.locator("#leftRail .bot-roster-item").filter({ hasText: "總指揮" }).click();
+  await page.waitForFunction(() =>
+    (document.querySelector("#harnessRail .bot-roster-card")?.textContent ?? "").includes("總指揮"),
+  );
+  assert.equal(await page.locator('[data-bot-proposal="prop-e2e-1"]').count(), 0, "K4：切 bot 後不得保留前一個 bot 的提案");
+  await page.locator('#leftRail [data-bot-id="copywriter"]').click();
+  await page.waitForFunction(() =>
+    (document.querySelector("#harnessRail .bot-roster-card")?.textContent ?? "").includes("文案設計"),
+  );
+  await page.waitForSelector('[data-bot-proposal="prop-e2e-1"]');
+  pass("K4：切換 bot 後不延續前一個 bot 的提案狀態");
 
   // ── per-bot conversation：建立、送出、server-only history ─────────────────
   const newBtn = page.locator("#harnessRail .bot-conv-bar button", { hasText: "新對話" });

@@ -92,6 +92,10 @@ export function BotChatRail() {
   const [proposalsError, setProposalsError] = useState<string | null>(null);
   const [proposalBusyId, setProposalBusyId] = useState<string | null>(null);
   const [proposalNotice, setProposalNotice] = useState<string | null>(null);
+  const [finalCapabilities, setFinalCapabilities] = useState<{
+    allowed_tools: string[] | null;
+    allowed_proposal_kinds: string[] | null;
+  } | null>(null);
 
   const boxRef = useRef<HTMLDivElement | null>(null);
   const asideRef = useRef<HTMLElement | null>(null);
@@ -110,7 +114,42 @@ export function BotChatRail() {
     () => (effectiveBotId ? bots.find((item) => item.id === effectiveBotId) ?? null : null),
     [bots, effectiveBotId],
   );
-  const card = useMemo(() => (bot ? buildBotRosterCard(bot) : null), [bot]);
+  const card = useMemo(
+    () => (bot ? buildBotRosterCard(bot, { finalRoute: finalCapabilities }) : null),
+    [bot, finalCapabilities],
+  );
+
+  useEffect(() => {
+    if (!selectedTenantId || !bot) {
+      setFinalCapabilities(null);
+      return;
+    }
+    let cancelled = false;
+    setFinalCapabilities(null);
+    api
+      .getBotCapabilities(bot.id, selectedTenantId, {
+        page: pathname || "/",
+        brand: selectedBrandId,
+        campaignId: selectedCampaignId,
+      })
+      .then((data) => {
+        if (cancelled) return;
+        if (data.source === "final_route") {
+          setFinalCapabilities({
+            allowed_tools: data.allowed_tools,
+            allowed_proposal_kinds: data.allowed_proposal_kinds,
+          });
+        } else {
+          setFinalCapabilities(null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setFinalCapabilities(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [bot?.id, selectedTenantId, selectedBrandId, selectedCampaignId, pathname]);
 
   useEffect(() => {
     if (effectiveBotId && selectedBotId !== effectiveBotId && bots.length > 0) {

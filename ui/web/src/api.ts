@@ -81,6 +81,7 @@ import type {
 import type {
   BotChatResponseDto,
   BotConversationDto,
+  BotCapabilitiesResponseDto,
   BotProposalDto,
   BotMessageDto,
   BotSnapshotView,
@@ -427,6 +428,23 @@ export const api = {
   async getBots(tenant: string): Promise<BotSnapshotView[]> {
     const data = await request<{ bots: BotSnapshotView[] }>(`/api/bots${qs({ tenant })}`);
     return data.bots ?? [];
+  },
+
+  async getBotCapabilities(
+    botId: string,
+    tenant: string,
+    query: { page: string; brand?: string | null; campaignId?: string | null; stageId?: string | null; mode?: string | null },
+  ): Promise<BotCapabilitiesResponseDto> {
+    return request<BotCapabilitiesResponseDto>(
+      `/api/bots/${seg(botId)}/capabilities${qs({
+        tenant,
+        brand: query.brand ?? undefined,
+        campaignId: query.campaignId ?? undefined,
+        stageId: query.stageId ?? undefined,
+        mode: query.mode ?? undefined,
+        page: query.page,
+      })}`,
+    );
   },
 
   async listBotConversations(botId: string, tenant: string): Promise<BotConversationDto[]> {

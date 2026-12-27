@@ -237,7 +237,15 @@ function railGroupOf(bot: BotSnapshotView): "exec" | "review" | "core" {
   return (bot.role_ref ?? "").startsWith("reviewers/") ? "review" : "exec";
 }
 
-export function buildBotRosterCard(bot: BotSnapshotView): BotRosterCard {
+export function buildBotRosterCard(
+  bot: BotSnapshotView,
+  options: {
+    finalRoute?: {
+      allowed_tools: string[] | null;
+      allowed_proposal_kinds: string[] | null;
+    } | null;
+  } = {},
+): BotRosterCard {
   const kindLabel = BOT_KIND_LABELS[bot.kind] ?? "Bot";
   const offlineOnly = bot.responder_mode !== "model";
   const chat =
@@ -246,8 +254,17 @@ export function buildBotRosterCard(bot: BotSnapshotView): BotRosterCard {
   const execute = buildBotModelDisplay(bot.models?.execute ?? null);
   const review = buildBotModelDisplay(bot.models?.review ?? null);
   const declared = bot.declared_capabilities ?? { tools: [], proposal_kinds: [] };
-  const proposalKinds = Array.isArray(declared.proposal_kinds) ? declared.proposal_kinds : [];
-  const tools = Array.isArray(declared.tools) ? declared.tools : [];
+  const finalRoute = options.finalRoute;
+  const proposalKinds = Array.isArray(finalRoute?.allowed_proposal_kinds)
+    ? finalRoute!.allowed_proposal_kinds
+    : Array.isArray(declared.proposal_kinds)
+      ? declared.proposal_kinds
+      : [];
+  const tools = Array.isArray(finalRoute?.allowed_tools)
+    ? finalRoute!.allowed_tools
+    : Array.isArray(declared.tools)
+      ? declared.tools
+      : [];
 
   const statusLabel = !bot.available
     ? "設定隔離中"
@@ -310,7 +327,11 @@ export function buildBotRosterCard(bot: BotSnapshotView): BotRosterCard {
     notes.push("目前為離線規則回覆，不會呼叫模型。");
   }
   if (bot.available && bot.status === "active") {
-    notes.push("以上是此 bot 的通常能力；目前畫面能做什麼，仍會依專案與關卡範圍縮減。");
+    notes.push(
+      finalRoute
+        ? "以上是此 bot 在目前專案與頁面範圍內可做的事。"
+        : "以上是此 bot 的通常能力；目前畫面能做什麼，仍會依專案與關卡範圍縮減。",
+    );
   }
 
   const modelLines: string[] = [];
@@ -397,7 +418,7 @@ export function buildBotRosterGroups(bots: ReadonlyArray<BotSnapshotView>): BotR
         key,
         label,
         bots: members,
-        cards: members.map(buildBotRosterCard),
+        cards: members.map((bot) => buildBotRosterCard(bot)),
       };
     })
     .filter((group) => group.bots.length > 0);
