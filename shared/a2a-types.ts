@@ -1,0 +1,94 @@
+/**
+ * Phase 3 A2A／Orchestrator 共用契約（flag MANGO_A2A 預設關閉）。
+ *
+ * 這一層只定義純型別、封閉集合與 canonical 契約常數；不包含任何路由、DB 寫入或 provider 呼叫。
+ */
+export const A2A_API_VERSION = 1 as const;
+
+export const A2A_TASK_STATUSES = [
+  "awaiting_confirmation",
+  "queued",
+  "running",
+  "waiting_approval",
+  "waiting_job",
+  "needs_reconcile",
+  "completed",
+  "failed",
+  "cancelled",
+  "rejected",
+  "expired",
+  "stale",
+] as const;
+export type A2ATaskStatus = (typeof A2A_TASK_STATUSES)[number];
+
+export const A2A_PURPOSES = ["a2a_summary", "execute", "review"] as const;
+export type A2APurpose = (typeof A2A_PURPOSES)[number];
+
+export const A2A_MESSAGE_KINDS = [
+  "brief",
+  "reply",
+  "evidence",
+  "rejection",
+  "reconcile_note",
+] as const;
+export type A2AMessageKind = (typeof A2A_MESSAGE_KINDS)[number];
+
+export const A2A_ARTIFACT_KINDS = [
+  "asset_version",
+  "campaign_artifact",
+  "brief",
+  "verdict",
+] as const;
+export type A2AArtifactKind = (typeof A2A_ARTIFACT_KINDS)[number];
+
+export const A2A_OUTPUT_CONTRACT_KINDS = [
+  "artifact_refs",
+  "proposal",
+  "verdict",
+] as const;
+export type A2AOutputContractKind = (typeof A2A_OUTPUT_CONTRACT_KINDS)[number];
+
+export interface A2AOutputContract {
+  kind: A2AOutputContractKind;
+  max_items: number;
+}
+
+export interface A2ABudget {
+  max_cost_usd: number;
+  max_calls: number;
+}
+
+export interface A2AArtifactGrant {
+  kind: A2AArtifactKind;
+  tenant_id: string;
+  brand_id?: string | null;
+  campaign_id?: string | null;
+  ref_id: string;
+  version_id: string;
+  sha256: string;
+}
+
+export interface A2ADispatchPayload {
+  to_bot_id: string;
+  source_scope: Record<string, unknown>;
+  write_target?: Record<string, unknown> | null;
+  handoff_brief: string;
+  requested_tools: string[];
+  requested_proposal_kinds: string[];
+  output_contract: A2AOutputContract;
+  artifact_grants: A2AArtifactGrant[];
+  purpose: A2APurpose;
+  budget: A2ABudget;
+  ttl_sec: number;
+  parent_task_id?: string | null;
+  expected_sha256?: string | null;
+}
+
+export interface A2AContractIssue {
+  code: string;
+  message: string;
+}
+
+export type A2AContractResult<T> =
+  | { ok: true; value: T }
+  | { ok: false; issue: A2AContractIssue };
