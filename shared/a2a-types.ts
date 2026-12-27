@@ -68,6 +68,17 @@ export interface A2AArtifactGrant {
   sha256: string;
 }
 
+export interface A2ARecipientSnapshot {
+  to_bot_id: string;
+  to_bot_digest: string;
+  to_resolved_model_digest: string;
+  recipient_route_fingerprint: string;
+  recipient_policy_digest: string;
+  recipient_role_execution_context_digest: string;
+  recipient_profile_id: string;
+  recipient_profile_revision: number;
+}
+
 export interface A2ADispatchPayload {
   to_bot_id: string;
   source_scope: Record<string, unknown>;

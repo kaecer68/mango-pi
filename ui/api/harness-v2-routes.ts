@@ -83,6 +83,7 @@ import {
 } from "../../core/runtime/bot-router-context";
 import { HarnessResponderError } from "../../core/runtime/harness-responder";
 import type { HarnessV2BotView } from "../../shared/types";
+import type { A2APurpose, A2ARecipientSnapshot } from "../../shared/a2a-types";
 import { normalizeModelBinding } from "../../shared/model-binding";
 import { loadEffectivePipeline, loadEffectiveRoleProfile } from "../../core/engine/override-resolver";
 import { CatalogDb } from "../../core/db/catalog-db";
@@ -2702,6 +2703,96 @@ export function buildBotAwareCapabilities(input: {
     route,
     models: buildBotPurposeModelsView(prepared.actor),
   };
+}
+
+export function resolveA2ARecipientSnapshot(input: {
+  deps: ApiDeps;
+  tenant: string;
+  toBotId: string;
+  purpose: A2APurpose;
+  sourceScope: Record<string, unknown>;
+  writeTarget?: Record<string, unknown> | null;
+  fromBotId?: string | null;
+}): A2ARecipientSnapshot {
+  const { deps, tenant, toBotId, sourceScope, purpose } = input;
+  if (input.fromBotId && input.fromBotId === toBotId) {
+    throw apiError(409, "sender 不可分派給自己", "A2A_LOOP_DETECTED");
+  }
+  const page = pickString(sourceScope.page);
+  if (!page) throw apiError(400, "source_scope.page 必填", "INVALID_BODY");
+  const brand = pickString(sourceScope.brand, sourceScope.brandId, sourceScope.brand_id);
+  const campaignId = pickString(
+    sourceScope.campaignId,
+    sourceScope.campaign_id,
+    sourceScope.campaign,
+  );
+  const stageId = pickString(sourceScope.stageId, sourceScope.stage_id);
+  const mode = pickString(sourceScope.mode);
+  const workflowId = pickString(sourceScope.workflowId, sourceScope.workflow_id);
+  const assetId = pickString(sourceScope.assetId, sourceScope.asset_id);
+  const writeTarget = input.writeTarget ?? null;
+  const wtTenant = writeTarget
+    ? pickString(writeTarget.tenantId, writeTarget.tenant_id, writeTarget.tenant)
+    : null;
+  const wtBrand = writeTarget
+    ? pickString(writeTarget.brandId, writeTarget.brand_id, writeTarget.brand)
+    : null;
+  const wtCampaign = writeTarget
+    ? pickString(writeTarget.campaignId, writeTarget.campaign_id, writeTarget.campaign)
+    : null;
+  const query: Record<string, string | undefined> = {
+    tenant,
+    page,
+    ...(brand ? { brand } : {}),
+    ...(campaignId ? { campaignId } : {}),
+    ...(stageId ? { stageId } : {}),
+    ...(mode ? { mode } : {}),
+    ...(workflowId ? { workflowId } : {}),
+    ...(assetId ? { assetId } : {}),
+    ...(writeTarget
+      ? {
+          ...(wtTenant ? { writeTargetTenant: wtTenant } : {}),
+          ...(wtBrand ? { writeTargetBrand: wtBrand } : {}),
+          ...(wtCampaign ? { writeTargetCampaignId: wtCampaign } : {}),
+        }
+      : {}),
+  };
+  try {
+    const prepared = prepareBotRouterRequest(
+      deps,
+      parseScopeInputFromQuery(query),
+      { present: true, value: toBotId },
+    );
+    const resolution =
+      purpose === "a2a_summary"
+        ? prepared.actor.a2a_summary
+        : purpose === "execute"
+          ? prepared.actor.execute
+          : prepared.actor.review;
+    if (!resolution || !resolution.available) {
+      throw apiError(409, "recipient 的 purpose 模型不可用", "A2A_RECIPIENT_NOT_ALLOWED");
+    }
+    const route = resolveRouteForRequest(
+      deps,
+      prepared.scope,
+      prepared.facts,
+      null,
+      prepared.actor,
+    );
+    return {
+      to_bot_id: prepared.actor.bot_id,
+      to_bot_digest: prepared.actor.bot.effective_bot_digest,
+      to_resolved_model_digest: resolution.model.resolved_model_digest,
+      recipient_route_fingerprint: route.fingerprint,
+      recipient_policy_digest: prepared.actor.policy_digest,
+      recipient_role_execution_context_digest: prepared.actor.role_execution_context_digest,
+      recipient_profile_id: route.profile_id,
+      recipient_profile_revision: route.profile_revision,
+    };
+  } catch (error) {
+    if (error instanceof BotRouterError) botRouterApiError(error);
+    throw error;
+  }
 }
 
 export function registerHarnessV2Routes(app: Hono, deps: ApiDeps): void {
