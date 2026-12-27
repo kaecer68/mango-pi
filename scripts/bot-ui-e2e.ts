@@ -14,6 +14,8 @@ import { fileURLToPath } from "node:url";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import { chromium } from "playwright-core";
 import { startUiServer } from "../ui/server";
+import { CatalogDb } from "../core/db/catalog-db";
+import { insertBotProposal } from "../core/db/bot-db";
 import { runBotProjectionSeed } from "../core/runtime/bot-projection";
 import type { BotChatResponder, BotChatResponderInput } from "../core/runtime/bot-chat";
 import { findChromiumExecutable } from "../adapters/layout/layout-playwright";
@@ -149,9 +151,9 @@ async function main(): Promise<void> {
       providerCenterEnv: {},
     });
     activeServer = server;
-    return { server, responderCalls };
+    return { server, responderCalls, tenantDir: path.join(tenants.tenantsRoot, TENANT) };
   })();
-  const { server, responderCalls } = handle;
+  const { server, responderCalls, tenantDir } = handle;
   const base = server.url;
 
   fs.mkdirSync(shotsDir, { recursive: true });
@@ -172,6 +174,43 @@ async function main(): Promise<void> {
   assert.equal(orchApi.models.chat.available, false);
   assert.equal(orchApi.models.chat.reason_code, "BOT_MODEL_NOT_CONFIGURED");
   pass("API 對照來源：兩 bot（copywriter 可用 / orchestrator 缺模型）");
+
+  // 插入一筆 durable 提案供 proposal panel E2E 使用（不呼叫模型）。
+  const proposalId = "prop-e2e-1";
+  {
+    const db = CatalogDb.open(tenantDir);
+    try {
+      insertBotProposal(db.db, {
+        proposal_id: proposalId,
+        tenant_id: TENANT,
+        bot_id: COPY_BOT,
+        bot_revision: copyApi.bot_revision,
+        effective_bot_digest: copyApi.effective_bot_digest,
+        resolved_model_digest: copyApi.models.chat.model.resolved_model_digest,
+        project_config_digest: copyApi.models.chat.model.project_config_digest,
+        role_execution_context_digest: "rec-e2e",
+        policy_digest: "pol-e2e",
+        kind: "update_s4_copy",
+        scope_key: "scope-e2e",
+        source_scope_json: "{}",
+        profile_id: "content-collab",
+        profile_revision: 1,
+        route_fingerprint: "rf-e2e",
+        target_json: JSON.stringify({ kind: "campaign_artifact", artifact: "05_art_brief.json" }),
+        payload_json: JSON.stringify({ path: "drafts/a.md", content: "hello" }),
+        confirmation_json: JSON.stringify({
+          type: "unified_diff",
+          targetLabel: "更新 S3 文案草稿",
+          diff: "+ hello",
+        }),
+        idempotency_digest: "idem-e2e-1",
+        idempotency_key: "key-e2e-1",
+        expires_at: "2099-01-01T00:00:00.000Z",
+      });
+    } finally {
+      db.close();
+    }
+  }
 
   const executablePath = findChromiumExecutable();
   assert.ok(executablePath, "找不到 Chromium executable");
@@ -274,6 +313,24 @@ async function main(): Promise<void> {
   await page.waitForFunction(() =>
     (document.querySelector("#harnessRail .bot-roster-card")?.textContent ?? "").includes("文案設計"),
   );
+  // 回到 copywriter
+  await page.locator('#leftRail [data-bot-id="copywriter"]').click();
+  await page.waitForFunction(() =>
+    (document.querySelector("#harnessRail .bot-roster-card")?.textContent ?? "").includes("文案設計"),
+  );
+  await page.waitForSelector(`[data-bot-proposal="${proposalId}"]`);
+  const proposalCard = page.locator(`[data-bot-proposal="${proposalId}"]`);
+  const proposalText = await proposalCard.innerText();
+  assert.ok(proposalText.includes("等待確認"));
+  assert.ok(proposalText.includes("更新 S3 文案草稿"));
+  assert.ok(!proposalText.includes("tenant="));
+  await proposalCard.locator('[data-bot-proposal-action="confirm"]').click();
+  await page.waitForFunction(
+    (id) => (document.querySelector(`[data-bot-proposal="${id}"]`)?.textContent ?? "").includes("已確認，待套用"),
+    proposalId,
+  );
+  assert.equal(await proposalCard.locator('[data-bot-proposal-action="apply"]').count(), 1);
+  pass("提案面板：durable proposal 清單、白話摘要、確認後顯示待套用／套用按鈕");
 
   // ── per-bot conversation：建立、送出、server-only history ─────────────────
   const newBtn = page.locator("#harnessRail .bot-conv-bar button", { hasText: "新對話" });
@@ -566,6 +623,15 @@ async function main(): Promise<void> {
   assert.ok(narrowInfo!.railOverflow <= 2, `right rail 橫向溢出 ${narrowInfo!.railOverflow}px`);
   assert.ok(narrowInfo!.docOverflow <= 2, `頁面橫向溢出 ${narrowInfo!.docOverflow}px`);
   assert.equal(narrowInfo!.backdrop, true);
+  await narrow.locator("#harnessRail textarea").focus();
+  for (let i = 0; i < 8; i += 1) {
+    await narrow.keyboard.press("Tab");
+    const inside = await narrow.evaluate(() => {
+      const rail = document.querySelector("#harnessRail");
+      return Boolean(rail && document.activeElement && rail.contains(document.activeElement));
+    });
+    assert.equal(inside, true, "focus trap 必須把 Tab 焦點留在 drawer 內");
+  }
   await narrow.screenshot({ path: path.join(shotsDir, "narrow-bot-ui.png"), fullPage: false });
   await narrow.keyboard.press("Escape");
   await narrow.waitForFunction(() => {

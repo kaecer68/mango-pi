@@ -36,7 +36,7 @@
 - A2A 需獨立 feature flag 與新一輪 staging／fresh review；不得在真實 cutover 後直接混入。
 
 ### Phase 4 Bot UI／Phase 5 退場
-- Phase 4 已完成前三切片（含 durable proposal 面板／confirm／reject／apply）；尚未完成：orchestrator console、審批佇列、完整 K1–K5 矩陣（offline_rules、無 vision、無 writeTarget、專案覆寫 UI 對照）、跳至最新/搜尋、復原已刪對話 UI、focus trap。
+- Phase 4 已完成前三切片（含 durable proposal 面板／confirm／reject／apply）；尚未完成：orchestrator console、審批佇列、完整 K1–K5 矩陣（offline_rules、無 vision、無 writeTarget、專案覆寫 UI 對照）、跳至最新/搜尋、復原已刪對話 UI。focus trap 與 proposal panel E2E 已補（`scripts/bot-ui-e2e.ts` 12 checks）。
 - D8：`/api/harness/v2/*` 退場需 active-client 證明、用量觀察、in-flight 遷移與 reverse recovery；Phase 5 未做。
 - `bot_proposals`：durable 核心狀態機、list／get／confirm／reject／apply API、bot-aware／cutover 核發落地與 legacy apply 同步已完成（未 cutover 的 legacy 舊路徑維持不寫 durable）。尚未做 A2A recipient extension、legacy apply 全流程改讀 durable（目前 legacy 仍以 in-process pending 為主），以及 Phase 4 proposal UI。custom bot tombstone／lifecycle 已完成。
 

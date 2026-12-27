@@ -92,6 +92,7 @@ export function BotChatRail() {
   const [proposalNotice, setProposalNotice] = useState<string | null>(null);
 
   const boxRef = useRef<HTMLDivElement | null>(null);
+  const asideRef = useRef<HTMLElement | null>(null);
   const selectedConversationRef = useRef<string | null>(null);
 
   const effectiveBotId = useMemo(() => {
@@ -295,6 +296,36 @@ export function BotChatRail() {
       if (event.key === "Escape") {
         event.preventDefault();
         setHarnessDrawerOpen(false);
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const root = asideRef.current;
+      if (!root) return;
+      const focusable = Array.from(
+        root.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), a[href], input:not([disabled]), textarea:not([disabled]), select:not([disabled]), summary, [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+      if (focusable.length === 0) {
+        event.preventDefault();
+        return;
+      }
+      const first = focusable[0]!;
+      const last = focusable[focusable.length - 1]!;
+      const active = document.activeElement;
+      if (!root.contains(active)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+        return;
+      }
+      if (event.shiftKey && active === first) {
+        event.preventDefault();
+        last.focus();
+        return;
+      }
+      if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
       }
     };
     document.addEventListener("keydown", onKeyDown);
@@ -550,6 +581,7 @@ export function BotChatRail() {
         />
       )}
       <aside
+        ref={asideRef}
         className={`right-rail ${
           isNarrowViewport ? (harnessDrawerOpen ? "drawer-open" : "drawer-closed") : ""
         }`}
