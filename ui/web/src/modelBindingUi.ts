@@ -11,6 +11,7 @@ import type {
   ModelSlotBinding,
   ProviderCenterSnapshot,
 } from "../../../shared/types";
+import type { BotSnapshotView } from "../../../shared/bot-types";
 import {
   MODEL_INFO_LINKS,
   capabilityLabelZh,
@@ -306,7 +307,7 @@ export function validateModelBindingForSave(
   requiredCapabilities: ReadonlyArray<string> | null | undefined,
 ): string | null {
   if (!binding || !binding.provider?.trim() || !binding.model?.trim()) {
-    return "請選擇明確的供應商與模型（必填；角色不會自動繼承全域模型範本）。";
+    return "請選擇要使用的供應商與模型。";
   }
   if (binding.thinking !== undefined && !isAllowedThinking(binding.thinking)) {
     return `thinking 值不合法：${String(binding.thinking)}`;
@@ -335,4 +336,25 @@ export function credentialReadyModelOptions(
   snapshot: ProviderCenterSnapshot | null | undefined,
 ): EnabledModelOption[] {
   return (snapshot?.enabled_llm_models ?? []).filter((option) => option.credential_ready);
+}
+
+/** 解析 AI 工作區助理目前實際 binding：cutover 後以 workspace-assistant bot store 為準。 */
+export function resolveAssistantCurrentModel(
+  snapshot: ProviderCenterSnapshot | null | undefined,
+  bots: ReadonlyArray<BotSnapshotView> | null | undefined,
+): { provider: string; model: string; thinking?: string } | null {
+  const ws = bots?.find((bot) => bot.id === "workspace-assistant");
+  const chat = ws?.models.chat;
+  if (chat?.available) {
+    return { provider: chat.model.provider, model: chat.model.model, thinking: chat.model.thinking };
+  }
+  if (chat && !chat.available && chat.nominal_binding) {
+    const nb = chat.nominal_binding;
+    return { provider: nb.provider, model: nb.model, thinking: nb.thinking };
+  }
+  const legacy = snapshot?.assistant_model;
+  if (legacy?.configured) {
+    return { provider: legacy.provider, model: legacy.model, thinking: legacy.thinking };
+  }
+  return null;
 }

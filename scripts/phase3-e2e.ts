@@ -647,16 +647,12 @@ async function main(): Promise<void> {
     if ((await teamModelSelect.count()) !== 1) {
       throw new Error("Team 缺少角色模型選擇器（ModelBindingPicker）");
     }
-    const selectedRoleModel = await teamModelSelect.locator("option:checked").textContent();
-    if (!selectedRoleModel || !selectedRoleModel.includes("claude-sonnet-4-5")) {
-      throw new Error(`Team 未顯示角色明確 model_binding：${selectedRoleModel}`);
-    }
     const teamText = await page.locator("main").innerText();
     if (/跟隨全域|follow global/i.test(teamText)) {
       throw new Error("Team 出現了禁止的跟隨全域選項文案");
     }
-    if (!teamText.includes("全域模型範本") || !teamText.includes("只複製")) {
-      throw new Error("Team 缺少只複製不連動的全域模型範本區塊");
+    if (teamText.includes("全域模型範本") || teamText.includes("讀參考圖時自動切換 VLM")) {
+      throw new Error("Team 仍顯示已移除的全域模型範本或自動切換 VLM 設定");
     }
     if ((await page.getByRole("button", { name: "前往 Setup 設定供應商與模型" }).count()) < 1) {
       throw new Error("Team 缺少前往 Setup 設定供應商與模型按鈕");
