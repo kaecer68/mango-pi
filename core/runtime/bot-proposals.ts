@@ -76,6 +76,7 @@ export function computeBotProposalConfirmationDigest(
   row: BotProposalRow,
   confirmedBy: string,
   execution?: BotProposalExecutionSnapshot,
+  a2aExtension: unknown = null,
 ): string {
   const snapshot = execution ?? {
     effective_bot_digest: row.effective_bot_digest,
@@ -115,7 +116,7 @@ export function computeBotProposalConfirmationDigest(
         grantor_route_fingerprint: row.grantor_route_fingerprint,
         grantor_grant_count: row.grantor_grant_count,
       },
-      a2a: null,
+      a2a: a2aExtension ?? null,
     }),
   );
 }
@@ -134,6 +135,12 @@ export function confirmBotProposal(
     tenantId: string;
     botId: string;
     confirmedBy: string;
+    grantor?: {
+      scopeJson: string;
+      routeFingerprint?: string | null;
+      grantCount: number;
+    };
+    a2aExtension?: unknown;
     now?: string;
   },
 ): BotProposalRow {
@@ -148,13 +155,37 @@ export function confirmBotProposal(
       markBotProposalExpiredByTimeout(db, { proposalId: row.proposal_id, now });
       throw new BotProposalError(409, "PROPOSAL_EXPIRED", "proposal 已過期，請重新產生。");
     }
-    const digest = computeBotProposalConfirmationDigest(row, params.confirmedBy);
+    const rowForDigest = params.grantor
+      ? {
+          ...row,
+          grantor_principal: params.confirmedBy,
+          grantor_scope_json: params.grantor.scopeJson,
+          grantor_route_fingerprint: params.grantor.routeFingerprint ?? null,
+          grantor_grant_count: params.grantor.grantCount,
+        }
+      : row;
+    const digest = computeBotProposalConfirmationDigest(
+      rowForDigest,
+      params.confirmedBy,
+      undefined,
+      params.a2aExtension,
+    );
     const changed = markBotProposalConfirmed(db, {
       proposalId: row.proposal_id,
       tenantId: row.tenant_id,
       botId: row.bot_id,
       confirmedBy: params.confirmedBy,
       confirmationDigest: digest,
+      ...(params.grantor
+        ? {
+            grantor: {
+              principal: params.confirmedBy,
+              scopeJson: params.grantor.scopeJson,
+              routeFingerprint: params.grantor.routeFingerprint ?? null,
+              grantCount: params.grantor.grantCount,
+            },
+          }
+        : {}),
       now,
     });
     const after = getBotProposalById(db, row.proposal_id);
@@ -163,7 +194,13 @@ export function confirmBotProposal(
       if (
         current.status === "confirmed" &&
         current.confirmed_by === params.confirmedBy &&
-        current.confirmation_digest === computeBotProposalConfirmationDigest(current, params.confirmedBy)
+        current.confirmation_digest ===
+          computeBotProposalConfirmationDigest(
+            current,
+            params.confirmedBy,
+            undefined,
+            params.a2aExtension,
+          )
       ) {
         return current;
       }
@@ -174,7 +211,8 @@ export function confirmBotProposal(
   if (
     row.status === "confirmed" &&
     row.confirmed_by === params.confirmedBy &&
-    row.confirmation_digest === computeBotProposalConfirmationDigest(row, params.confirmedBy)
+    row.confirmation_digest ===
+      computeBotProposalConfirmationDigest(row, params.confirmedBy, undefined, params.a2aExtension)
   ) {
     return row;
   }

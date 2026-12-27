@@ -32,7 +32,7 @@
 - 多供應商並存（minimax-cn + commandcode）與真實 provider `/models` 實測（不呼叫付費 completion）仍待實機 UAT；憑證失效重新驗證已有 mock 測試。
 
 ### Phase 3 A2A／Orchestrator
-- 已完成 PR1a flag-off 基礎：`MANGO_A2A` feature flag（預設關）、`shared/a2a-types.ts` 純契約型別、`core/runtime/a2a-contracts.ts` dispatch payload strict validator、`a2a_tasks`／`a2a_messages`／`a2a_artifacts` schema 與 `tests/a2a-contracts.test.ts`；尚未註冊任何 A2A 路由、也未建立 task。PR1b 已補 `core/runtime/a2a-digest.ts`（idempotency_digest 與 A2A extension material 純函式）、`core/db/a2a-db.ts`（a2a_tasks insert/get/list 與 CAS claim）、`bot_proposals` insert recipient 8 欄與 confirm grantor snapshot 支援，及對應測試；尚未接 confirm／apply 執行流。
+- 已完成 PR1a flag-off 基礎：`MANGO_A2A` feature flag（預設關）、`shared/a2a-types.ts` 純契約型別、`core/runtime/a2a-contracts.ts` dispatch payload strict validator、`a2a_tasks`／`a2a_messages`／`a2a_artifacts` schema 與 `tests/a2a-contracts.test.ts`；尚未註冊任何 A2A 路由、也未建立 task。PR1b 已補 `core/runtime/a2a-digest.ts`（idempotency_digest 與 A2A extension material 純函式）、`core/db/a2a-db.ts`（a2a_tasks insert/get/list 與 CAS claim）、`bot_proposals` insert recipient 8 欄與 confirm grantor snapshot 支援；confirmBotProposal 已支援可選 grantor 與 a2aExtension digest hook（`tests/a2a-confirm.test.ts`）；尚未接 confirm／apply 執行流。
 - A2A `inbox/outbox`、orchestrator dispatch→人工確認→apply、grantor/recipient digest、durable lease/fence/journal/reconcile、server worker 與 formal grant flow 尚未實作（D4/D6/D7；herdr 第一版不接）。
 - A2A 需獨立 feature flag 與新一輪 staging／fresh review；不得在真實 cutover 後直接混入。
 
