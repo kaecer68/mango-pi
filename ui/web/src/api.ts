@@ -522,6 +522,16 @@ export const api = {
     return data.proposals ?? [];
   },
 
+  async listTenantBotProposals(
+    tenant: string,
+    options: { status?: string } = {},
+  ): Promise<BotProposalDto[]> {
+    const data = await request<{ proposals: BotProposalDto[] }>(
+      `/api/bot-proposals${qs({ tenant, status: options.status })}`,
+    );
+    return data.proposals ?? [];
+  },
+
   async confirmBotProposal(
     botId: string,
     proposalId: string,

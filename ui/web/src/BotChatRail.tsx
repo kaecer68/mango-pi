@@ -966,20 +966,20 @@ export function BotChatRail() {
           )}
         </div>
 
+        {showJumpLatest && (
+          <div className="row" style={{ justifyContent: "center", padding: "4px 0" }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              data-bot-jump-latest="true"
+              onClick={jumpToLatest}
+            >
+              跳至最新
+            </button>
+          </div>
+        )}
         <div className="chat-messages" ref={boxRef} aria-live="polite" aria-relevant="additions text">
           <div className="sr-only" aria-live="polite">{busy ? "Bot 正在回覆…" : ""}</div>
-          {showJumpLatest && (
-            <div className="row" style={{ justifyContent: "center", position: "sticky", top: 0, zIndex: 2 }}>
-              <button
-                type="button"
-                className="btn btn-sm"
-                data-bot-jump-latest="true"
-                onClick={jumpToLatest}
-              >
-                跳至最新
-              </button>
-            </div>
-          )}
           {!messagesLoading && activeConversationId && hasOlder && (
             <div className="row" style={{ justifyContent: "center" }}>
               <button

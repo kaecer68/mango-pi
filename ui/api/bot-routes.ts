@@ -902,6 +902,35 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
     expires_at: row.expires_at,
   });
 
+  app.get("/api/bot-proposals", (c) => {
+    const tenant = tenantFromRequest(c);
+    const tenantDir = tenantDirOf(deps, tenant);
+    const statusRaw = pickString(c.req.query("status"));
+    if (statusRaw && !proposalStatuses.has(statusRaw)) {
+      throw apiError(400, "status 不合法", "INVALID_PARAM");
+    }
+    const dbFile = path.join(tenantDir, "assets", "catalog.db");
+    if (!fs.existsSync(dbFile)) {
+      return c.json({ ok: true, botApiVersion: BOT_API_VERSION, tenant, proposals: [] });
+    }
+    const db = CatalogDb.open(tenantDir);
+    try {
+      const rows = listBotProposals(db.db, {
+        tenantId: tenant,
+        ...(statusRaw ? { status: statusRaw as BotProposalRow["status"] } : {}),
+        limit: 100,
+      });
+      return c.json({
+        ok: true,
+        botApiVersion: BOT_API_VERSION,
+        tenant,
+        proposals: rows.map(proposalView),
+      });
+    } finally {
+      db.close();
+    }
+  });
+
   app.get("/api/bots/:botId/proposals", (c) => {
     let botId: string;
     try {

@@ -207,6 +207,33 @@ async function main(): Promise<void> {
         idempotency_key: "key-e2e-1",
         expires_at: "2099-01-01T00:00:00.000Z",
       });
+      insertBotProposal(db.db, {
+        proposal_id: "prop-e2e-2",
+        tenant_id: TENANT,
+        bot_id: COPY_BOT,
+        bot_revision: copyApi.bot_revision,
+        effective_bot_digest: copyApi.effective_bot_digest,
+        resolved_model_digest: copyApi.models.chat.model.resolved_model_digest,
+        project_config_digest: copyApi.models.chat.model.project_config_digest,
+        role_execution_context_digest: "rec-e2e-2",
+        policy_digest: "pol-e2e-2",
+        kind: "update_s4_copy",
+        scope_key: "scope-e2e-2",
+        source_scope_json: "{}",
+        profile_id: "content-collab",
+        profile_revision: 1,
+        route_fingerprint: "rf-e2e-2",
+        target_json: JSON.stringify({ kind: "campaign_artifact", artifact: "05_art_brief.json" }),
+        payload_json: JSON.stringify({ path: "drafts/b.md", content: "queue" }),
+        confirmation_json: JSON.stringify({
+          type: "unified_diff",
+          targetLabel: "佇列審批測試提案",
+          diff: "+ queue",
+        }),
+        idempotency_digest: "idem-e2e-2",
+        idempotency_key: "key-e2e-2",
+        expires_at: "2099-01-01T00:00:00.000Z",
+      });
     } finally {
       db.close();
     }
@@ -331,6 +358,17 @@ async function main(): Promise<void> {
   );
   assert.equal(await proposalCard.locator('[data-bot-proposal-action="apply"]').count(), 1);
   pass("提案面板：durable proposal 清單、白話摘要、確認後顯示待套用／套用按鈕");
+  await page.locator('[data-bot-approval-queue="true"]').click();
+  await page.waitForSelector('[data-bot-approval-modal="true"]');
+  await page.waitForSelector('[data-bot-approval-proposal="prop-e2e-2"]');
+  const queueCard = page.locator('[data-bot-approval-proposal="prop-e2e-2"]');
+  assert.ok((await queueCard.innerText()).includes("等待確認"));
+  await queueCard.locator('[data-bot-approval-action="confirm"]').click();
+  await page.waitForFunction(
+    () => (document.querySelector('[data-bot-approval-proposal="prop-e2e-2"]')?.textContent ?? "").includes("已確認，待套用"),
+  );
+  await page.locator('[data-bot-approval-modal="true"] button:has-text("關閉")').click();
+  pass("跨 bot 審批佇列：集中列出待審批提案並可直接確認");
 
   // ── per-bot conversation：建立、送出、server-only history ─────────────────
   const newBtn = page.locator("#harnessRail .bot-conv-bar button", { hasText: "新對話" });
