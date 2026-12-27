@@ -31,6 +31,13 @@ export interface BotCapabilities {
   proposal_kinds: string[];
 }
 
+/** final route 警告（flag on capabilities 回應的 final_route.warnings 子集；UI 只用 code）。 */
+export interface BotCapabilitiesWarningView {
+  code: string;
+  message: string;
+  severity?: string;
+}
+
 /** GET /api/bots/:botId/capabilities（Phase 2A flag on 回 final route；flag off 回 declared）。 */
 export interface BotCapabilitiesResponseDto {
   ok: true;
@@ -42,6 +49,13 @@ export interface BotCapabilitiesResponseDto {
   allowed_proposal_kinds: string[] | null;
   advisory_only: boolean | null;
   warnings: string[];
+  /** additive：flag on 時為 bot+scope 解析的 purposes 模型（含專案 execute/review 覆寫）。 */
+  models?: BotPurposeModelsView;
+  /** additive：flag on 時為 final route 原始警告（含 code）；UI 只以 code 對照白話提示。 */
+  final_route?: {
+    warnings?: BotCapabilitiesWarningView[];
+    advisory_only?: boolean;
+  } | null;
 }
 
 export interface BotA2AConfig {

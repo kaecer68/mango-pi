@@ -22,6 +22,7 @@ import {
   botProposalStatusLabel,
   botProposalSummary,
   botUiFlagPreferenceFromSearch,
+  buildBotCapabilitiesQuery,
   buildBotChatTurnScope,
   buildBotConversationScope,
   buildBotModelDisplay,
@@ -522,5 +523,186 @@ describe("Phase 4 Bot UI：durable proposal card helpers", () => {
     expect(botProposalCanApply(proposal({ status: "confirmed" }))).toBe(true);
     expect(botProposalSummary(proposal())).not.toContain("tenant=");
     expect(botProposalSummary(proposal())).not.toContain("digest");
+  });
+});
+
+describe("K1：剩餘情境 UI 顯示與 API 同一事實", () => {
+  it("offline_rules：roster 與 chat note 明示未呼叫模型（與 API responder_mode／responder_configured 一致）", () => {
+    const offlineBot = makeBot({ responder_mode: "offline_rules", responder_configured: false });
+    const card = buildBotRosterCard(offlineBot);
+    expect(card.offlineOnly).toBe(true);
+    expect(card.responderLabel).toBe("離線規則回覆（不呼叫模型）");
+    expect(card.notes.join(" ")).toContain("目前為離線規則回覆，不會呼叫模型");
+    expect(card.missing.join(" ")).toContain("尚未接入模型回覆器");
+    expect(card.canDo).toContain("離線規則對話");
+    expect(card.cannotDo).toContain("呼叫模型回覆（目前為離線規則）");
+    expect(botChatReplyNote({ responder_mode: "offline_rules" })).toBe(
+      "目前為離線規則回覆，未呼叫模型。",
+    );
+
+    const modelBot = makeBot({ responder_mode: "model", responder_configured: true });
+    const modelCard = buildBotRosterCard(modelBot);
+    expect(modelCard.offlineOnly).toBe(false);
+    expect(modelCard.responderLabel).toBe("模型回覆");
+    expect(modelCard.notes.join(" ")).not.toContain("離線規則");
+    expect(botChatReplyNote({ responder_mode: "model" })).toBeUndefined();
+  });
+
+  it("無 vision：final route 移除 analyze_visual 時不顯示分析圖片，並以 API warning code 顯示白話提示", () => {
+    const bot = makeBot({
+      declared_capabilities: {
+        tools: ["inspect_asset", "compare_asset", "analyze_visual"],
+        proposal_kinds: [],
+      },
+      models: {
+        chat: { available: true, model: availableModel({ capabilities: ["text"] }) },
+        execute: null,
+        review: null,
+        a2a_summary: availableView(),
+      },
+    });
+    const card = buildBotRosterCard(bot, {
+      finalRoute: {
+        allowed_tools: ["inspect_asset", "compare_asset"],
+        allowed_proposal_kinds: [],
+        warnings: [
+          {
+            code: "bot_model_capability_missing:vision",
+            message: "bot「role:copywriter」的 chat 模型沒有 vision 能力，無法看圖分析。",
+          },
+        ],
+      },
+    });
+    expect(card.chat.advanced.join(" ")).toContain("模型能力：text");
+    expect(card.canDo).toContain("檢視素材");
+    expect(card.canDo).toContain("比較素材");
+    expect(card.canDo).not.toContain("分析圖片內容");
+    expect(card.capabilityWarnings).toEqual([
+      "目前對話模型沒有看圖能力，只能讀取素材資料，不能分析圖片內容。",
+    ]);
+    const serialized = JSON.stringify(card);
+    expect(serialized).not.toContain("bot_model_capability_missing");
+    expect(serialized).not.toContain("role:copywriter");
+    expect(serialized).not.toContain("無法看圖分析");
+  });
+
+  it("無 vision 對照：模型有 vision 且 warning 為空時不顯示限制提示", () => {
+    const card = buildBotRosterCard(makeBot(), {
+      finalRoute: {
+        allowed_tools: ["inspect_asset", "compare_asset", "analyze_visual"],
+        allowed_proposal_kinds: [],
+        warnings: [],
+      },
+    });
+    expect(card.canDo).toContain("分析圖片內容");
+    expect(card.capabilityWarnings).toEqual([]);
+  });
+
+  it("無 writeTarget：final route 無 proposal 時把「提出變更提案」列為不能做", () => {
+    const card = buildBotRosterCard(makeBot(), {
+      finalRoute: {
+        allowed_tools: ["inspect_asset", "compare_asset"],
+        allowed_proposal_kinds: [],
+        warnings: [],
+      },
+    });
+    expect(card.canDo).toContain("檢視素材");
+    expect(card.canDo).toContain("比較素材");
+    expect(card.cannotDo).toContain("提出變更提案");
+    expect(card.notes.join(" ")).toContain("目前專案與頁面範圍內");
+    expect(card.advanced.capabilities).toEqual(["inspect_asset", "compare_asset"]);
+  });
+
+  it("專案覆寫：capabilities models 的 execute／review 來源顯示專案覆寫，chat 維持 bot 設定", () => {
+    // /api/bots 的 snapshot 沒有專案 scope：execute／review 只能是 bot 設定。
+    const bot = makeBot({
+      models: {
+        chat: availableView("bot_primary"),
+        execute: availableView("bot_primary"),
+        review: availableView("bot_primary"),
+        a2a_summary: availableView("bot_primary"),
+      },
+    });
+    const scoped = buildBotRosterCard(bot, {
+      finalRoute: { allowed_tools: [], allowed_proposal_kinds: [], warnings: [] },
+      scopedModels: {
+        chat: availableView("bot_primary"),
+        execute: availableView("project_role_binding"),
+        review: availableView("project_stage_model"),
+        a2a_summary: availableView("bot_primary"),
+      },
+    });
+    expect(scoped.chat.summary).toBe("可用 · 來源：此 bot 的主要設定");
+    expect(scoped.execute?.summary).toBe("可用 · 來源：此專案角色覆寫");
+    expect(scoped.review?.summary).toBe("可用 · 來源：此專案關卡覆寫");
+    expect(scoped.advanced.modelLines.join(" ")).toContain("執行模型｜來源代碼：project_role_binding");
+
+    const withoutScoped = buildBotRosterCard(bot);
+    expect(withoutScoped.execute?.summary).toBe("可用 · 來源：此 bot 的主要設定");
+    expect(withoutScoped.review?.summary).toBe("可用 · 來源：此 bot 的主要設定");
+  });
+
+  it("capabilities query：home 帶 brand/campaign、setup 不帶、verify 只帶合法 stageId", () => {
+    expect(
+      buildBotCapabilitiesQuery({
+        pathname: "/",
+        tenantId: "demo-tenant",
+        brandId: "nordic-roast",
+        campaignId: "camp-1",
+      }),
+    ).toEqual({ page: "/", brand: "nordic-roast", campaignId: "camp-1" });
+    expect(
+      buildBotCapabilitiesQuery({
+        pathname: "/setup",
+        tenantId: "",
+        brandId: "nordic-roast",
+        campaignId: "camp-1",
+      }),
+    ).toEqual({ page: "/setup" });
+    expect(
+      buildBotCapabilitiesQuery({
+        pathname: "/verify",
+        tenantId: "demo-tenant",
+        brandId: "nordic-roast",
+        campaignId: "camp-1",
+        stageId: "S3_COPY",
+      }).stageId,
+    ).toBe("S3_COPY");
+    expect(
+      buildBotCapabilitiesQuery({
+        pathname: "/verify",
+        tenantId: "demo-tenant",
+        brandId: "nordic-roast",
+        campaignId: "camp-1",
+        stageId: "NOT_A_STAGE",
+      }).stageId,
+    ).toBeUndefined();
+  });
+
+  it("capabilities query：assets 只有已選素材才送 assetId 與 writeTarget", () => {
+    expect(
+      buildBotCapabilitiesQuery({
+        pathname: "/assets",
+        tenantId: "demo-tenant",
+        brandId: "nordic-roast",
+        campaignId: "camp-1",
+        selectedAssetId: "7",
+        assetWriteTarget: { brandId: "nordic-roast", campaignId: "camp-1" },
+      }),
+    ).toEqual({
+      page: "/assets",
+      assetId: "7",
+      writeTarget: { tenant: "demo-tenant", brand: "nordic-roast", campaignId: "camp-1" },
+    });
+    expect(
+      buildBotCapabilitiesQuery({
+        pathname: "/assets",
+        tenantId: "demo-tenant",
+        brandId: "nordic-roast",
+        campaignId: "camp-1",
+        selectedAssetId: null,
+        assetWriteTarget: null,
+      }),
+    ).toEqual({ page: "/assets" });
   });
 });

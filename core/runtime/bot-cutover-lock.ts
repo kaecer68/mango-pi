@@ -55,3 +55,29 @@ export function withDeploymentLock<T>(
   const lockPath = resolveLockPath(tenantsRoot);
   return withProcessLock(lockPath, { owner: "bot-cutover", ...options }, fn);
 }
+
+/**
+ * Async 變體：用於「claim → async 執行」視窗（proposal apply）必須與 cutoff／preparing／reversing
+ * 互斥、但臨界區必然跨 await 的場景。
+ *
+ * - 取得／釋放與同步版同一 lockfile（同 process 可重入；跨 process 互斥）；釋放保證在 finally。
+ * - 崩潰安全：鎖檔含 pid／host，同 host pid 死亡 → 下一位取得者依 stale 判定清除（見 process-lock）。
+ * - ⛔ 僅供 apply 類「短臨界區＋必要 await」使用；cutover 操作（cutoff／apply／reverse）仍必須用同步版，
+ *   不得在此持鎖呼叫它們（雙 process 互相等待會 deadlock）。
+ * - 持鎖期間所有 freeze marker 寫入（preparing／reversing）都會被擋在鎖外：freeze 只可能發生在
+ *   claim 之前（claim 檢查可見）或執行完畢之後，不可能穿插在執行期間。
+ * - 取捨：執行時間過長會讓 cutover 等待逾時（CUTOVER_LOCK_BUSY），這是刻意的安全順序（先完成在途 apply，
+ *   再 cutover），由呼叫端以適當 waitMs 控制。
+ */
+export async function withDeploymentLockAsync<T>(
+  tenantsRoot: string,
+  fn: (handle: ProcessLockHandle) => Promise<T>,
+  options: ProcessLockOptions = {},
+): Promise<T> {
+  const handle = acquireDeploymentLock(tenantsRoot, options);
+  try {
+    return await fn(handle);
+  } finally {
+    handle.release();
+  }
+}

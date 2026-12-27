@@ -12,8 +12,10 @@ import type {
   BotMessageDto,
   BotModelResolutionView,
   BotProposalDto,
+  BotPurposeModelsView,
   BotSnapshotView,
 } from "../../../shared/bot-types";
+import { isCanonicalStageId, resolvePageKeyFromPathname } from "../../../shared/harness-scope";
 import { PROPOSAL_KIND_LABELS, safeDisplayText } from "./harnessRail";
 import { sortRolesForRail } from "./roleMeta";
 
@@ -98,6 +100,19 @@ const TOOL_LABELS: Record<string, string> = {
   inspect_asset: "檢視素材",
   compare_asset: "比較素材",
   analyze_visual: "分析圖片內容",
+};
+
+/**
+ * final route 的警告 code → 主流程白話提示。
+ * 只以 code 對照，不轉傳 warning.message（可能含 raw bot id，違反 §11.1 主流程不顯示工程欄位）。
+ */
+const CAPABILITY_WARNING_LABELS: Record<string, string> = {
+  "bot_model_capability_missing:vision":
+    "目前對話模型沒有看圖能力，只能讀取素材資料，不能分析圖片內容。",
+  assistant_vision_unavailable:
+    "目前對話模型沒有看圖能力，只能讀取素材資料，不能分析圖片內容。",
+  pi_base_vlm_visual_qa_disabled: "目前系統關閉視覺分析，不能分析圖片內容。",
+  asset_selection_required: "請先選取素材，才能使用素材工具與修改提案。",
 };
 
 function uniqueStrings(items: Array<string | undefined | null>): string[] {
@@ -216,6 +231,8 @@ export interface BotRosterCard {
   cannotDo: string[];
   missing: string[];
   notes: string[];
+  /** final route 的白話能力提示（例：目前模型沒有看圖能力）；永不轉傳 raw warning.message。 */
+  capabilityWarnings: string[];
   advanced: {
     capabilities: string[];
     modelLines: string[];
@@ -243,16 +260,20 @@ export function buildBotRosterCard(
     finalRoute?: {
       allowed_tools: string[] | null;
       allowed_proposal_kinds: string[] | null;
+      warnings?: ReadonlyArray<{ code?: string | null; message?: string | null }> | null;
     } | null;
+    /** capabilities 回應的 models（已套用專案 execute/review 覆寫）；缺省時用 bot snapshot 的 models。 */
+    scopedModels?: BotPurposeModelsView | null;
   } = {},
 ): BotRosterCard {
   const kindLabel = BOT_KIND_LABELS[bot.kind] ?? "Bot";
   const offlineOnly = bot.responder_mode !== "model";
+  const models = options.scopedModels ?? bot.models;
   const chat =
-    buildBotModelDisplay(bot.models?.chat ?? EMPTY_MODEL_VIEW) ??
+    buildBotModelDisplay(models?.chat ?? EMPTY_MODEL_VIEW) ??
     buildBotModelDisplay(EMPTY_MODEL_VIEW)!;
-  const execute = buildBotModelDisplay(bot.models?.execute ?? null);
-  const review = buildBotModelDisplay(bot.models?.review ?? null);
+  const execute = buildBotModelDisplay(models?.execute ?? null);
+  const review = buildBotModelDisplay(models?.review ?? null);
   const declared = bot.declared_capabilities ?? { tools: [], proposal_kinds: [] };
   const finalRoute = options.finalRoute;
   const proposalKinds = Array.isArray(finalRoute?.allowed_proposal_kinds)
@@ -334,6 +355,13 @@ export function buildBotRosterCard(
     );
   }
 
+  const capabilityWarnings = uniqueStrings(
+    (finalRoute?.warnings ?? []).map((warning) => {
+      const code = typeof warning?.code === "string" ? warning.code : "";
+      return code ? CAPABILITY_WARNING_LABELS[code] : undefined;
+    }),
+  );
+
   const modelLines: string[] = [];
   modelLines.push(...chat.advanced.map((line) => `對話模型｜${line}`));
   if (execute) modelLines.push(...execute.advanced.map((line) => `執行模型｜${line}`));
@@ -341,14 +369,14 @@ export function buildBotRosterCard(
 
   const reasonCodes: string[] = [];
   if (!chat.available) {
-    const chatView = bot.models?.chat;
+    const chatView = models?.chat;
     if (chatView && !chatView.available) reasonCodes.push(chatView.reason_code);
   }
-  if (execute && !execute.available && bot.models?.execute && !bot.models.execute.available) {
-    reasonCodes.push(`execute:${bot.models.execute.reason_code}`);
+  if (execute && !execute.available && models?.execute && !models.execute.available) {
+    reasonCodes.push(`execute:${models.execute.reason_code}`);
   }
-  if (review && !review.available && bot.models?.review && !bot.models.review.available) {
-    reasonCodes.push(`review:${bot.models.review.reason_code}`);
+  if (review && !review.available && models?.review && !models.review.available) {
+    reasonCodes.push(`review:${models.review.reason_code}`);
   }
 
   return {
@@ -368,6 +396,7 @@ export function buildBotRosterCard(
     cannotDo: uniqueStrings(cannotDo),
     missing: uniqueStrings(missing),
     notes: uniqueStrings(notes),
+    capabilityWarnings,
     advanced: {
       capabilities: uniqueStrings([...proposalKinds, ...tools]),
       modelLines: uniqueStrings(modelLines),
@@ -422,6 +451,77 @@ export function buildBotRosterGroups(bots: ReadonlyArray<BotSnapshotView>): BotR
       };
     })
     .filter((group) => group.bots.length > 0);
+}
+
+// ── capabilities query（bot + 目前 scope）──────────────────────────────────
+
+const BOT_CAPABILITIES_BRAND_PAGES: readonly string[] = [
+  "home",
+  "team",
+  "target",
+  "workflow",
+  "verify",
+  "campaign",
+];
+
+export interface BotCapabilitiesQuery {
+  page: string;
+  brand?: string;
+  campaignId?: string;
+  stageId?: string;
+  assetId?: string;
+  writeTarget?: { tenant: string; brand: string; campaignId?: string };
+}
+
+/**
+ * 組 GET /api/bots/:botId/capabilities 的 scope 輸入（與 legacy harness scope 規則一致）：
+ * - brand/campaign 只在需要品牌的頁面送；setup 不送 tenant/brand。
+ * - assets 只有在已選素材時送 assetId，並以素材所屬品牌/專案當 writeTarget。
+ * - 沒有 writeTarget 時 server 會誠實回唯讀（asset mutation 不在 final route）。
+ */
+export function buildBotCapabilitiesQuery(args: {
+  pathname: string;
+  tenantId: string;
+  brandId: string;
+  campaignId: string;
+  stageId?: string | null;
+  selectedAssetId?: string | null;
+  assetWriteTarget?: { brandId: string; campaignId: string } | null;
+}): BotCapabilitiesQuery {
+  const pathname = args.pathname || "/";
+  const pageKey = resolvePageKeyFromPathname(pathname);
+  const query: BotCapabilitiesQuery = { page: pathname };
+  if (!pageKey || pageKey === "setup") return query;
+  if (BOT_CAPABILITIES_BRAND_PAGES.includes(pageKey)) {
+    if (args.brandId) query.brand = args.brandId;
+    if (args.campaignId) query.campaignId = args.campaignId;
+  }
+  const stageId = args.stageId?.trim();
+  if (
+    stageId &&
+    isCanonicalStageId(stageId) &&
+    (pageKey === "verify" ||
+      pageKey === "campaign" ||
+      (pageKey === "workflow" && Boolean(args.campaignId)))
+  ) {
+    query.stageId = stageId;
+  }
+  if (pageKey === "assets") {
+    const assetId = args.selectedAssetId?.trim();
+    if (assetId) {
+      query.assetId = assetId;
+      if (args.assetWriteTarget?.brandId) {
+        query.writeTarget = {
+          tenant: args.tenantId,
+          brand: args.assetWriteTarget.brandId,
+          ...(args.assetWriteTarget.campaignId
+            ? { campaignId: args.assetWriteTarget.campaignId }
+            : {}),
+        };
+      }
+    }
+  }
+  return query;
 }
 
 // ── conversations / chat 顯示純函式 ─────────────────────────────────────────

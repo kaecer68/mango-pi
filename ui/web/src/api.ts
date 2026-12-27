@@ -433,7 +433,15 @@ export const api = {
   async getBotCapabilities(
     botId: string,
     tenant: string,
-    query: { page: string; brand?: string | null; campaignId?: string | null; stageId?: string | null; mode?: string | null },
+    query: {
+      page: string;
+      brand?: string | null;
+      campaignId?: string | null;
+      stageId?: string | null;
+      mode?: string | null;
+      assetId?: string | null;
+      writeTarget?: { tenant?: string; brand?: string; campaignId?: string } | null;
+    },
   ): Promise<BotCapabilitiesResponseDto> {
     return request<BotCapabilitiesResponseDto>(
       `/api/bots/${seg(botId)}/capabilities${qs({
@@ -442,6 +450,10 @@ export const api = {
         campaignId: query.campaignId ?? undefined,
         stageId: query.stageId ?? undefined,
         mode: query.mode ?? undefined,
+        assetId: query.assetId ?? undefined,
+        writeTargetTenant: query.writeTarget?.tenant,
+        writeTargetBrand: query.writeTarget?.brand,
+        writeTargetCampaignId: query.writeTarget?.campaignId,
         page: query.page,
       })}`,
     );

@@ -9,7 +9,14 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
-import type { BotConversationDto, BotProposalDto, BotSnapshotView } from "../../../shared/bot-types";
+import type {
+  BotCapabilitiesWarningView,
+  BotConversationDto,
+  BotProposalDto,
+  BotPurposeModelsView,
+  BotSnapshotView,
+} from "../../../shared/bot-types";
+import { resolvePageKeyFromPathname } from "../../../shared/harness-scope";
 import { api } from "./api";
 import { useWorkspace } from "./WorkspaceContext";
 import { usePathname } from "./router";
@@ -26,6 +33,7 @@ import {
   botProposalKindLabel,
   botProposalStatusLabel,
   botProposalSummary,
+  buildBotCapabilitiesQuery,
   buildBotChatTurnScope,
   buildBotConversationScope,
   buildBotRosterCard,
@@ -60,6 +68,9 @@ export function BotChatRail() {
     selectedCampaignId,
     selectedRoleRef,
     selectedBotId,
+    selectedAssetId,
+    selectedAssetTarget,
+    scopeIntent,
     bots,
     botsLoading,
     botsError,
@@ -95,6 +106,8 @@ export function BotChatRail() {
   const [finalCapabilities, setFinalCapabilities] = useState<{
     allowed_tools: string[] | null;
     allowed_proposal_kinds: string[] | null;
+    warnings: BotCapabilitiesWarningView[];
+    models: BotPurposeModelsView | null;
   } | null>(null);
 
   const boxRef = useRef<HTMLDivElement | null>(null);
@@ -115,9 +128,40 @@ export function BotChatRail() {
     [bots, effectiveBotId],
   );
   const card = useMemo(
-    () => (bot ? buildBotRosterCard(bot, { finalRoute: finalCapabilities }) : null),
+    () =>
+      bot
+        ? buildBotRosterCard(bot, {
+            finalRoute: finalCapabilities,
+            scopedModels: finalCapabilities?.models ?? null,
+          })
+        : null,
     [bot, finalCapabilities],
   );
+
+  const capabilitiesQuery = useMemo(() => {
+    const pageKey = resolvePageKeyFromPathname(pathname || "/");
+    const stageId =
+      scopeIntent && scopeIntent.pageKey === pageKey ? scopeIntent.stageId : null;
+    return buildBotCapabilitiesQuery({
+      pathname: pathname || "/",
+      tenantId: selectedTenantId,
+      brandId: selectedBrandId,
+      campaignId: selectedCampaignId,
+      stageId,
+      selectedAssetId,
+      assetWriteTarget: selectedAssetTarget,
+    });
+  }, [
+    pathname,
+    selectedTenantId,
+    selectedBrandId,
+    selectedCampaignId,
+    selectedAssetId,
+    selectedAssetTarget?.brandId,
+    selectedAssetTarget?.campaignId,
+    scopeIntent?.pageKey,
+    scopeIntent?.stageId,
+  ]);
 
   useEffect(() => {
     if (!selectedTenantId || !bot) {
@@ -127,17 +171,15 @@ export function BotChatRail() {
     let cancelled = false;
     setFinalCapabilities(null);
     api
-      .getBotCapabilities(bot.id, selectedTenantId, {
-        page: pathname || "/",
-        brand: selectedBrandId,
-        campaignId: selectedCampaignId,
-      })
+      .getBotCapabilities(bot.id, selectedTenantId, capabilitiesQuery)
       .then((data) => {
         if (cancelled) return;
         if (data.source === "final_route") {
           setFinalCapabilities({
             allowed_tools: data.allowed_tools,
             allowed_proposal_kinds: data.allowed_proposal_kinds,
+            warnings: data.final_route?.warnings ?? [],
+            models: data.models ?? null,
           });
         } else {
           setFinalCapabilities(null);
@@ -149,7 +191,7 @@ export function BotChatRail() {
     return () => {
       cancelled = true;
     };
-  }, [bot?.id, selectedTenantId, selectedBrandId, selectedCampaignId, pathname]);
+  }, [bot?.id, selectedTenantId, capabilitiesQuery]);
 
   useEffect(() => {
     if (effectiveBotId && selectedBotId !== effectiveBotId && bots.length > 0) {
@@ -743,6 +785,15 @@ export function BotChatRail() {
               </div>
               {card.notes.length > 0 && (
                 <div className="harness-scope-note">{card.notes.join(" ")}</div>
+              )}
+              {card.capabilityWarnings.length > 0 && (
+                <div
+                  className="harness-scope-note"
+                  data-bot-capability-warnings="true"
+                  style={{ color: "var(--amber)" }}
+                >
+                  {card.capabilityWarnings.join(" ")}
+                </div>
               )}
               <details className="harness-details">
                 <summary>進階診斷</summary>

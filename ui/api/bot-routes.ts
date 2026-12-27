@@ -78,6 +78,7 @@ import {
   isBotCutoverWriteFrozen,
 } from "../../core/runtime/bot-cutover-state";
 import { BotStoreWriteError, writeTenantBotStoreModel } from "../../core/runtime/bot-store-writes";
+import { withDeploymentLockAsync, ProcessLockBusyError } from "../../core/runtime/bot-cutover-lock";
 import {
   buildBotAwareCapabilities,
   buildDurableProposalExecutionSnapshot,
@@ -1112,62 +1113,81 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
     }
     const dbFile = path.join(tenantDir, "assets", "catalog.db");
     if (!fs.existsSync(dbFile)) throw apiError(404, "找不到 proposal", "PROPOSAL_NOT_FOUND");
-    const db = CatalogDb.open(tenantDir);
+    // High-3：claim（frozen 重驗＋row 狀態）→ applyBotProposal（CAS／lease）→ handler mutation
+    // 整段持同一 deployment lock（async 變體）：freeze marker 寫入全部需要同一把鎖，
+    // 因此 preparing／reversing 不可能穿插在 claim 與 mutation 之間（關閉跨 process TOCTOU）。
     try {
-      const row = getBotProposalById(db.db, proposalId);
-      if (!row || row.tenant_id !== tenant || row.bot_id !== botId) {
-        throw apiError(404, "找不到 proposal", "PROPOSAL_NOT_FOUND");
-      }
-      const snapshot = buildDurableProposalExecutionSnapshot(deps, row);
-      if (!snapshot) {
-        throw apiError(409, "目前 bot 或模型設定已改變，請重新產生提案。", "PROPOSAL_STALE");
-      }
-      try {
-        const result = await applyBotProposal(db.db, {
-          proposalId,
-          tenantId: tenant,
-          botId,
-          operator,
-          execution: snapshot,
-          attemptId: `att_${crypto.randomUUID()}`,
-          leaseOwner: `proposal-api:${process.pid}`,
-          leaseExpiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
-          handler: async (proposal) => executeDurableBotProposal(deps, proposal),
-        });
-        if (result.applied) {
-          insertBotAuditLog(db.db, {
-            tenant_id: tenant,
-            bot_id: botId,
-            effective_bot_digest: result.proposal.effective_bot_digest,
-            resolved_model_digest: result.proposal.resolved_model_digest,
-            project_config_digest: result.proposal.project_config_digest,
-            role_execution_context_digest: result.proposal.role_execution_context_digest,
-            policy_digest: result.proposal.policy_digest,
-            actor_type: "user",
-            actor_id: operator,
-            action: "proposal_applied",
-            scope_key: result.proposal.scope_key,
-            route_fingerprint: result.proposal.route_fingerprint,
-            decision: "allow",
-            detail_json: JSON.stringify({ proposal_id: result.proposal.proposal_id, kind: result.proposal.kind }),
-          });
+      return await withDeploymentLockAsync(deps.tenantsRoot, async () => {
+        if (isBotCutoverWriteFrozen(deps.tenantsRoot)) {
+          throw apiError(
+            409,
+            "bot authority cutover 進行中（preparing／reversing）：全域停寫，暫停套用 proposal。",
+            "CUTOVER_FROZEN",
+          );
         }
-        return c.json({
-          ok: true,
-          botApiVersion: BOT_API_VERSION,
-          applied: result.applied,
-          already_applied: result.already_applied === true,
-          proposal: proposalView(result.proposal),
-        });
-      } catch (error) {
-        if (error instanceof BotProposalError) throw apiError(error.status, error.message, error.code);
-        if (error instanceof BotProposalNeedsReconcileError) {
-          throw apiError(409, error.message, error.code);
+        const db = CatalogDb.open(tenantDir);
+        try {
+          const row = getBotProposalById(db.db, proposalId);
+          if (!row || row.tenant_id !== tenant || row.bot_id !== botId) {
+            throw apiError(404, "找不到 proposal", "PROPOSAL_NOT_FOUND");
+          }
+          const snapshot = buildDurableProposalExecutionSnapshot(deps, row);
+          if (!snapshot) {
+            throw apiError(409, "目前 bot 或模型設定已改變，請重新產生提案。", "PROPOSAL_STALE");
+          }
+          try {
+            const result = await applyBotProposal(db.db, {
+              proposalId,
+              tenantId: tenant,
+              botId,
+              operator,
+              execution: snapshot,
+              attemptId: `att_${crypto.randomUUID()}`,
+              leaseOwner: `proposal-api:${process.pid}`,
+              leaseExpiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
+              handler: async (proposal) => executeDurableBotProposal(deps, proposal),
+            });
+            if (result.applied) {
+              insertBotAuditLog(db.db, {
+                tenant_id: tenant,
+                bot_id: botId,
+                effective_bot_digest: result.proposal.effective_bot_digest,
+                resolved_model_digest: result.proposal.resolved_model_digest,
+                project_config_digest: result.proposal.project_config_digest,
+                role_execution_context_digest: result.proposal.role_execution_context_digest,
+                policy_digest: result.proposal.policy_digest,
+                actor_type: "user",
+                actor_id: operator,
+                action: "proposal_applied",
+                scope_key: result.proposal.scope_key,
+                route_fingerprint: result.proposal.route_fingerprint,
+                decision: "allow",
+                detail_json: JSON.stringify({ proposal_id: result.proposal.proposal_id, kind: result.proposal.kind }),
+              });
+            }
+            return c.json({
+              ok: true,
+              botApiVersion: BOT_API_VERSION,
+              applied: result.applied,
+              already_applied: result.already_applied === true,
+              proposal: proposalView(result.proposal),
+            });
+          } catch (error) {
+            if (error instanceof BotProposalError) throw apiError(error.status, error.message, error.code);
+            if (error instanceof BotProposalNeedsReconcileError) {
+              throw apiError(409, error.message, error.code);
+            }
+            throw error;
+          }
+        } finally {
+          db.close();
         }
-        throw error;
+      }, { waitMs: 5_000 });
+    } catch (error) {
+      if (error instanceof ProcessLockBusyError) {
+        throw apiError(409, "bot authority cutover 進行中：無法取得 deployment lock，暫停套用 proposal", "CUTOVER_LOCK_BUSY");
       }
-    } finally {
-      db.close();
+      throw error;
     }
   });
 
