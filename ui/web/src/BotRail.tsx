@@ -360,7 +360,7 @@ function BotRosterRail() {
                   <button
                     type="button"
                     className={`bot-item bot-roster-item ${selected ? "selected" : ""}`}
-                    data-bot-id={roleRef ?? bot.id}
+                    {...(roleRef ? { "data-bot-id": roleRef } : {})}
                     onClick={() => onSelect(bot)}
                     title={`${card.name} — ${card.chat.summary}`}
                   >

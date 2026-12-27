@@ -14,12 +14,17 @@ import {
   botChatReplyNote,
   botConversationLabel,
   botConversationScopeLabel,
+  botConversationStatusLabel,
   botUiFlagPreferenceFromSearch,
   buildBotChatTurnScope,
   buildBotConversationScope,
   buildBotModelDisplay,
   buildBotRosterCard,
   buildBotRosterGroups,
+  hasOlderBotMessages,
+  hasPersistedUserMessage,
+  maxBotMessageSeq,
+  mergeOlderBotMessages,
   resolveBotUiEnabled,
   toUiBotMessages,
 } from "../ui/web/src/botUi";
@@ -384,9 +389,9 @@ describe("botUi：conversation scope 與 server-only history 顯示", () => {
     ] as Array<BotMessageDto & Record<string, unknown>>;
     const ui = toUiBotMessages(raw);
     expect(ui).toEqual([
-      { id: "m1", role: "user", text: "請幫我改寫文案" },
-      { id: "m2", role: "ai", text: "好的，先確認語氣。" },
-      { id: "m3", role: "note", text: "工具結果已記錄。" },
+      { id: "m1", seq: 1, role: "user", text: "請幫我改寫文案" },
+      { id: "m2", seq: 2, role: "ai", text: "好的，先確認語氣。" },
+      { id: "m3", seq: 3, role: "note", text: "工具結果已記錄。" },
     ]);
     const serialized = JSON.stringify(ui);
     expect(serialized).not.toContain(SECRET_DIGEST);
@@ -407,5 +412,52 @@ describe("botUi：conversation scope 與 server-only history 顯示", () => {
     expect(botActionErrorMessage({ code: "BOT_UNAVAILABLE", message: "模型尚未設定" }))
       .toContain("模型尚未設定");
     expect(botActionErrorMessage({ status: 500, message: "" })).toContain("HTTP 500");
+  });
+});
+
+describe("botUi：舊訊息分頁與 chat 失敗後 server history 重對帳", () => {
+  it("hasOlderBotMessages 以最早 seq 判斷；maxBotMessageSeq 取最大 seq", () => {
+    expect(hasOlderBotMessages([])).toBe(false);
+    expect(hasOlderBotMessages([{ seq: 1 }, { seq: 2 }])).toBe(false);
+    expect(hasOlderBotMessages([{ seq: 7 }, { seq: 26 }])).toBe(true);
+    expect(hasOlderBotMessages([{ seq: 1 }, { seq: 20 }])).toBe(false);
+    expect(maxBotMessageSeq([{ seq: 3 }, { seq: 9 }, { seq: 5 }])).toBe(9);
+    expect(maxBotMessageSeq([])).toBe(0);
+  });
+
+  it("mergeOlderBotMessages 會排序、去重，且保留較新的覆寫", () => {
+    const current = [
+      { id: "m3", seq: 3, role: "user" as const, text: "三" },
+      { id: "m4", seq: 4, role: "ai" as const, text: "四" },
+    ];
+    const older = [
+      { id: "m1", seq: 1, role: "user" as const, text: "一" },
+      { id: "m2", seq: 2, role: "ai" as const, text: "二" },
+      { id: "m3", seq: 3, role: "user" as const, text: "三（舊）" },
+    ];
+    const merged = mergeOlderBotMessages(current, older);
+    expect(merged.map((message) => message.id)).toEqual(["m1", "m2", "m3", "m4"]);
+    expect(merged.find((message) => message.id === "m3")?.text).toBe("三");
+    expect(merged.map((message) => message.seq)).toEqual([1, 2, 3, 4]);
+    expect(hasOlderBotMessages(merged)).toBe(false);
+  });
+
+  it("hasPersistedUserMessage：只有 seq 大於先前最大值的新 user 訊息才算已持久化", () => {
+    const messages = [
+      { id: "m1", seq: 1, role: "user" as const, text: "舊訊息" },
+      { id: "m2", seq: 2, role: "ai" as const, text: "舊回覆" },
+      { id: "m3", seq: 3, role: "user" as const, text: "請改寫" },
+    ];
+    expect(hasPersistedUserMessage(messages, 2, "請改寫")).toBe(true);
+    expect(hasPersistedUserMessage(messages, 2, "不同文字")).toBe(false);
+    expect(hasPersistedUserMessage(messages, 3, "請改寫")).toBe(false);
+    expect(hasPersistedUserMessage(messages, 2, "  請改寫  ")).toBe(true);
+    expect(hasPersistedUserMessage(messages, 2, " ")).toBe(false);
+  });
+
+  it("conversation 狀態白話標籤", () => {
+    expect(botConversationStatusLabel("open")).toBe("可對話");
+    expect(botConversationStatusLabel("archived")).toBe("已封存（唯讀）");
+    expect(botConversationStatusLabel("deleted")).toBe("已刪除（僅保留歷史）");
   });
 });

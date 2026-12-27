@@ -456,10 +456,37 @@ export const api = {
     botId: string,
     conversationId: string,
     tenant: string,
-    limit = 100,
+    options: { limit?: number; beforeSeq?: number } = {},
   ): Promise<{ status: string; messages: BotMessageDto[] }> {
     return request<{ status: string; messages: BotMessageDto[] }>(
-      `/api/bots/${seg(botId)}/conversations/${seg(conversationId)}/messages${qs({ tenant, limit })}`,
+      `/api/bots/${seg(botId)}/conversations/${seg(conversationId)}/messages${qs({
+        tenant,
+        limit: options.limit,
+        beforeSeq: options.beforeSeq,
+      })}`,
+    );
+  },
+
+  async updateBotConversationStatus(
+    botId: string,
+    conversationId: string,
+    payload: { tenant: string; status: "open" | "archived" | "deleted" },
+  ): Promise<BotConversationDto> {
+    const data = await request<{ conversation: BotConversationDto }>(
+      `/api/bots/${seg(botId)}/conversations/${seg(conversationId)}`,
+      { method: "PATCH", body: JSON.stringify(payload) },
+    );
+    return data.conversation;
+  },
+
+  async deleteBotConversation(
+    botId: string,
+    conversationId: string,
+    tenant: string,
+  ): Promise<{ deleted: boolean; conversation: BotConversationDto }> {
+    return request<{ deleted: boolean; conversation: BotConversationDto }>(
+      `/api/bots/${seg(botId)}/conversations/${seg(conversationId)}${qs({ tenant })}`,
+      { method: "DELETE" },
     );
   },
 

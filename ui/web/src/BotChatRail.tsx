@@ -16,12 +16,18 @@ import { usePathname } from "./router";
 import { IClose, ISend } from "./icons3";
 import { safeDisplayText } from "./harnessRail";
 import {
+  BOT_MESSAGE_PAGE_SIZE,
   botActionErrorMessage,
   botChatReplyNote,
   botConversationLabel,
+  botConversationStatusLabel,
   buildBotChatTurnScope,
   buildBotConversationScope,
   buildBotRosterCard,
+  hasOlderBotMessages,
+  hasPersistedUserMessage,
+  maxBotMessageSeq,
+  mergeOlderBotMessages,
   toUiBotMessages,
   type BotChatUiMessage,
 } from "./botUi";
@@ -64,6 +70,10 @@ export function BotChatRail() {
   const [messages, setMessages] = useState<BotChatUiMessage[]>([]);
   const [messagesLoading, setMessagesLoading] = useState(false);
   const [messagesError, setMessagesError] = useState<string | null>(null);
+  const [hasOlder, setHasOlder] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<"archive" | "delete" | null>(null);
+  const [convActionBusy, setConvActionBusy] = useState(false);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -137,6 +147,10 @@ export function BotChatRail() {
     setConvError(null);
     setMessagesError(null);
     setSendError(null);
+    setHasOlder(false);
+    setLoadingOlder(false);
+    setConfirmAction(null);
+    setConvActionBusy(false);
     setDraft("");
     if (!conversationsKey) return;
     void reloadConversations();
@@ -164,16 +178,23 @@ export function BotChatRail() {
     let cancelled = false;
     setMessagesLoading(true);
     setMessagesError(null);
+    setHasOlder(false);
+    setConfirmAction(null);
     api
-      .getBotConversationMessages(effectiveBotId, activeConversationId, selectedTenantId, 100)
+      .getBotConversationMessages(effectiveBotId, activeConversationId, selectedTenantId, {
+        limit: BOT_MESSAGE_PAGE_SIZE,
+      })
       .then((data) => {
         if (cancelled) return;
-        setMessages(toUiBotMessages(data.messages ?? []));
+        const loaded = toUiBotMessages(data.messages ?? []);
+        setMessages(loaded);
+        setHasOlder(hasOlderBotMessages(loaded));
       })
       .catch((error) => {
         if (cancelled) return;
         setMessagesError(botActionErrorMessage(error));
         setMessages([]);
+        setHasOlder(false);
       })
       .finally(() => {
         if (!cancelled) setMessagesLoading(false);
@@ -183,9 +204,10 @@ export function BotChatRail() {
     };
   }, [conversationsKey, selectedTenantId, effectiveBotId, activeConversationId]);
 
+  const lastMessageId = messages.length > 0 ? messages[messages.length - 1]!.id : null;
   useEffect(() => {
     if (boxRef.current) boxRef.current.scrollTop = boxRef.current.scrollHeight;
-  }, [messages.length, busy, activeConversationId]);
+  }, [lastMessageId, busy, activeConversationId]);
 
   useEffect(() => {
     if (!isNarrowViewport || !harnessDrawerOpen) return;
@@ -200,7 +222,7 @@ export function BotChatRail() {
   }, [isNarrowViewport, harnessDrawerOpen, setHarnessDrawerOpen]);
 
   const createConversation = async () => {
-    if (!selectedTenantId || !bot || !card?.available) return;
+    if (!selectedTenantId || !bot || !card?.available || !card.chat.available) return;
     setCreating(true);
     setConvError(null);
     try {
@@ -227,6 +249,97 @@ export function BotChatRail() {
       setConvError(botActionErrorMessage(error));
     } finally {
       setCreating(false);
+    }
+  };
+
+  const loadOlderMessages = async () => {
+    if (!selectedTenantId || !effectiveBotId || !activeConversationId || loadingOlder) return;
+    const oldestSeq = messages.reduce(
+      (min, message) => (message.seq < min ? message.seq : min),
+      Number.POSITIVE_INFINITY,
+    );
+    if (!Number.isFinite(oldestSeq) || oldestSeq <= 1) {
+      setHasOlder(false);
+      return;
+    }
+    setLoadingOlder(true);
+    setMessagesError(null);
+    const box = boxRef.current;
+    const previousHeight = box?.scrollHeight ?? 0;
+    const previousTop = box?.scrollTop ?? 0;
+    const conversationId = activeConversationId;
+    try {
+      const data = await api.getBotConversationMessages(
+        effectiveBotId,
+        conversationId,
+        selectedTenantId,
+        { limit: BOT_MESSAGE_PAGE_SIZE, beforeSeq: oldestSeq },
+      );
+      if (selectedConversationRef.current !== conversationId) return;
+      const older = toUiBotMessages(data.messages ?? []);
+      const merged = mergeOlderBotMessages(messages, older);
+      setMessages(merged);
+      setHasOlder(hasOlderBotMessages(merged));
+      window.requestAnimationFrame(() => {
+        const element = boxRef.current;
+        if (element) element.scrollTop = element.scrollHeight - previousHeight + previousTop;
+      });
+    } catch (error) {
+      if (selectedConversationRef.current === conversationId) {
+        setMessagesError(botActionErrorMessage(error));
+      }
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
+
+  const changeConversationStatus = async (status: "open" | "archived") => {
+    if (!selectedTenantId || !effectiveBotId || !selectedConversation) return;
+    setConvActionBusy(true);
+    setConvError(null);
+    try {
+      const updated = await api.updateBotConversationStatus(
+        effectiveBotId,
+        selectedConversation.conversation_id,
+        { tenant: selectedTenantId, status },
+      );
+      setConversations((prev) =>
+        prev.map((item) =>
+          item.conversation_id === updated.conversation_id ? updated : item,
+        ),
+      );
+      setConfirmAction(null);
+      setSendError(null);
+    } catch (error) {
+      setConvError(botActionErrorMessage(error));
+    } finally {
+      setConvActionBusy(false);
+    }
+  };
+
+  const deleteSelectedConversation = async () => {
+    if (!selectedTenantId || !effectiveBotId || !selectedConversation) return;
+    const conversationId = selectedConversation.conversation_id;
+    setConvActionBusy(true);
+    setConvError(null);
+    try {
+      await api.deleteBotConversation(effectiveBotId, conversationId, selectedTenantId);
+      const next = conversations.filter((item) => item.conversation_id !== conversationId);
+      setConversations(next);
+      if (selectedConversationId === conversationId) {
+        const fallback =
+          next.find((item) => item.status === "open")?.conversation_id ?? next[0]?.conversation_id ?? null;
+        setSelectedConversationId(fallback);
+        setMessages([]);
+        setHasOlder(false);
+        setMessagesError(null);
+        setSendError(null);
+      }
+      setConfirmAction(null);
+    } catch (error) {
+      setConvError(botActionErrorMessage(error));
+    } finally {
+      setConvActionBusy(false);
     }
   };
 
@@ -257,11 +370,15 @@ export function BotChatRail() {
       return;
     }
     const conversationId = selectedConversation.conversation_id;
+    const previousMaxSeq = maxBotMessageSeq(messages);
     const tempUserId = `tmp-user-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     setSendError(null);
     setBusy(true);
     setDraft("");
-    setMessages((prev) => [...prev, { id: tempUserId, role: "user", text }]);
+    setMessages((prev) => [
+      ...prev,
+      { id: tempUserId, seq: previousMaxSeq + 0.01, role: "user", text },
+    ]);
     try {
       const response = await api.botChat(bot.id, {
         tenant: selectedTenantId,
@@ -278,6 +395,7 @@ export function BotChatRail() {
           ...prev,
           {
             id: response.message?.message_id ?? `ai-${Date.now()}`,
+            seq: response.message?.seq ?? previousMaxSeq + 1,
             role: "ai",
             text: replyText,
             ...(note ? { note } : {}),
@@ -285,17 +403,48 @@ export function BotChatRail() {
         ]);
       }
       try {
-        const data = await api.getBotConversationMessages(bot.id, conversationId, selectedTenantId, 100);
+        const reloadLimit = Math.min(
+          200,
+          Math.max(BOT_MESSAGE_PAGE_SIZE, messages.length + 2),
+        );
+        const data = await api.getBotConversationMessages(bot.id, conversationId, selectedTenantId, {
+          limit: reloadLimit,
+        });
         if (selectedConversationRef.current === conversationId) {
-          setMessages(toUiBotMessages(data.messages ?? []));
+          const loaded = toUiBotMessages(data.messages ?? []);
+          setMessages(loaded);
+          setHasOlder(hasOlderBotMessages(loaded));
         }
       } catch {
         // 回覆本身已成功；歷史重讀失敗時保留剛插入的回覆。
       }
     } catch (error) {
-      setMessages((prev) => prev.filter((item) => item.id !== tempUserId));
-      setDraft((current) => (current.trim() ? current : text));
-      setSendError(botActionErrorMessage(error));
+      const failedMessage = botActionErrorMessage(error);
+      let serverLoaded: BotChatUiMessage[] | null = null;
+      try {
+        const reloadLimit = Math.min(
+          200,
+          Math.max(BOT_MESSAGE_PAGE_SIZE, messages.length + 2),
+        );
+        const data = await api.getBotConversationMessages(bot.id, conversationId, selectedTenantId, {
+          limit: reloadLimit,
+        });
+        serverLoaded = toUiBotMessages(data.messages ?? []);
+      } catch {
+        serverLoaded = null;
+      }
+      if (selectedConversationRef.current === conversationId) {
+        if (serverLoaded) {
+          const persisted = hasPersistedUserMessage(serverLoaded, previousMaxSeq, text);
+          setMessages(serverLoaded);
+          setHasOlder(hasOlderBotMessages(serverLoaded));
+          if (!persisted) setDraft((current) => (current.trim() ? current : text));
+        } else {
+          setMessages((prev) => prev.filter((item) => item.id !== tempUserId));
+          setDraft((current) => (current.trim() ? current : text));
+        }
+      }
+      setSendError(failedMessage);
     } finally {
       setBusy(false);
     }
@@ -429,8 +578,11 @@ export function BotChatRail() {
               <select
                 aria-label="選擇 bot 對話"
                 value={activeConversationId ?? ""}
-                onChange={(event) => setSelectedConversationId(event.target.value || null)}
-                disabled={convLoading || busy}
+                onChange={(event) => {
+                  setSelectedConversationId(event.target.value || null);
+                  setConfirmAction(null);
+                }}
+                disabled={convLoading || busy || convActionBusy}
               >
                 {conversations.map((conversation) => (
                   <option key={conversation.conversation_id} value={conversation.conversation_id}>
@@ -446,12 +598,99 @@ export function BotChatRail() {
               type="button"
               className="btn btn-sm"
               onClick={() => void createConversation()}
-              disabled={creating || convLoading || !bot || !card?.available}
-              title={!card?.available ? "此 bot 目前不可用，無法建立對話" : "以此 bot 與目前範圍建立新對話"}
+              disabled={creating || convLoading || !bot || !card?.available || !card.chat.available}
+              title={
+                !card?.available
+                  ? "此 bot 目前不可用，無法建立對話"
+                  : !card.chat.available
+                    ? card.chat.missing[0] ?? "此 bot 目前沒有可用模型，無法建立新對話"
+                    : "以此 bot 與目前範圍建立新對話"
+              }
             >
               {creating ? "建立中…" : "新對話"}
             </button>
           </div>
+          {selectedConversation && (
+            <div className="bot-conv-actions">
+              <span className="tiny" data-bot-conv-status={selectedConversation.status}>
+                {botConversationStatusLabel(selectedConversation.status)}
+              </span>
+              <span className="row" style={{ gap: 4, marginLeft: "auto" }}>
+                {selectedConversation.status === "open" && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    data-bot-conv-action="archive"
+                    onClick={() => setConfirmAction("archive")}
+                    disabled={convActionBusy || busy}
+                  >
+                    封存
+                  </button>
+                )}
+                {selectedConversation.status === "archived" && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    data-bot-conv-action="reopen"
+                    onClick={() => void changeConversationStatus("open")}
+                    disabled={convActionBusy || busy}
+                  >
+                    重新開啟
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  data-bot-conv-action="delete"
+                  onClick={() => setConfirmAction("delete")}
+                  disabled={convActionBusy || busy}
+                >
+                  刪除
+                </button>
+              </span>
+            </div>
+          )}
+          {confirmAction && selectedConversation && (
+            <div
+              className="banner banner-amber bot-conv-confirm"
+              role="alertdialog"
+              aria-label="確認對話操作"
+              data-bot-conv-confirm={confirmAction}
+            >
+              <span>
+                {confirmAction === "archive"
+                  ? "封存後此對話只供閱讀，可再重新開啟。確定封存？"
+                  : "刪除後不再列出清單，歷史仍保留在伺服器。確定刪除？"}
+              </span>
+              <span className="row" style={{ gap: 4 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  data-bot-conv-confirm-cancel="true"
+                  onClick={() => setConfirmAction(null)}
+                  disabled={convActionBusy}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${confirmAction === "delete" ? "btn-red" : "btn-amber"}`}
+                  data-bot-conv-confirm-button={confirmAction}
+                  onClick={() => {
+                    if (confirmAction === "archive") void changeConversationStatus("archived");
+                    else void deleteSelectedConversation();
+                  }}
+                  disabled={convActionBusy}
+                >
+                  {convActionBusy
+                    ? "處理中…"
+                    : confirmAction === "archive"
+                      ? "確定封存"
+                      : "確定刪除"}
+                </button>
+              </span>
+            </div>
+          )}
           {convError && (
             <div className="banner banner-red" role="alert">
               <span>{convError}</span>
@@ -461,6 +700,19 @@ export function BotChatRail() {
 
         <div className="chat-messages" ref={boxRef} aria-live="polite" aria-relevant="additions text">
           <div className="sr-only" aria-live="polite">{busy ? "Bot 正在回覆…" : ""}</div>
+          {!messagesLoading && activeConversationId && hasOlder && (
+            <div className="row" style={{ justifyContent: "center" }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                data-bot-load-older="true"
+                onClick={() => void loadOlderMessages()}
+                disabled={loadingOlder}
+              >
+                {loadingOlder ? "載入更舊訊息…" : "載入更舊訊息"}
+              </button>
+            </div>
+          )}
           {convLoading && messages.length === 0 && (
             <div className="msg ai" aria-busy="true">
               <div className="msg-label">{card?.name ?? "Bot"}</div>

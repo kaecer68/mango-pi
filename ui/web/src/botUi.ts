@@ -471,15 +471,19 @@ export function botConversationLabel(
   return `${base} · ${botConversationScopeLabel(conversation, names)}`;
 }
 
+export const BOT_MESSAGE_PAGE_SIZE = 20;
+
 export interface BotChatUiMessage {
   id: string;
+  /** server 的 monotonic seq；只用於分頁與排序，不是 digest。 */
+  seq: number;
   role: "user" | "ai" | "note";
   text: string;
   note?: string;
 }
 
 /**
- * 只把 role / 訊息文字 / 穩定顯示 id 帶進 UI；
+ * 只把 role / 訊息文字 / 穩定顯示 id / seq 帶進 UI；
  * digest、fingerprint、scope_key 等工程欄位一律不轉傳。
  */
 export function toUiBotMessages(messages: ReadonlyArray<BotMessageDto>): BotChatUiMessage[] {
@@ -488,14 +492,71 @@ export function toUiBotMessages(messages: ReadonlyArray<BotMessageDto>): BotChat
     const raw = typeof message.content_text === "string" ? message.content_text : "";
     if (!raw.trim()) continue;
     if (message.role === "user") {
-      out.push({ id: message.message_id, role: "user", text: safeDisplayText(raw) });
+      out.push({ id: message.message_id, seq: message.seq, role: "user", text: safeDisplayText(raw) });
     } else if (message.role === "assistant") {
-      out.push({ id: message.message_id, role: "ai", text: safeDisplayText(raw) });
+      out.push({ id: message.message_id, seq: message.seq, role: "ai", text: safeDisplayText(raw) });
     } else if (message.role === "tool") {
-      out.push({ id: message.message_id, role: "note", text: "工具結果已記錄。" });
+      out.push({ id: message.message_id, seq: message.seq, role: "note", text: "工具結果已記錄。" });
     }
   }
   return out;
+}
+
+/** 還有沒有更舊訊息：server seq 從 1 起算，最早 seq > 1 即代表可再往前抓。 */
+export function hasOlderBotMessages(messages: ReadonlyArray<Pick<BotChatUiMessage, "seq">>): boolean {
+  if (messages.length === 0) return false;
+  let minSeq = Number.POSITIVE_INFINITY;
+  for (const message of messages) {
+    if (typeof message.seq === "number" && Number.isFinite(message.seq) && message.seq < minSeq) {
+      minSeq = message.seq;
+    }
+  }
+  return Number.isFinite(minSeq) && minSeq > 1;
+}
+
+export function maxBotMessageSeq(messages: ReadonlyArray<Pick<BotChatUiMessage, "seq">>): number {
+  let maxSeq = 0;
+  for (const message of messages) {
+    if (typeof message.seq === "number" && Number.isFinite(message.seq) && message.seq > maxSeq) {
+      maxSeq = message.seq;
+    }
+  }
+  return maxSeq;
+}
+
+/** 把較舊的一頁 prepend 到目前訊息，依 seq 排序並以 id 去重。 */
+export function mergeOlderBotMessages(
+  current: ReadonlyArray<BotChatUiMessage>,
+  older: ReadonlyArray<BotChatUiMessage>,
+): BotChatUiMessage[] {
+  const byId = new Map<string, BotChatUiMessage>();
+  for (const message of older) byId.set(message.id, message);
+  for (const message of current) byId.set(message.id, message);
+  return [...byId.values()].sort((a, b) => a.seq - b.seq);
+}
+
+/** chat 失敗後重抓 history 時，判斷伺服器是否已持久化剛才那則 user 訊息。 */
+export function hasPersistedUserMessage(
+  messages: ReadonlyArray<Pick<BotChatUiMessage, "seq" | "role" | "text">>,
+  previousMaxSeq: number,
+  text: string,
+): boolean {
+  const target = text.trim();
+  if (!target) return false;
+  return messages.some(
+    (message) =>
+      message.role === "user" &&
+      typeof message.seq === "number" &&
+      message.seq > previousMaxSeq &&
+      message.text.trim() === target,
+  );
+}
+
+export function botConversationStatusLabel(status: string): string {
+  if (status === "open") return "可對話";
+  if (status === "archived") return "已封存（唯讀）";
+  if (status === "deleted") return "已刪除（僅保留歷史）";
+  return "狀態不明";
 }
 
 export function botChatReplyNote(

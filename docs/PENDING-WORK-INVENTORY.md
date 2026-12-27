@@ -16,7 +16,7 @@
 - 2026-12-26 業主定案：未綁定角色可先儲存其他欄位；Team UI 與 API 皆允許，執行時缺 binding 仍 fail closed。
 - 2026-12-26 Setup 手動憑證流程隔離 E2E 完成：`scripts/setup-manual-credentials-e2e.ts`（11 checks）新增／編輯／Team 選單／logout／自訂供應商；`scripts/model-settings-e2e.ts` 維持通過。
 - 2026-12-26 custom bot tombstone／生命週期完成（§12.9）：`core/runtime/bot-tombstone.ts`、registry tombstone loader、delete/rollback/audit、bot API 拒絕修改 deleted、同 slug 重建清除 marker；`tests/bot-tombstone.test.ts`。
-- 2026-12-26 Phase 4 Bot UI 第一切片完成（flag `?botUi=1` 預設關）：`ui/web/src/botUi.ts`、`BotChatRail.tsx`、BotRail per-bot roster、既有 bot conversation API、server-only history；legacy v2 預設不變；`tests/bot-ui-slice.test.ts` 13 tests。
+- 2026-12-26 Phase 4 Bot UI 第一／第二切片完成（flag `?botUi=1` 預設關）：per-bot roster、capability/模型來源、per-bot conversation、archived/reopen/delete UI、舊訊息分頁、chat 失敗重對帳；`tests/bot-ui-slice.test.ts` 17 tests；`scripts/bot-ui-e2e.ts` Playwright 11 checks PASS。
 
 ## 尚未完成／待驗收
 
@@ -31,7 +31,7 @@
 - A2A 需獨立 feature flag 與新一輪 staging／fresh review；不得在真實 cutover 後直接混入。
 
 ### Phase 4 Bot UI／Phase 5 退場
-- Phase 4 已完成第一切片（BotRail per-bot roster、capability/模型來源、per-bot conversation、flag `?botUi=1` 預設關）；尚未完成：proposal card/apply、orchestrator console、審批佇列、封存/刪除對話 UI、較舊訊息分頁、chat 失敗重抓 server history、Playwright K1–K5 視覺/API 對照。
+- Phase 4 已完成第一／第二切片；尚未完成：proposal card/apply、orchestrator console、審批佇列、完整 K1–K5 矩陣（offline_rules、無 vision、無 writeTarget、專案覆寫 UI 對照）、跳至最新/搜尋、復原已刪對話 UI、focus trap。
 - D8：`/api/harness/v2/*` 退場需 active-client 證明、用量觀察、in-flight 遷移與 reverse recovery；Phase 5 未做。
 - `bot_proposals` durable API／狀態機、`recordAssetJobCall` 完整 actor/journal/bot 整合仍未完成；custom bot tombstone／lifecycle 已完成。
 
@@ -45,7 +45,7 @@
 ## 驗證（2026-12-26）
 
 - `npm run typecheck` PASS；`npm run typecheck:web` PASS；`npm run build:web` PASS。
-- 全量 `npm test`：67 files / 737 tests PASS。
+- 全量 `npm test`：67 files / 741 tests PASS。
 - 所有測試使用 temp/mock；未新增真實 provider 付費呼叫。
 
 ## 真實環境現況（2026-12-26）
