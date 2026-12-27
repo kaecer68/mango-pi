@@ -78,6 +78,12 @@ import type {
   DurableCheckpointsResponse,
   DurableCheckpointsClearResponse,
 } from "../../../shared/types";
+import type {
+  BotChatResponseDto,
+  BotConversationDto,
+  BotMessageDto,
+  BotSnapshotView,
+} from "../../../shared/bot-types";
 
 export interface AssetDto {
   id: number;
@@ -413,6 +419,68 @@ export const api = {
       `/api/skills${qs({ tenant })}`,
     );
     return data.skills ?? [];
+  },
+
+  // ── Phase 4 bot roster / conversations（新 bot API；legacy v2 仍保留） ──
+
+  async getBots(tenant: string): Promise<BotSnapshotView[]> {
+    const data = await request<{ bots: BotSnapshotView[] }>(`/api/bots${qs({ tenant })}`);
+    return data.bots ?? [];
+  },
+
+  async listBotConversations(botId: string, tenant: string): Promise<BotConversationDto[]> {
+    const data = await request<{ conversations: BotConversationDto[] }>(
+      `/api/bots/${seg(botId)}/conversations${qs({ tenant })}`,
+    );
+    return data.conversations ?? [];
+  },
+
+  async createBotConversation(
+    botId: string,
+    payload: {
+      tenant: string;
+      scope_kind: "tenant" | "brand" | "campaign";
+      brand_id?: string;
+      campaign_id?: string;
+      title?: string;
+    },
+  ): Promise<BotConversationDto> {
+    const data = await request<{ conversation: BotConversationDto }>(
+      `/api/bots/${seg(botId)}/conversations`,
+      { method: "POST", body: JSON.stringify(payload) },
+    );
+    return data.conversation;
+  },
+
+  async getBotConversationMessages(
+    botId: string,
+    conversationId: string,
+    tenant: string,
+    limit = 100,
+  ): Promise<{ status: string; messages: BotMessageDto[] }> {
+    return request<{ status: string; messages: BotMessageDto[] }>(
+      `/api/bots/${seg(botId)}/conversations/${seg(conversationId)}/messages${qs({ tenant, limit })}`,
+    );
+  },
+
+  async botChat(
+    botId: string,
+    payload: {
+      tenant: string;
+      conversation_id: string;
+      message: string;
+      idempotency_key: string;
+      brand?: string;
+      campaign?: string;
+      stageId?: string;
+      mode?: string;
+      page?: string;
+    },
+  ): Promise<BotChatResponseDto> {
+    return request<BotChatResponseDto>(`/api/bots/${seg(botId)}/chat`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
   },
 
   async getSkill(name: string, tenant?: string): Promise<SkillDetail> {

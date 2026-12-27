@@ -223,3 +223,51 @@ export interface BotSnapshotView {
   /** 實際是否注入 chat responder runtime（responder_mode 必須與實際 chat 行為一致）。 */
   responder_configured: boolean;
 }
+
+/** Phase 4 UI 切片用：bot conversations / messages / chat 回應的最小 DTO（server 回應的超集子集）。 */
+export interface BotConversationDto {
+  conversation_id: string;
+  tenant_id: string;
+  bot_id: string;
+  scope_kind: string;
+  brand_id: string | null;
+  campaign_id: string | null;
+  title: string | null;
+  status: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BotMessageDto {
+  message_id: string;
+  conversation_id: string;
+  seq: number;
+  role: string;
+  content_text?: string | null;
+  content_json?: unknown;
+  created_at: string;
+}
+
+export interface BotChatResponseDto {
+  ok: true;
+  bot_id: string;
+  conversation_id: string;
+  request_id: string;
+  status: string;
+  responder_mode: "model" | "offline_rules";
+  message: {
+    message_id: string;
+    role: string;
+    content_text: string;
+    seq: number;
+    message_seq: number;
+    created_at: string;
+  };
+  tool_messages?: Array<{
+    message_id: string;
+    seq: number;
+    message_seq: number;
+    content_text?: string | null;
+    content_json?: unknown;
+  }>;
+}

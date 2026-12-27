@@ -1,0 +1,548 @@
+/**
+ * Phase 4 Bot UI 切片：右側 per-bot 對話工作區（server-only history）。
+ *
+ * - 只用既有 bot conversation API：GET/POST /api/bots/:botId/conversations、
+ *   GET .../messages、POST /api/bots/:botId/chat。
+ * - 對話的固定 scope 由建立時決定；/chat 不送 history（server 從 DB 讀）。
+ * - 預設不啟用：只在 UI flag（?botUi=1 或 localStorage mango.botUi=1）開啟時取代 legacy
+ *   HarnessChatRail；flag 關閉時完全維持舊 v2 畫面。
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent } from "react";
+import type { BotConversationDto, BotSnapshotView } from "../../../shared/bot-types";
+import { api } from "./api";
+import { useWorkspace } from "./WorkspaceContext";
+import { usePathname } from "./router";
+import { IClose, ISend } from "./icons3";
+import { safeDisplayText } from "./harnessRail";
+import {
+  botActionErrorMessage,
+  botChatReplyNote,
+  botConversationLabel,
+  buildBotChatTurnScope,
+  buildBotConversationScope,
+  buildBotRosterCard,
+  toUiBotMessages,
+  type BotChatUiMessage,
+} from "./botUi";
+
+function newIdempotencyKey(): string {
+  try {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      return `ui-${crypto.randomUUID()}`;
+    }
+  } catch {
+    // fall through
+  }
+  return `ui-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function BotChatRail() {
+  const pathname = usePathname();
+  const {
+    tenants,
+    campaigns,
+    selectedTenantId,
+    selectedBrandId,
+    selectedCampaignId,
+    selectedRoleRef,
+    selectedBotId,
+    bots,
+    botsLoading,
+    botsError,
+    setSelectedBotId,
+    refreshBots,
+    harnessDrawerOpen,
+    setHarnessDrawerOpen,
+    isNarrowViewport,
+  } = useWorkspace();
+
+  const [conversations, setConversations] = useState<BotConversationDto[]>([]);
+  const [convLoading, setConvLoading] = useState(false);
+  const [convError, setConvError] = useState<string | null>(null);
+  const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<BotChatUiMessage[]>([]);
+  const [messagesLoading, setMessagesLoading] = useState(false);
+  const [messagesError, setMessagesError] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const selectedConversationRef = useRef<string | null>(null);
+
+  const effectiveBotId = useMemo(() => {
+    if (selectedBotId && bots.some((bot) => bot.id === selectedBotId)) return selectedBotId;
+    if (selectedRoleRef) {
+      const fromRole = `role:${selectedRoleRef}`;
+      if (bots.some((bot) => bot.id === fromRole)) return fromRole;
+    }
+    return bots.find((bot) => bot.id === "workspace-assistant")?.id ?? bots[0]?.id ?? null;
+  }, [bots, selectedBotId, selectedRoleRef]);
+
+  const bot: BotSnapshotView | null = useMemo(
+    () => (effectiveBotId ? bots.find((item) => item.id === effectiveBotId) ?? null : null),
+    [bots, effectiveBotId],
+  );
+  const card = useMemo(() => (bot ? buildBotRosterCard(bot) : null), [bot]);
+
+  useEffect(() => {
+    if (effectiveBotId && selectedBotId !== effectiveBotId && bots.length > 0) {
+      setSelectedBotId(effectiveBotId);
+    }
+  }, [effectiveBotId, selectedBotId, bots.length, setSelectedBotId]);
+
+  const conversationNames = useMemo(() => {
+    const tenant = tenants.find((item) => item.tenant_id === selectedTenantId) ?? null;
+    const brand = tenant?.brands?.find((item) => item.brand_id === selectedBrandId) ?? null;
+    const campaign = campaigns.find((item) => item.campaign_id === selectedCampaignId) ?? null;
+    return {
+      brandName: brand?.display_name || brand?.name || brand?.brand_id || null,
+      campaignName: campaign?.name || campaign?.campaign_id || null,
+    };
+  }, [tenants, campaigns, selectedTenantId, selectedBrandId, selectedCampaignId]);
+
+  const conversationsKey =
+    selectedTenantId && effectiveBotId ? `${selectedTenantId}::${effectiveBotId}` : "";
+
+  const reloadConversations = useCallback(
+    async (preferId?: string | null) => {
+      if (!selectedTenantId || !effectiveBotId) return;
+      setConvLoading(true);
+      setConvError(null);
+      try {
+        const list = await api.listBotConversations(effectiveBotId, selectedTenantId);
+        setConversations(list);
+        setSelectedConversationId((prev) => {
+          const want = preferId ?? prev;
+          if (want && list.some((item) => item.conversation_id === want)) return want;
+          const open = list.find((item) => item.status === "open");
+          return open?.conversation_id ?? list[0]?.conversation_id ?? null;
+        });
+      } catch (error) {
+        setConvError(botActionErrorMessage(error));
+        setConversations([]);
+      } finally {
+        setConvLoading(false);
+      }
+    },
+    [selectedTenantId, effectiveBotId],
+  );
+
+  useEffect(() => {
+    setConversations([]);
+    setSelectedConversationId(null);
+    setMessages([]);
+    setConvError(null);
+    setMessagesError(null);
+    setSendError(null);
+    setDraft("");
+    if (!conversationsKey) return;
+    void reloadConversations();
+  }, [conversationsKey, reloadConversations]);
+
+  const selectedConversation =
+    conversations.find(
+      (item) =>
+        item.conversation_id === selectedConversationId &&
+        item.tenant_id === selectedTenantId &&
+        item.bot_id === effectiveBotId,
+    ) ?? null;
+  const activeConversationId = selectedConversation?.conversation_id ?? null;
+  useEffect(() => {
+    selectedConversationRef.current = activeConversationId;
+  }, [activeConversationId]);
+
+  useEffect(() => {
+    if (!selectedTenantId || !effectiveBotId || !activeConversationId) {
+      setMessages([]);
+      setMessagesLoading(false);
+      setMessagesError(null);
+      return;
+    }
+    let cancelled = false;
+    setMessagesLoading(true);
+    setMessagesError(null);
+    api
+      .getBotConversationMessages(effectiveBotId, activeConversationId, selectedTenantId, 100)
+      .then((data) => {
+        if (cancelled) return;
+        setMessages(toUiBotMessages(data.messages ?? []));
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setMessagesError(botActionErrorMessage(error));
+        setMessages([]);
+      })
+      .finally(() => {
+        if (!cancelled) setMessagesLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [conversationsKey, selectedTenantId, effectiveBotId, activeConversationId]);
+
+  useEffect(() => {
+    if (boxRef.current) boxRef.current.scrollTop = boxRef.current.scrollHeight;
+  }, [messages.length, busy, activeConversationId]);
+
+  useEffect(() => {
+    if (!isNarrowViewport || !harnessDrawerOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setHarnessDrawerOpen(false);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [isNarrowViewport, harnessDrawerOpen, setHarnessDrawerOpen]);
+
+  const createConversation = async () => {
+    if (!selectedTenantId || !bot || !card?.available) return;
+    setCreating(true);
+    setConvError(null);
+    try {
+      const campaignKnown = Boolean(selectedCampaignId) &&
+        campaigns.some((item) => item.campaign_id === selectedCampaignId);
+      const scope = buildBotConversationScope({
+        brandId: selectedBrandId,
+        campaignId: selectedCampaignId,
+        campaignKnown,
+      });
+      const created = await api.createBotConversation(bot.id, {
+        tenant: selectedTenantId,
+        ...scope,
+      });
+      setConversations((prev) => [
+        created,
+        ...prev.filter((item) => item.conversation_id !== created.conversation_id),
+      ]);
+      setSelectedConversationId(created.conversation_id);
+      setMessages([]);
+      setMessagesError(null);
+      setSendError(null);
+    } catch (error) {
+      setConvError(botActionErrorMessage(error));
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const sendDisabledReason = !bot
+    ? "尚未選擇 bot"
+    : !card?.available
+      ? card?.statusLabel ?? "此 bot 目前不可用"
+      : !card.chat.available
+        ? card.chat.missing[0] ?? "此 bot 目前沒有可用模型"
+        : !selectedConversation
+          ? "請先建立或選擇一個對話"
+          : selectedConversation.status !== "open"
+            ? "此對話已封存，只能閱讀；請建立新對話。"
+            : null;
+
+  const send = async () => {
+    const text = draft.trim();
+    if (
+      !text ||
+      !selectedTenantId ||
+      !bot ||
+      !card?.available ||
+      !selectedConversation ||
+      selectedConversation.status !== "open" ||
+      !card.chat.available ||
+      busy
+    ) {
+      return;
+    }
+    const conversationId = selectedConversation.conversation_id;
+    const tempUserId = `tmp-user-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setSendError(null);
+    setBusy(true);
+    setDraft("");
+    setMessages((prev) => [...prev, { id: tempUserId, role: "user", text }]);
+    try {
+      const response = await api.botChat(bot.id, {
+        tenant: selectedTenantId,
+        conversation_id: conversationId,
+        message: text,
+        idempotency_key: newIdempotencyKey(),
+        ...buildBotChatTurnScope(selectedConversation),
+        page: pathname,
+      });
+      const replyText = safeDisplayText(response.message?.content_text ?? "") || "（沒有回覆文字）";
+      const note = botChatReplyNote(response);
+      if (selectedConversationRef.current === conversationId) {
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: response.message?.message_id ?? `ai-${Date.now()}`,
+            role: "ai",
+            text: replyText,
+            ...(note ? { note } : {}),
+          },
+        ]);
+      }
+      try {
+        const data = await api.getBotConversationMessages(bot.id, conversationId, selectedTenantId, 100);
+        if (selectedConversationRef.current === conversationId) {
+          setMessages(toUiBotMessages(data.messages ?? []));
+        }
+      } catch {
+        // 回覆本身已成功；歷史重讀失敗時保留剛插入的回覆。
+      }
+    } catch (error) {
+      setMessages((prev) => prev.filter((item) => item.id !== tempUserId));
+      setDraft((current) => (current.trim() ? current : text));
+      setSendError(botActionErrorMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onInputKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
+    const composing = event.nativeEvent.isComposing || event.keyCode === 229;
+    if (composing) return;
+    event.preventDefault();
+    if (draft.trim() && !sendDisabledReason && !busy) void send();
+  };
+
+  const isDrawerOpen = isNarrowViewport && harnessDrawerOpen;
+
+  return (
+    <>
+      {isDrawerOpen && (
+        <div
+          className="harness-backdrop"
+          onClick={() => setHarnessDrawerOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+      <aside
+        className={`right-rail ${
+          isNarrowViewport ? (harnessDrawerOpen ? "drawer-open" : "drawer-closed") : ""
+        }`}
+        id="harnessRail"
+        role={isDrawerOpen ? "dialog" : undefined}
+        aria-modal={isDrawerOpen ? true : undefined}
+        aria-label={isDrawerOpen ? "Bot 對話工作區" : undefined}
+        aria-hidden={isNarrowViewport && !harnessDrawerOpen ? true : undefined}
+      >
+        <div className="chat-head">
+          <div className="between">
+            <strong style={{ fontSize: 13.5 }}>AI 工作區 · Bot 對話</strong>
+            <button
+              type="button"
+              className="icon-only"
+              onClick={() => {
+                if (isNarrowViewport) setHarnessDrawerOpen(false);
+                else window.dispatchEvent(new CustomEvent("mango-toggle-right"));
+              }}
+              title={isNarrowViewport ? "關閉 AI 工作區" : "收合 AI 工作區 (⌘J)"}
+              aria-label={isNarrowViewport ? "關閉 AI 工作區" : "收合 AI 工作區"}
+            >
+              <IClose width={13} height={13} />
+            </button>
+          </div>
+
+          {botsLoading && <div className="harness-card harness-loading">正在載入 bot 名冊…</div>}
+          {botsError && (
+            <div className="banner banner-red" role="alert">
+              <span>{botsError}</span>
+              <button type="button" className="btn btn-sm" onClick={() => void refreshBots()}>重試</button>
+            </div>
+          )}
+          {!botsLoading && !botsError && !selectedTenantId && (
+            <div className="harness-card">請先在上方選擇客戶。</div>
+          )}
+          {!botsLoading && !botsError && selectedTenantId && !bot && (
+            <div className="harness-card">找不到可用的 bot。</div>
+          )}
+          {card && (
+            <div className="harness-card bot-roster-card" data-bot-roster="true">
+              <div className="between">
+                <strong style={{ fontSize: 13.5 }}>{card.name}</strong>
+                <span className="pill">{card.kindLabel}</span>
+              </div>
+              {card.description && <div className="tiny">{card.description}</div>}
+              <div className="harness-row">
+                <span className="harness-k">狀態</span>
+                <span className="harness-v">{card.statusLabel}</span>
+              </div>
+              <div className="harness-row">
+                <span className="harness-k">對話模型</span>
+                <span className="harness-v">{card.chat.summary}</span>
+              </div>
+              {card.execute && (
+                <div className="harness-row">
+                  <span className="harness-k">執行模型</span>
+                  <span className="harness-v">{card.execute.summary}</span>
+                </div>
+              )}
+              {card.review && (
+                <div className="harness-row">
+                  <span className="harness-k">審查模型</span>
+                  <span className="harness-v">{card.review.summary}</span>
+                </div>
+              )}
+              <div className="harness-row">
+                <span className="harness-k">能做</span>
+                <span className="harness-v">
+                  {card.canDo.length > 0 ? card.canDo.join("、") : "尚無可用的提案能力"}
+                </span>
+              </div>
+              <div className="harness-row">
+                <span className="harness-k">不能做</span>
+                <span className="harness-v">
+                  {card.cannotDo.length > 0 ? card.cannotDo.join("、") : "沒有額外限制"}
+                </span>
+              </div>
+              <div className="harness-row">
+                <span className="harness-k">缺什麼</span>
+                <span className="harness-v">
+                  {card.missing.length > 0 ? card.missing.join(" ") : "目前沒有缺少的項目。"}
+                </span>
+              </div>
+              {card.notes.length > 0 && (
+                <div className="harness-scope-note">{card.notes.join(" ")}</div>
+              )}
+              <details className="harness-details">
+                <summary>進階診斷</summary>
+                <div className="tiny">回覆方式：{card.responderLabel}</div>
+                {card.advanced.modelLines.map((line) => (
+                  <div className="tiny" key={line}>{line}</div>
+                ))}
+                {card.advanced.reasonCodes.length > 0 && (
+                  <div className="tiny">狀態代碼：{card.advanced.reasonCodes.join("、")}</div>
+                )}
+                {card.advanced.capabilities.length > 0 && (
+                  <div className="tiny">能力代碼：{card.advanced.capabilities.join("、")}</div>
+                )}
+              </details>
+            </div>
+          )}
+
+          <div className="bot-conv-bar">
+            {conversations.length > 0 ? (
+              <select
+                aria-label="選擇 bot 對話"
+                value={activeConversationId ?? ""}
+                onChange={(event) => setSelectedConversationId(event.target.value || null)}
+                disabled={convLoading || busy}
+              >
+                {conversations.map((conversation) => (
+                  <option key={conversation.conversation_id} value={conversation.conversation_id}>
+                    {botConversationLabel(conversation, conversationNames)}
+                    {conversation.status !== "open" ? "（已封存）" : ""}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="tiny">{convLoading ? "正在讀取對話…" : "尚未建立對話"}</span>
+            )}
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void createConversation()}
+              disabled={creating || convLoading || !bot || !card?.available}
+              title={!card?.available ? "此 bot 目前不可用，無法建立對話" : "以此 bot 與目前範圍建立新對話"}
+            >
+              {creating ? "建立中…" : "新對話"}
+            </button>
+          </div>
+          {convError && (
+            <div className="banner banner-red" role="alert">
+              <span>{convError}</span>
+            </div>
+          )}
+        </div>
+
+        <div className="chat-messages" ref={boxRef} aria-live="polite" aria-relevant="additions text">
+          <div className="sr-only" aria-live="polite">{busy ? "Bot 正在回覆…" : ""}</div>
+          {convLoading && messages.length === 0 && (
+            <div className="msg ai" aria-busy="true">
+              <div className="msg-label">{card?.name ?? "Bot"}</div>
+              <div>正在讀取對話列表…</div>
+            </div>
+          )}
+          {messagesLoading && (
+            <div className="msg ai" aria-busy="true">
+              <div className="msg-label">{card?.name ?? "Bot"}</div>
+              <div>正在讀取對話紀錄…</div>
+            </div>
+          )}
+          {messagesError && (
+            <div className="banner banner-red" role="alert">
+              <span>{messagesError}</span>
+            </div>
+          )}
+          {!convLoading && !messagesLoading && !messagesError && !activeConversationId && card && (
+            <div className="msg ai">
+              <div className="msg-label">{card.name}</div>
+              <div>
+                {card.chat.available
+                  ? `我是「${card.name}」。按「新對話」開始；對話會保存在伺服器，且固定綁定建立時的範圍。`
+                  : `我是「${card.name}」。${card.chat.missing[0] ?? "目前沒有可用模型。"}`}
+              </div>
+            </div>
+          )}
+          {messages.map((message) => (
+            <div className={`msg ${message.role === "user" ? "user" : "ai"}`} key={message.id}>
+              <div className="msg-label">
+                {message.role === "user" ? "你" : message.role === "note" ? "系統" : card?.name ?? "Bot"}
+              </div>
+              <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{message.text}</div>
+              {message.note && <div className="tiny msg-note">{message.note}</div>}
+            </div>
+          ))}
+          {busy && (
+            <div className="msg ai" aria-busy="true">
+              <div className="msg-label">{card?.name ?? "Bot"}</div>
+              <div>正在回覆…</div>
+            </div>
+          )}
+          {sendError && (
+            <div className="banner banner-red" role="alert">
+              <span>{sendError}</span>
+            </div>
+          )}
+        </div>
+
+        <div className="chat-input-wrap">
+          <div className="chat-input-box">
+            <textarea
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              placeholder={
+                sendDisabledReason ?? `輸入給「${card?.name ?? "Bot"}」的訊息…（⌘/Ctrl+Enter 送出）`
+              }
+              aria-label={`輸入給 ${card?.name ?? "bot"} 的訊息`}
+              onKeyDown={onInputKeyDown}
+              disabled={Boolean(sendDisabledReason) || busy}
+              rows={2}
+            />
+            <div className="chat-input-footer">
+              <span className="tiny" title={sendDisabledReason ?? undefined}>
+                {sendDisabledReason ??
+                  (card?.offlineOnly ? "離線規則回覆；不呼叫模型" : "對話由伺服器保存")}
+              </span>
+              <button
+                type="button"
+                className="btn btn-grad chat-send-btn"
+                onClick={() => void send()}
+                disabled={Boolean(sendDisabledReason) || busy || !draft.trim()}
+                aria-busy={busy}
+                title="送出 (⌘/Ctrl+Enter)"
+                aria-label="送出訊息"
+              >
+                <ISend width={14} height={14} />
+              </button>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </>
+  );
+}

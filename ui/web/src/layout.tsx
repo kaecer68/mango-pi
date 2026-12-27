@@ -4,6 +4,7 @@ import { useWorkspace } from "./WorkspaceContext";
 import { TopBar } from "./TopBar";
 import { BotRail } from "./BotRail";
 import { HarnessChatRail } from "./HarnessChatRail";
+import { BotChatRail } from "./BotChatRail";
 import { CenterTopBar } from "./components/CenterTopBar";
 
 export function AppShell({ children }: { children: ReactNode }) {
@@ -15,6 +16,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     harnessDrawerOpen,
     setHarnessDrawerOpen,
     isNarrowViewport,
+    botUiEnabled,
   } = useWorkspace();
 
   useEffect(() => {
@@ -61,7 +63,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <CenterTopBar />
           {children}
         </main>
-        <HarnessChatRail />
+        {botUiEnabled ? <BotChatRail /> : <HarnessChatRail />}
       </div>
     </div>
   );

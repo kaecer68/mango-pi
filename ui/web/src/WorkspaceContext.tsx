@@ -14,7 +14,9 @@ import type {
   SkillSummary,
   TenantSummary,
 } from "../../../shared/types";
+import type { BotSnapshotView } from "../../../shared/bot-types";
 import { api } from "./api";
+import { botUiFlagPreferenceFromSearch, resolveBotUiEnabled } from "./botUi";
 import { matchCampaignRoute, usePathname } from "./router";
 import { resolvePageKeyFromPathname } from "../../../shared/harness-scope";
 import { roleStageId } from "./roleMeta";
@@ -25,6 +27,12 @@ interface WorkspaceContextValue {
   campaigns: CampaignSummary[];
   roles: RoleSummary[];
   skills: SkillSummary[];
+  /** Phase 4 UI flag（?botUi=1 或 localStorage mango.botUi=1；預設 false＝legacy v2 畫面）。 */
+  botUiEnabled: boolean;
+  bots: BotSnapshotView[];
+  botsLoading: boolean;
+  botsError: string | null;
+  selectedBotId: string | null;
   brandDetail: BrandDetail | null;
   selectedTenantId: string;
   selectedBrandId: string;
@@ -65,10 +73,12 @@ interface WorkspaceContextValue {
   setSelectedAssetId: (id: string | null) => void;
   setSelectedAssetTarget: (target: { brandId: string; campaignId: string } | null) => void;
   setSelectedRoleRef: (ref: string | null) => void;
+  setSelectedBotId: (id: string | null) => void;
   setSelectedStageId: (id: string) => void;
   refreshAll: () => Promise<void>;
   refreshCampaigns: () => Promise<void>;
   refreshRoles: () => Promise<void>;
+  refreshBots: () => Promise<void>;
   refreshBrand: () => Promise<void>;
   refreshSkills: () => Promise<void>;
   bumpDataVersion: () => void;
@@ -76,12 +86,38 @@ interface WorkspaceContextValue {
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
 
+function readInitialBotUiEnabled(): boolean {
+  if (typeof window === "undefined") return false;
+  let stored: string | null = null;
+  try {
+    stored = window.localStorage.getItem("mango.botUi");
+  } catch {
+    stored = null;
+  }
+  const enabled = resolveBotUiEnabled(window.location.search, stored);
+  const preference = botUiFlagPreferenceFromSearch(window.location.search);
+  if (preference) {
+    try {
+      if (preference === "1") window.localStorage.setItem("mango.botUi", "1");
+      else window.localStorage.removeItem("mango.botUi");
+    } catch {
+      // storage 不可用時仍以本次 query 為準。
+    }
+  }
+  return enabled;
+}
+
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const [tenants, setTenants] = useState<TenantSummary[]>([]);
   const [campaigns, setCampaigns] = useState<CampaignSummary[]>([]);
   const [roles, setRoles] = useState<RoleSummary[]>([]);
   const [skills, setSkills] = useState<SkillSummary[]>([]);
+  const [botUiEnabled] = useState(readInitialBotUiEnabled);
+  const [bots, setBots] = useState<BotSnapshotView[]>([]);
+  const [botsLoading, setBotsLoadingState] = useState(false);
+  const [botsError, setBotsError] = useState<string | null>(null);
+  const [selectedBotId, setSelectedBotIdState] = useState<string | null>("workspace-assistant");
   const [brandDetail, setBrandDetail] = useState<BrandDetail | null>(null);
   const [selectedTenantId, setSelectedTenantIdState] = useState("");
   const [selectedBrandId, setSelectedBrandIdState] = useState("");
@@ -169,6 +205,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setSelectedAssetIdState(null);
     setSelectedAssetTargetState(null);
     setSelectedRoleRefState(null);
+    setSelectedBotIdState("workspace-assistant");
     setHarnessIntent((prev) => ({ ...prev, roleIntent: null }));
   }, []);
   const setSelectedBrandId = useCallback((id: string) => {
@@ -186,6 +223,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       if (!sameTarget) {
         setSelectedCampaignIdState("");
         setSelectedRoleRefState(null);
+        setSelectedBotIdState("workspace-assistant");
         setHarnessIntent((prev) => ({ ...prev, roleIntent: null }));
       }
     },
@@ -242,6 +280,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const setSelectedRoleRef = useCallback(
     (ref: string | null) => {
       setSelectedRoleRefState(ref);
+      setSelectedBotIdState((prev) => {
+        if (ref) return `role:${ref}`;
+        if (prev && prev.startsWith("role:")) return "workspace-assistant";
+        return prev;
+      });
       if (!pageKey) return;
       if (pageKey === "verify" || pageKey === "campaign") {
         if (!ref) {
@@ -273,6 +316,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     },
     [pageKey, roles, selectedStageId],
   );
+
+  const setSelectedBotId = useCallback((id: string | null) => {
+    setSelectedBotIdState(id);
+  }, []);
 
   const setSelectedStageId = useCallback(
     (id: string) => {
@@ -388,6 +435,35 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     void loadRoles();
   }, [loadRoles, dataVersion]);
 
+  const loadBots = useCallback(async () => {
+    if (!botUiEnabled || !selectedTenantId) {
+      setBots([]);
+      setBotsLoadingState(false);
+      setBotsError(null);
+      return;
+    }
+    setBotsLoadingState(true);
+    setBotsError(null);
+    try {
+      const list = await api.getBots(selectedTenantId);
+      setBots(list);
+      setSelectedBotIdState((prev) => {
+        if (prev && list.some((bot) => bot.id === prev)) return prev;
+        if (list.some((bot) => bot.id === "workspace-assistant")) return "workspace-assistant";
+        return list[0]?.id ?? prev;
+      });
+    } catch (caught) {
+      setBotsError(caught instanceof Error ? caught.message : String(caught));
+      setBots([]);
+    } finally {
+      setBotsLoadingState(false);
+    }
+  }, [botUiEnabled, selectedTenantId]);
+
+  useEffect(() => {
+    if (botUiEnabled) void loadBots();
+  }, [botUiEnabled, loadBots, dataVersion]);
+
   const loadSkills = useCallback(async () => {
     try {
       const list = await api.getSkills(selectedTenantId || undefined);
@@ -449,6 +525,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       campaigns,
       roles,
       skills,
+      botUiEnabled,
+      bots,
+      botsLoading,
+      botsError,
+      selectedBotId,
       brandDetail,
       selectedTenantId,
       selectedBrandId,
@@ -484,10 +565,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setSelectedTarget,
       setSelectedWorkflowId,
       setSelectedRoleRef,
+      setSelectedBotId,
       setSelectedStageId,
       refreshAll,
       refreshCampaigns: loadCampaigns,
       refreshRoles: loadRoles,
+      refreshBots: loadBots,
       refreshBrand: loadBrand,
       refreshSkills: loadSkills,
       bumpDataVersion,
@@ -497,6 +580,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     campaigns,
     roles,
     skills,
+    botUiEnabled,
+    bots,
+    botsLoading,
+    botsError,
+    selectedBotId,
     brandDetail,
     selectedTenantId,
     selectedBrandId,
@@ -523,8 +611,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     error,
     loadCampaigns,
     loadRoles,
+    loadBots,
     loadBrand,
     loadSkills,
+    setSelectedBotId,
     bumpDataVersion,
   ]);
 
