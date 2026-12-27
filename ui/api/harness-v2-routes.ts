@@ -68,7 +68,7 @@ import {
   computeBotProposalConfirmationDigest,
   type BotProposalExecutionSnapshot,
 } from "../../core/runtime/bot-proposals";
-import { isBotRouterEnabled } from "../../shared/feature-flags";
+import { isBotRouterEnabled, isA2AEnabled } from "../../shared/feature-flags";
 import type { BotModelResolution } from "../../shared/bot-types";
 import {
   BotRouterError,
@@ -83,7 +83,9 @@ import {
 } from "../../core/runtime/bot-router-context";
 import { HarnessResponderError } from "../../core/runtime/harness-responder";
 import type { HarnessV2BotView } from "../../shared/types";
-import type { A2APurpose, A2ARecipientSnapshot } from "../../shared/a2a-types";
+import type { A2ADispatchPayload, A2APurpose, A2ARecipientSnapshot } from "../../shared/a2a-types";
+import { validateA2ADispatchPayload, validateA2ADispatchTarget } from "../../core/runtime/a2a-contracts";
+import { computeA2ADispatchIdempotencyDigest } from "../../core/runtime/a2a-digest";
 import { normalizeModelBinding } from "../../shared/model-binding";
 import { loadEffectivePipeline, loadEffectiveRoleProfile } from "../../core/engine/override-resolver";
 import { CatalogDb } from "../../core/db/catalog-db";
@@ -594,12 +596,15 @@ function profileSummaries(
 function resolveScopeForRequest(
   deps: ApiDeps,
   input: HarnessScopeInput,
+  actorClass?: "orchestrator" | "role" | "workspace" | "workspace-assistant" | "legacy_workspace",
 ): { scope: ResolvedHarnessScope; facts: GatheredFacts } {
   const facts = gatherScopeFacts(deps, input);
   const roleRef = input.roleIntent?.trim() ?? facts.stage?.role ?? null;
   const scope = resolveHarnessScope(input, facts, {
     roleIsChecker: roleRef ? roleRef.startsWith("reviewers/") : false,
     configDefaultModelAlias: configDefaultModelAlias(deps),
+    a2aEnabled: isA2AEnabled(deps),
+    ...(actorClass ? { actorClass } : {}),
   });
   return { scope, facts };
 }
@@ -855,7 +860,11 @@ function prepareBotRouterRequest(
   }
   let resolved: ReturnType<typeof resolveScopeForRequest>;
   try {
-    resolved = resolveScopeForRequest(deps, input);
+    resolved = resolveScopeForRequest(
+      deps,
+      input,
+      target.bot.kind === "orchestrator" ? "orchestrator" : undefined,
+    );
   } catch (error) {
     if (error instanceof ScopeResolutionError) {
       throw apiError(error.statusCode, error.message, error.code);
@@ -1331,6 +1340,7 @@ const PAYLOAD_KEYS: Record<HarnessProposalKind, readonly string[]> = {
   install_skill: ["slug", "skill_md"],
   update_assistant_model: ["provider", "model", "thinking", "max_tokens", "expected_sha256"],
   update_role_model_binding: ["provider", "model", "thinking", "max_tokens", "expected_sha256"],
+  dispatch_a2a_task: ["to_bot_id", "source_scope", "write_target", "handoff_brief", "requested_tools", "requested_proposal_kinds", "output_contract", "artifact_grants", "purpose", "budget", "ttl_sec", "parent_task_id", "expected_sha256"],
   revise_asset: ["asset_id", "version_id", "expected_sha256", "instructions", "adapter_id", "model", "width", "height", "cost_cap_usd", "currency"],
   regenerate_asset: ["asset_id", "version_id", "expected_sha256", "generator_spec", "adapter_id", "model", "width", "height", "variant_count", "max_generation_calls", "max_qa_calls", "cost_cap_usd", "currency"],
   create_asset_variant: ["asset_id", "version_id", "expected_sha256", "aspect_ratio", "width", "height", "instructions", "adapter_id", "model", "cost_cap_usd", "currency"],
@@ -1455,6 +1465,13 @@ function validateKindPayload(kind: HarnessProposalKind, payload: Record<string, 
       }
       return;
     }
+    case "dispatch_a2a_task": {
+      const contract = validateA2ADispatchPayload(payload);
+      if (!contract.ok) {
+        throw apiError(400, contract.issue.message, contract.issue.code);
+      }
+      return;
+    }
     case "install_skill": {
       const slug = pickString(payload.slug);
       if (!slug) throw apiError(400, "install_skill 需要 slug", "INVALID_BODY");
@@ -1498,7 +1515,21 @@ function buildTargetForScope(
   scope: ResolvedHarnessScope,
   kind: HarnessProposalKind,
   payload: Record<string, unknown>,
+  actor?: BotRouterActor | null,
 ): HarnessProposalTargetV2 {
+  if (kind === "dispatch_a2a_task") {
+    if (!actor || actor.actor_class !== "orchestrator") {
+      throw apiError(403, "dispatch_a2a_task 只能由 orchestrator 提出", "PROPOSAL_NOT_ALLOWED");
+    }
+    const toBotId = pickString(payload.to_bot_id);
+    if (!toBotId) throw apiError(400, "dispatch_a2a_task 需要 to_bot_id", "INVALID_BODY");
+    return {
+      kind: "a2a_task",
+      tenant: scope.tenant,
+      fromBotId: "orchestrator",
+      toBotId,
+    };
+  }
   if (kind === "update_assistant_model") {
     return { kind: "assistant_model" };
   }
@@ -1692,6 +1723,18 @@ function buildConfirmation(
       type: "full_content",
       targetLabel: `tenant=${target.tenant} / role=${target.roleId} / slug=${target.slug} → ${target.skillPath}`,
       after: pickString(payload.skill_md) ?? "",
+    };
+  }
+  if (target.kind === "a2a_task") {
+    return {
+      type: "json_preview",
+      targetLabel: `分派 A2A 任務：${target.fromBotId} → ${target.toBotId}`,
+      afterJson: {
+        to_bot_id: target.toBotId,
+        purpose: payload.purpose,
+        handoff_brief: payload.handoff_brief,
+        output_contract: payload.output_contract,
+      },
     };
   }
   const campaignDir = campaignDirOf(deps, target.tenant, target.brand, target.campaignId);
@@ -2093,6 +2136,9 @@ async function executeProposal(
     );
   }
   const cutoverActive = isBotCutoverActive(deps.tenantsRoot);
+  if (target.kind === "a2a_task") {
+    throw apiError(501, "A2A dispatch apply 尚未接線", "A2A_APPLY_NOT_IMPLEMENTED");
+  }
 
   if (target.kind === "assistant_model") {
     const binding = normalizeModelBinding({
@@ -3703,6 +3749,7 @@ function resolveDurableProposalContext(
   deps: ApiDeps,
   scope: ResolvedHarnessScope,
   actor?: BotRouterActor | null,
+  purpose: "chat" | "execute" | "review" | "a2a_summary" = "chat",
 ): DurableProposalContext | null {
   try {
     const tenantDir = path.join(deps.tenantsRoot, scope.tenant);
@@ -3712,7 +3759,7 @@ function resolveDurableProposalContext(
     const resolution = resolveBotModel({
       tenant: scope.tenant,
       botId,
-      purpose: "chat",
+      purpose,
       registryDir: deps.registryDir,
       tenantDir,
       providerOptions: providerCenterOptionsFor(deps),
@@ -3727,7 +3774,7 @@ function resolveDurableProposalContext(
       tenant: scope.tenant,
       bot_id: botId,
       role_ref: entry.bot.role_ref,
-      purpose: "chat",
+      purpose,
       scope: {
         brand: scope.brand,
         campaign: scope.campaignId,
@@ -3759,8 +3806,10 @@ function persistDurableProposal(
   route: AssistantResolvedRoute,
   proposal: HarnessProposalV2,
   actor?: BotRouterActor | null,
+  recipientSnapshot?: A2ARecipientSnapshot,
 ): boolean {
-  const context = resolveDurableProposalContext(deps, scope, actor);
+  const purpose = proposal.kind === "dispatch_a2a_task" ? "a2a_summary" : "chat";
+  const context = resolveDurableProposalContext(deps, scope, actor, purpose);
   if (!context) return false;
   const tenantDir = path.join(deps.tenantsRoot, scope.tenant);
   try {
@@ -3775,18 +3824,28 @@ function persistDurableProposal(
         workflow_id: scope.workflowId,
         legacy_workspace: actor?.actor_class === "legacy_workspace",
       };
-      const idempotencyDigest = sha256Text(
-        canonicalJson({
-          digest_version: "idem-v1",
-          tenant: scope.tenant,
-          kind: proposal.kind,
-          bot_id: context.botId,
-          scope_key: scope.scopeKey,
-          target: proposal.target,
-          payload: proposal.payload,
-          purpose: "chat",
-        }),
-      );
+      const idempotencyDigest =
+        proposal.kind === "dispatch_a2a_task"
+          ? (() => {
+              const contract = validateA2ADispatchPayload(proposal.payload);
+              if (!contract.ok) throw new Error(contract.issue.message);
+              return computeA2ADispatchIdempotencyDigest({
+                tenant: scope.tenant,
+                payload: contract.value,
+              });
+            })()
+          : sha256Text(
+              canonicalJson({
+                digest_version: "idem-v1",
+                tenant: scope.tenant,
+                kind: proposal.kind,
+                bot_id: context.botId,
+                scope_key: scope.scopeKey,
+                target: proposal.target,
+                payload: proposal.payload,
+                purpose: "chat",
+              }),
+            );
       const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
       insertBotProposal(db.db, {
         proposal_id: proposal.proposalId,
@@ -3811,6 +3870,19 @@ function persistDurableProposal(
         idempotency_digest: idempotencyDigest,
         idempotency_key: proposal.proposalId,
         expires_at: expiresAt,
+        ...(recipientSnapshot
+          ? {
+              to_bot_id: recipientSnapshot.to_bot_id,
+              to_bot_digest: recipientSnapshot.to_bot_digest,
+              to_resolved_model_digest: recipientSnapshot.to_resolved_model_digest,
+              recipient_route_fingerprint: recipientSnapshot.recipient_route_fingerprint,
+              recipient_policy_digest: recipientSnapshot.recipient_policy_digest,
+              recipient_role_execution_context_digest:
+                recipientSnapshot.recipient_role_execution_context_digest,
+              recipient_profile_id: recipientSnapshot.recipient_profile_id,
+              recipient_profile_revision: recipientSnapshot.recipient_profile_revision,
+            }
+          : {}),
       });
       return true;
     } finally {
@@ -4029,7 +4101,34 @@ function tryBuildProposalInner(
   const payload = normalizeResponderPayload(kind, raw);
   try {
     validateKindPayload(kind, payload);
-    const target = buildTargetForScope(scope, kind, payload);
+    const target = buildTargetForScope(scope, kind, payload, actor);
+    let recipientSnapshot: A2ARecipientSnapshot | undefined;
+    if (kind === "dispatch_a2a_task") {
+      const contract = validateA2ADispatchPayload(payload);
+      if (!contract.ok) throw apiError(400, contract.issue.message, contract.issue.code);
+      if (!actor || actor.actor_class !== "orchestrator") {
+        throw apiError(403, "dispatch_a2a_task 只能由 orchestrator 提出", "PROPOSAL_NOT_ALLOWED");
+      }
+      const targetCheck = validateA2ADispatchTarget({
+        payload: contract.value,
+        senderBotId: actor.bot_id,
+        tenant: scope.tenant,
+        registryDir: deps.registryDir,
+        tenantDir: path.join(deps.tenantsRoot, scope.tenant),
+      });
+      if (!targetCheck.ok) {
+        throw apiError(409, targetCheck.issue.message, targetCheck.issue.code);
+      }
+      recipientSnapshot = resolveA2ARecipientSnapshot({
+        deps,
+        tenant: scope.tenant,
+        toBotId: contract.value.to_bot_id,
+        purpose: contract.value.purpose,
+        sourceScope: contract.value.source_scope,
+        writeTarget: contract.value.write_target,
+        fromBotId: actor.bot_id,
+      });
+    }
     if (kind === "update_assistant_model") {
       payload.expected_sha256 = isBotCutoverActive(deps.tenantsRoot)
         ? readBotStoreOverrideSha(path.join(deps.tenantsRoot, scope.tenant), "workspace-assistant")
@@ -4075,7 +4174,7 @@ function tryBuildProposalInner(
       confirmation,
       requiresDurable: Boolean(actor),
     }, deps.tenantsRoot);
-    if (actor && !persistDurableProposal(deps, scope, route, proposal, actor)) {
+    if (actor && !persistDurableProposal(deps, scope, route, proposal, actor, recipientSnapshot)) {
       pendingProposals.delete(proposalId);
       unregisterLegacyPendingProposal(deps.tenantsRoot, proposalId);
       return { ok: false, reason: "durable proposal 寫入失敗，請重試" };

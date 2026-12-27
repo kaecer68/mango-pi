@@ -981,8 +981,9 @@ function applyBotUnconditionalRule(
     case "orchestrator_no_mutation": {
       const isOrchestrator = bot.actor_class === "orchestrator";
       if (isOrchestrator && state.proposals.length > 0) {
-        const removed = [...state.proposals];
-        state.proposals.splice(0, state.proposals.length);
+        const kept = state.proposals.filter((kind) => kind === "dispatch_a2a_task");
+        const removed = state.proposals.filter((kind) => kind !== "dispatch_a2a_task");
+        state.proposals.splice(0, state.proposals.length, ...kept);
         for (const kind of removed) {
           state.denied.push({ capability: kind, reason: "orchestrator_no_mutation" });
         }

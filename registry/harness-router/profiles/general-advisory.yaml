@@ -8,7 +8,8 @@ modules:
   - safe-advisory
 skills: []
 tools: []
-proposal_kinds: []
+proposal_kinds:
+  - dispatch_a2a_task
 prompt_modules:
   - base-assistant
   - scope-boundary
