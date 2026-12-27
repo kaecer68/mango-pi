@@ -5,12 +5,15 @@
  * 驗證後 canonical 排序去重；artifact_grants canonical 排序去重。
  */
 import { isValidBotId } from "./bot-id";
+import { loadBotEntry } from "./bot-registry";
+import type { LoadedBot } from "../../shared/bot-types";
 import { HARNESS_PROPOSAL_KINDS, HARNESS_TOOL_IDS } from "../../shared/harness-scope";
 import {
   A2A_ARTIFACT_KINDS,
   A2A_OUTPUT_CONTRACT_KINDS,
   A2A_PURPOSES,
   type A2AArtifactGrant,
+  type A2AContractIssue,
   type A2AContractResult,
   type A2ADispatchPayload,
   type A2AOutputContractKind,
@@ -44,7 +47,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function fail(code: string, message: string): A2AContractResult<never> {
+function fail(code: string, message: string): { ok: false; issue: A2AContractIssue } {
   return { ok: false, issue: { code, message } };
 }
 
@@ -224,5 +227,69 @@ export function validateA2ADispatchPayload(
       parent_task_id: parentTaskId,
       expected_sha256: expectedSha,
     },
+  };
+}
+
+
+export interface A2ATargetValidationInput {
+  payload: A2ADispatchPayload;
+  senderBotId: string;
+  tenant: string;
+  registryDir: string;
+  tenantDir?: string;
+  parentHop?: number;
+  visitedBots?: readonly string[];
+}
+
+export type A2ATargetValidationResult =
+  | { ok: true; sender: LoadedBot; recipient: LoadedBot; hop: number; visitedBots: string[] }
+  | { ok: false; issue: A2AContractIssue };
+
+export function validateA2ADispatchTarget(
+  input: A2ATargetValidationInput,
+): A2ATargetValidationResult {
+  const { payload } = input;
+  const sourceTenant = payload.source_scope?.tenant;
+  if (typeof sourceTenant === "string" && sourceTenant !== input.tenant) {
+    return fail("A2A_CROSS_TENANT", "source_scope.tenant 必須與目前 tenant 相同");
+  }
+  if (payload.to_bot_id === input.senderBotId) {
+    return fail("A2A_LOOP_DETECTED", "sender 不可分派給自己");
+  }
+  const opts = {
+    registryDir: input.registryDir,
+    ...(input.tenantDir ? { tenantDir: input.tenantDir } : {}),
+  };
+  const senderEntry = loadBotEntry({ ...opts, botId: input.senderBotId });
+  if (!senderEntry || !senderEntry.available || senderEntry.bot.status !== "active") {
+    return fail("A2A_SENDER_NOT_AVAILABLE", "sender 不存在或目前不可用");
+  }
+  const recipientEntry = loadBotEntry({ ...opts, botId: payload.to_bot_id });
+  if (!recipientEntry || !recipientEntry.available || recipientEntry.bot.status !== "active") {
+    return fail("A2A_RECIPIENT_NOT_ALLOWED", "recipient 不存在、不可用或已停用");
+  }
+  const sender = senderEntry.bot;
+  const recipient = recipientEntry.bot;
+  const visited = [...(input.visitedBots ?? [])];
+  if (visited.includes(recipient.id)) {
+    return fail("A2A_LOOP_DETECTED", "recipient 已在 visited_bots 中，拒絕迴圈");
+  }
+  const hop = (input.parentHop ?? 0) + 1;
+  const maxHops = sender.config.a2a.inbox.max_hops;
+  if (hop > maxHops) {
+    return fail("A2A_HOP_LIMIT_EXCEEDED", `hop ${hop} 超過 max_hops ${maxHops}`);
+  }
+  if (!sender.config.a2a.outbox.allow.includes(recipient.id)) {
+    return fail("A2A_RECIPIENT_NOT_ALLOWED", "sender outbox.allow 不含此 recipient");
+  }
+  if (!recipient.config.a2a.inbox.allow.includes(sender.id)) {
+    return fail("A2A_RECIPIENT_NOT_ALLOWED", "recipient inbox.allow 不含此 sender");
+  }
+  return {
+    ok: true,
+    sender,
+    recipient,
+    hop,
+    visitedBots: [...visited, recipient.id],
   };
 }
