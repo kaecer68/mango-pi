@@ -59,6 +59,7 @@ export function ModelBindingPicker({
   const suggested = [...new Set(suggestedCapabilities)].filter(Boolean);
   const requiredDetails = capabilityDetails(required);
   const suggestedDetails = capabilityDetails(suggested);
+  const multimodalOnly = required.includes("vision");
   const partitioned = partitionByRequiredCapabilities(options, required);
   const groups = groupModelOptions(partitioned.selectable);
   const currentInList = partitioned.selectable.some(
@@ -119,9 +120,9 @@ export function ModelBindingPicker({
 
   return (
     <div className="model-picker model-picker-compact" data-testid={`${prefix}-picker`}>
-      {(requiredDetails.length > 0 || suggestedDetails.length > 0 || hint) && (
+      {((requiredDetails.length > 0 && !multimodalOnly) || suggestedDetails.length > 0 || hint) && (
         <div className="tiny model-picker-hint" id={hintId}>
-          {requiredDetails.length > 0 && (
+          {requiredDetails.length > 0 && !multimodalOnly && (
             <div><strong>必要能力：</strong>{requiredDetails.map((item) => item.label).join("、")}</div>
           )}
           {suggestedDetails.length > 0 && (
@@ -133,7 +134,12 @@ export function ModelBindingPicker({
 
       <div className="model-picker-fields">
         <label className="field">
-          <span>{label}</span>
+          <span>
+            {label}
+            {multimodalOnly && (
+              <span className="tiny model-picker-filter-note">只列出多模態模型</span>
+            )}
+          </span>
           <select
             id={selectId}
             aria-label={label}
@@ -179,14 +185,6 @@ export function ModelBindingPicker({
           </select>
         </label>
       </div>
-
-      {partitioned.excluded.length > 0 && (
-        <div className="tiny model-picker-excluded">
-          {requiredDetails.length > 0
-            ? `此角色必要能力（${requiredDetails.map((item) => item.label).join("、")}）：另有 ${partitioned.excluded.length} 個未具備的模型已隱藏。`
-            : `另有 ${partitioned.excluded.length} 個模型未列出。`}
-        </div>
-      )}
 
       {hasSelection && missingReason && (
         <div className="tiny model-picker-error" id={errorId} role="alert">{missingReason}</div>
