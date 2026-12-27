@@ -1873,9 +1873,18 @@ export interface BotProposalInsertInput {
   expires_at: string;
   status?: string;
   conversation_id?: string | null;
+  a2a_task_id?: string | null;
   resolved_model_digest?: string | null;
   project_config_digest?: string | null;
   write_target_json?: string | null;
+  to_bot_id?: string | null;
+  to_bot_digest?: string | null;
+  to_resolved_model_digest?: string | null;
+  recipient_route_fingerprint?: string | null;
+  recipient_policy_digest?: string | null;
+  recipient_role_execution_context_digest?: string | null;
+  recipient_profile_id?: string | null;
+  recipient_profile_revision?: number | null;
 }
 
 /** Phase 1：bot_proposals 表已建立並可用（完整 proposal state machine 屬 Phase 2）。 */
@@ -1889,8 +1898,11 @@ export function insertBotProposal(db: DatabaseSync, input: BotProposalInsertInpu
       policy_digest, conversation_id, a2a_task_id, kind, scope_key, source_scope_json,
       write_target_json, profile_id, profile_revision, route_fingerprint, target_json, payload_json,
       confirmation_json, idempotency_digest, idempotency_key, status, created_at,
-      updated_at, expires_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      updated_at, expires_at, to_bot_id, to_bot_digest, to_resolved_model_digest,
+      recipient_route_fingerprint, recipient_policy_digest,
+      recipient_role_execution_context_digest, recipient_profile_id, recipient_profile_revision
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+      ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     proposalId,
     input.tenant_id,
@@ -1902,7 +1914,7 @@ export function insertBotProposal(db: DatabaseSync, input: BotProposalInsertInpu
     input.role_execution_context_digest,
     input.policy_digest,
     input.conversation_id ?? null,
-    null,
+    input.a2a_task_id ?? null,
     input.kind,
     input.scope_key,
     input.source_scope_json,
@@ -1919,6 +1931,14 @@ export function insertBotProposal(db: DatabaseSync, input: BotProposalInsertInpu
     now,
     now,
     input.expires_at,
+    input.to_bot_id ?? null,
+    input.to_bot_digest ?? null,
+    input.to_resolved_model_digest ?? null,
+    input.recipient_route_fingerprint ?? null,
+    input.recipient_policy_digest ?? null,
+    input.recipient_role_execution_context_digest ?? null,
+    input.recipient_profile_id ?? null,
+    input.recipient_profile_revision ?? null,
   );
   return proposalId;
 }
@@ -1931,15 +1951,26 @@ export function markBotProposalConfirmed(
     botId: string;
     confirmedBy: string;
     confirmationDigest: string;
+    grantor?: {
+      principal: string;
+      scopeJson: string;
+      routeFingerprint?: string | null;
+      grantCount?: number;
+    };
     now?: string;
   },
 ): boolean {
   const now = params.now ?? new Date().toISOString();
+  const grantor = params.grantor;
   const info = db
     .prepare(
       `UPDATE bot_proposals
        SET status = 'confirmed', confirmation_digest = ?, confirmed_by = ?, confirmed_at = ?,
-           error_code = NULL, updated_at = ?
+           error_code = NULL, updated_at = ?,
+           grantor_principal = COALESCE(?, grantor_principal),
+           grantor_scope_json = COALESCE(?, grantor_scope_json),
+           grantor_route_fingerprint = COALESCE(?, grantor_route_fingerprint),
+           grantor_grant_count = COALESCE(?, grantor_grant_count)
        WHERE proposal_id = ? AND tenant_id = ? AND bot_id = ?
          AND status = 'pending' AND expires_at >= ?`,
     )
@@ -1948,6 +1979,10 @@ export function markBotProposalConfirmed(
       params.confirmedBy,
       now,
       now,
+      grantor?.principal ?? null,
+      grantor?.scopeJson ?? null,
+      grantor?.routeFingerprint ?? null,
+      grantor?.grantCount ?? null,
       params.proposalId,
       params.tenantId,
       params.botId,
