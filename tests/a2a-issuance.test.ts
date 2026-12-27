@@ -6,6 +6,8 @@ import { createUiApp } from "../ui/server";
 import { getBotProposalById } from "../core/db/bot-db";
 import { CatalogDb } from "../core/db/catalog-db";
 import { getA2ATaskById, listA2ATasks } from "../core/db/a2a-db";
+import { createA2ATaskSnapshotGuard } from "../ui/api/harness-v2-routes";
+import type { ApiDeps } from "../ui/api/deps";
 import { runBotProjectionSeed } from "../core/runtime/bot-projection";
 import {
   json,
@@ -335,7 +337,39 @@ describe("Phase 3 A2A：confirm／apply 建立 queued task", () => {
     expect(replay.already_applied).toBe(true);
     const db3 = CatalogDb.open(f.tenantDir);
     try {
-      expect(listA2ATasks(db3.db, { tenantId: "demo-tenant" })).toHaveLength(1);
+      const tasks = listA2ATasks(db3.db, { tenantId: "demo-tenant" });
+      expect(tasks).toHaveLength(1);
+      const guard = createA2ATaskSnapshotGuard(
+        {
+          tenantsRoot: f.tenantsRoot,
+          registryDir: f.registryDir,
+          configPath: f.configPath,
+          credentialsPath: f.credentialsPath,
+          providerCenterEnv: {},
+          botRouterEnabled: true,
+          a2aEnabled: true,
+        } as unknown as ApiDeps,
+        db3.db,
+      );
+      expect(guard(tasks[0])).toMatchObject({
+        ok: true,
+        executionDigest: tasks[0].confirmation_digest,
+      });
+
+      writeTenantRoleOverride(f.tenantsRoot, "demo-tenant", "copywriter", {
+        provider: "custom-openai",
+        model: "m-exec",
+        thinking: "off",
+      });
+      const seed = runBotProjectionSeed({
+        registryDir: f.registryDir,
+        tenantsRoot: f.tenantsRoot,
+        configPath: f.configPath,
+      });
+      expect(seed.verified).toBe(true);
+      const staleCheck = guard(tasks[0]);
+      expect(staleCheck.ok).toBe(false);
+      if (!staleCheck.ok) expect(staleCheck.code).toBe("A2A_TASK_STALE");
     } finally {
       db3.close();
     }

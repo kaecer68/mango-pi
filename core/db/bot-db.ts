@@ -1828,6 +1828,20 @@ export function getBotProposalByKey(
   return row ? mapBotProposalRow(row) : null;
 }
 
+export function getDispatchBotProposalByA2ATaskId(
+  db: DatabaseSync,
+  params: { tenantId: string; taskId: string },
+): BotProposalRow | null {
+  const row = db
+    .prepare(
+      `SELECT * FROM bot_proposals
+       WHERE tenant_id = ? AND a2a_task_id = ? AND kind = 'dispatch_a2a_task'
+       ORDER BY created_at DESC LIMIT 1`,
+    )
+    .get(params.tenantId, params.taskId) as Record<string, unknown> | undefined;
+  return row ? mapBotProposalRow(row) : null;
+}
+
 export function listBotProposals(
   db: DatabaseSync,
   params: { tenantId: string; botId?: string; status?: BotProposalStatus; limit?: number },

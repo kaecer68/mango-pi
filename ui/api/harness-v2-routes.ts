@@ -10,6 +10,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import type { DatabaseSync } from "node:sqlite";
 import type { Hono } from "hono";
 import type {
   AssistantModelBindingView,
@@ -62,13 +63,15 @@ import { computePolicyDigest, computeRoleExecutionContextDigest } from "../../co
 import { canonicalJson } from "../../core/runtime/assistant-harness-router";
 import {
   getBotProposalById,
+  getDispatchBotProposalByA2ATaskId,
   insertBotAuditLog,
   insertBotProposal,
   linkBotProposalA2ATask,
   markBotProposalStale,
   type BotProposalRow,
 } from "../../core/db/bot-db";
-import { getA2ATaskById, insertA2ATask } from "../../core/db/a2a-db";
+import { getA2ATaskById, insertA2ATask, type A2ATaskRow } from "../../core/db/a2a-db";
+import type { A2ATaskSnapshotGuard, A2ATaskSnapshotGuardResult } from "../../core/runtime/a2a-broker";
 import {
   applyBotProposal,
   BotProposalError,
@@ -2895,6 +2898,100 @@ export function buildDurableDispatchExtension(deps: ApiDeps, row: BotProposalRow
   const extension = buildA2AExtensionFromProposalRow(row, { recipient, hop: target.hop });
   if (!extension.ok) throw apiError(409, extension.issue.message, extension.issue.code);
   return extension.value;
+}
+
+/** Worker claim 前的 snapshot guard：重算 sender/recipient 現況，與 task 凍結欄位及 confirmation_digest 逐項比對。 */
+export function createA2ATaskSnapshotGuard(
+  deps: ApiDeps,
+  db: DatabaseSync,
+): A2ATaskSnapshotGuard {
+  const fail = (code: string, message: string): A2ATaskSnapshotGuardResult => ({
+    ok: false,
+    code,
+    message,
+  });
+  return (task: A2ATaskRow): A2ATaskSnapshotGuardResult => {
+    try {
+      const proposal = getDispatchBotProposalByA2ATaskId(db, {
+        tenantId: task.tenant_id,
+        taskId: task.task_id,
+      });
+      if (!proposal || proposal.status !== "applied" || !proposal.confirmed_by) {
+        return fail("A2A_TASK_STALE", "找不到已套用的來源 dispatch proposal。");
+      }
+      if (proposal.kind !== "dispatch_a2a_task") {
+        return fail("A2A_TASK_STALE", "來源 proposal 不是 dispatch_a2a_task。");
+      }
+      if (task.execution_digest !== task.confirmation_digest) {
+        return fail("A2A_TASK_STALE", "task 的 execution digest 與 confirmation digest 不一致。");
+      }
+      if (proposal.confirmation_digest !== task.confirmation_digest) {
+        return fail("A2A_TASK_STALE", "proposal 與 task 的 confirmation digest 不一致。");
+      }
+      if (proposal.execution_digest !== task.execution_digest) {
+        return fail("A2A_TASK_STALE", "proposal 與 task 的 execution digest 不一致。");
+      }
+      if (
+        proposal.grantor_principal !== task.grantor_principal ||
+        proposal.grantor_scope_json !== task.grantor_scope_json ||
+        proposal.confirmed_by !== task.confirmed_by ||
+        proposal.idempotency_digest !== task.idempotency_digest
+      ) {
+        return fail("A2A_TASK_STALE", "grantor、確認者或 idempotency digest 已改變。");
+      }
+      const snapshot = buildDurableProposalExecutionSnapshot(deps, proposal);
+      if (!snapshot) {
+        return fail("A2A_TASK_STALE", "目前 bot 或模型設定已改變，無法重算 sender snapshot。");
+      }
+      const extension = buildDurableDispatchExtension(deps, proposal);
+      const checks: Array<[string, unknown, unknown]> = [
+        ["from_bot_id", task.from_bot_id, proposal.bot_id],
+        ["from_bot_digest", task.from_bot_digest, snapshot.effective_bot_digest],
+        ["from_resolved_model_digest", task.from_resolved_model_digest, snapshot.resolved_model_digest],
+        ["sender_route_fingerprint", task.sender_route_fingerprint, snapshot.route_fingerprint],
+        ["sender_policy_digest", task.sender_policy_digest, snapshot.policy_digest],
+        ["sender_role_execution_context_digest", task.sender_role_execution_context_digest, snapshot.role_execution_context_digest],
+        ["to_bot_id", task.to_bot_id, extension.to_bot_id],
+        ["to_bot_digest", task.to_bot_digest, extension.to_bot_digest],
+        ["to_resolved_model_digest", task.to_resolved_model_digest, extension.to_resolved_model_digest],
+        ["recipient_route_fingerprint", task.recipient_route_fingerprint, extension.recipient_route_fingerprint],
+        ["recipient_policy_digest", task.recipient_policy_digest, extension.recipient_policy_digest],
+        ["recipient_role_execution_context_digest", task.recipient_role_execution_context_digest, extension.recipient_role_execution_context_digest],
+        ["recipient_profile_id", task.recipient_profile_id, extension.recipient_profile_id],
+        ["recipient_profile_revision", task.recipient_profile_revision, extension.recipient_profile_revision],
+        ["handoff_brief", task.handoff_brief, extension.handoff_brief],
+        ["purpose", task.purpose, extension.purpose],
+        ["max_calls", task.max_calls, extension.budget.max_calls],
+        ["source_scope_json", canonicalJson(JSON.parse(task.source_scope_json)), canonicalJson(extension.source_scope)],
+        ["write_target_json", task.write_target_json ? canonicalJson(JSON.parse(task.write_target_json)) : null, extension.write_target ?? null],
+        ["requested_tools_json", canonicalJson(JSON.parse(task.requested_tools_json)), canonicalJson(extension.requested_tools)],
+        ["requested_proposal_kinds_json", canonicalJson(JSON.parse(task.requested_proposal_kinds_json)), canonicalJson(extension.requested_proposal_kinds)],
+        ["output_contract_json", canonicalJson(JSON.parse(task.output_contract_json)), canonicalJson(extension.output_contract)],
+        ["artifact_grants_json", canonicalJson(JSON.parse(task.artifact_grants_json)), canonicalJson(extension.artifact_grants)],
+        ["budget_json", canonicalJson(JSON.parse(task.budget_json)), canonicalJson(extension.budget)],
+      ];
+      for (const [label, frozen, current] of checks) {
+        if (frozen !== current) {
+          return fail("A2A_TASK_STALE", `${label} 自確認後已改變。`);
+        }
+      }
+      const digest = computeBotProposalConfirmationDigest(
+        proposal,
+        proposal.confirmed_by,
+        snapshot,
+        extension,
+      );
+      if (digest !== task.confirmation_digest) {
+        return fail("A2A_TASK_STALE", "重算 execution digest 與 confirmation digest 不一致。");
+      }
+      return { ok: true, executionDigest: digest };
+    } catch (error) {
+      return fail(
+        "A2A_TASK_STALE",
+        error instanceof Error ? error.message : "無法重算 A2A task snapshot。",
+      );
+    }
+  };
 }
 
 /** 已確認的 dispatch proposal → a2a_tasks(status=queued)；task 建檔、proposal 連結、audit 同一交易。 */
