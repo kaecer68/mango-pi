@@ -5,7 +5,12 @@ import { resolveAllowedProposalKinds } from "../shared/harness-scope";
 import { createUiApp } from "../ui/server";
 import { getBotProposalById } from "../core/db/bot-db";
 import { CatalogDb } from "../core/db/catalog-db";
-import { getA2ATaskById, listA2ATasks } from "../core/db/a2a-db";
+import {
+  appendA2AMessage,
+  getA2ATaskById,
+  insertA2AArtifact,
+  listA2ATasks,
+} from "../core/db/a2a-db";
 import { createA2ATaskSnapshotGuard } from "../ui/api/harness-v2-routes";
 import type { ApiDeps } from "../ui/api/deps";
 import { runBotProjectionSeed } from "../core/runtime/bot-projection";
@@ -367,6 +372,56 @@ describe("Phase 3 A2A：confirm／apply 建立 queued task", () => {
         configPath: f.configPath,
       });
       expect(seed.verified).toBe(true);
+      appendA2AMessage(db3.db, {
+        taskId: tasks[0].task_id,
+        tenantId: "demo-tenant",
+        senderBotId: "orchestrator",
+        kind: "brief",
+        contentText: "請整理本週文案方向",
+      });
+      insertA2AArtifact(db3.db, {
+        taskId: tasks[0].task_id,
+        tenantId: "demo-tenant",
+        direction: "output",
+        kind: "verdict",
+        refId: "verdict-1",
+        versionId: "v1",
+        sha256: "d".repeat(64),
+        grantSource: "recipient_scope",
+      });
+
+      const apiListRes = await app.request(`/api/a2a/tasks?tenant=demo-tenant`);
+      const apiList = await json(apiListRes);
+      expect(apiListRes.status).toBe(200);
+      expect(apiList.a2aApiVersion).toBe(1);
+      expect(apiList.tasks).toHaveLength(1);
+      expect(apiList.tasks[0]).toMatchObject({
+        task_id: tasks[0].task_id,
+        to_bot_id: "role:copywriter",
+        status: "queued",
+        purpose: "execute",
+      });
+      const apiDetailRes = await app.request(
+        `/api/a2a/tasks/${encodeURIComponent(tasks[0].task_id)}?tenant=demo-tenant`,
+      );
+      const apiDetail = await json(apiDetailRes);
+      expect(apiDetailRes.status).toBe(200);
+      expect(apiDetail.task.task_id).toBe(tasks[0].task_id);
+      expect(apiDetail.messages).toHaveLength(1);
+      expect(apiDetail.messages[0]).toMatchObject({
+        sender_bot_id: "orchestrator",
+        kind: "brief",
+        content_text: "請整理本週文案方向",
+      });
+      expect(apiDetail.artifacts).toHaveLength(1);
+      expect(apiDetail.artifacts[0]).toMatchObject({
+        direction: "output",
+        grant_source: "recipient_scope",
+        ref_id: "verdict-1",
+      });
+      const offApiRes = await offApp.request(`/api/a2a/tasks?tenant=demo-tenant`);
+      expect(offApiRes.status).toBe(400);
+
       const staleCheck = guard(tasks[0]);
       expect(staleCheck.ok).toBe(false);
       if (!staleCheck.ok) expect(staleCheck.code).toBe("A2A_TASK_STALE");

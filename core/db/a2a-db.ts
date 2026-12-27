@@ -339,3 +339,348 @@ export function claimA2ATaskForWorker(
   if (Number(info.changes) === 0) return null;
   return getA2ATaskById(db, { taskId: params.taskId, tenantId: params.tenantId });
 }
+
+
+export const A2A_MAX_MESSAGES_PER_TASK = 20;
+export const A2A_MAX_ARTIFACTS_PER_TASK = 20;
+
+export class A2ADbError extends Error {
+  code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = "A2ADbError";
+    this.code = code;
+  }
+}
+
+export interface A2AMessageRow {
+  message_id: string;
+  task_id: string;
+  seq: number;
+  sender_bot_id: string;
+  kind: string;
+  content_text: string | null;
+  content_json: string | null;
+  reply_to: string | null;
+  created_at: string;
+}
+
+export interface A2AArtifactRow {
+  artifact_id: string;
+  task_id: string;
+  direction: "input" | "output";
+  kind: string;
+  tenant_id: string;
+  brand_id: string | null;
+  campaign_id: string | null;
+  ref_id: string;
+  version_id: string;
+  sha256: string;
+  grant_source: "human_confirmed" | "recipient_scope";
+  created_at: string;
+}
+
+function mapA2AMessageRow(row: Record<string, unknown>): A2AMessageRow {
+  return {
+    message_id: str(row.message_id),
+    task_id: str(row.task_id),
+    seq: num(row.seq),
+    sender_bot_id: str(row.sender_bot_id),
+    kind: str(row.kind),
+    content_text: strOrNull(row.content_text),
+    content_json: strOrNull(row.content_json),
+    reply_to: strOrNull(row.reply_to),
+    created_at: str(row.created_at),
+  };
+}
+
+function mapA2AArtifactRow(row: Record<string, unknown>): A2AArtifactRow {
+  return {
+    artifact_id: str(row.artifact_id),
+    task_id: str(row.task_id),
+    direction: str(row.direction) as A2AArtifactRow["direction"],
+    kind: str(row.kind),
+    tenant_id: str(row.tenant_id),
+    brand_id: strOrNull(row.brand_id),
+    campaign_id: strOrNull(row.campaign_id),
+    ref_id: str(row.ref_id),
+    version_id: str(row.version_id),
+    sha256: str(row.sha256),
+    grant_source: str(row.grant_source) as A2AArtifactRow["grant_source"],
+    created_at: str(row.created_at),
+  };
+}
+
+const A2A_MESSAGE_KINDS_SET = new Set([
+  "brief",
+  "reply",
+  "evidence",
+  "rejection",
+  "reconcile_note",
+]);
+const A2A_ARTIFACT_KINDS_SET = new Set([
+  "asset_version",
+  "campaign_artifact",
+  "brief",
+  "verdict",
+]);
+const FORBIDDEN_JSON_KEYS = new Set([
+  "file_path",
+  "base64",
+  "api_key",
+  "apikey",
+  "password",
+  "secret",
+  "authorization",
+  "cookie",
+]);
+
+function assertNoForbiddenJsonKeys(value: unknown, path = ""): void {
+  if (Array.isArray(value)) {
+    for (let index = 0; index < value.length; index += 1) {
+      assertNoForbiddenJsonKeys(value[index], `${path}[${index}]`);
+    }
+    return;
+  }
+  if (value && typeof value === "object") {
+    for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
+      if (FORBIDDEN_JSON_KEYS.has(key.toLowerCase())) {
+        throw new A2ADbError("A2A_MESSAGE_CONTENT_FORBIDDEN", `content_json 不得含 ${path}${key}`);
+      }
+      assertNoForbiddenJsonKeys(nested, `${path}${key}.`);
+    }
+  }
+}
+
+export function appendA2AMessage(
+  db: DatabaseSync,
+  input: {
+    taskId: string;
+    tenantId: string;
+    senderBotId: string;
+    kind: string;
+    contentText?: string | null;
+    contentJson?: string | null;
+    replyTo?: string | null;
+    now?: string;
+  },
+): A2AMessageRow {
+  if (!A2A_MESSAGE_KINDS_SET.has(input.kind)) {
+    throw new A2ADbError("A2A_INVALID_MESSAGE_KIND", `未知 A2A message kind：${input.kind}`);
+  }
+  const contentText = input.contentText ?? null;
+  const contentJson = input.contentJson ?? null;
+  if (contentText === null && contentJson === null) {
+    throw new A2ADbError("A2A_EMPTY_MESSAGE", "A2A message 必須有 content_text 或 content_json");
+  }
+  if (contentText !== null && contentText.length > 8000) {
+    throw new A2ADbError("A2A_MESSAGE_TOO_LONG", "A2A message 文字上限 8000 字");
+  }
+  if (contentJson !== null) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(contentJson) as unknown;
+    } catch {
+      throw new A2ADbError("A2A_INVALID_MESSAGE_JSON", "content_json 不是合法 JSON");
+    }
+    assertNoForbiddenJsonKeys(parsed);
+  }
+  const now = input.now ?? new Date().toISOString();
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const task = getA2ATaskById(db, { taskId: input.taskId, tenantId: input.tenantId });
+    if (!task) throw new A2ADbError("A2A_TASK_NOT_FOUND", "找不到 A2A task");
+    if (input.senderBotId !== task.from_bot_id && input.senderBotId !== task.to_bot_id) {
+      throw new A2ADbError("A2A_MESSAGE_SENDER_NOT_ALLOWED", "sender 不是此 task 的參與 bot");
+    }
+    const countRow = db
+      .prepare("SELECT COUNT(*) AS n, COALESCE(MAX(seq), 0) AS max_seq FROM a2a_messages WHERE task_id = ?")
+      .get(task.task_id) as { n: number; max_seq: number };
+    if (Number(countRow.n) >= A2A_MAX_MESSAGES_PER_TASK) {
+      throw new A2ADbError("A2A_MESSAGE_LIMIT_EXCEEDED", "task 的 message 數已達上限");
+    }
+    const messageId = `msg_${crypto.randomUUID()}`;
+    const seq = Number(countRow.max_seq) + 1;
+    db.prepare(
+      `INSERT INTO a2a_messages (
+        message_id, task_id, seq, sender_bot_id, kind, content_text, content_json, reply_to, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      messageId,
+      task.task_id,
+      seq,
+      input.senderBotId,
+      input.kind,
+      contentText,
+      contentJson,
+      input.replyTo ?? null,
+      now,
+    );
+    db.exec("COMMIT");
+    return {
+      message_id: messageId,
+      task_id: task.task_id,
+      seq,
+      sender_bot_id: input.senderBotId,
+      kind: input.kind,
+      content_text: contentText,
+      content_json: contentJson,
+      reply_to: input.replyTo ?? null,
+      created_at: now,
+    };
+  } catch (error) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // 交易已回滾
+    }
+    throw error;
+  }
+}
+
+export function listA2AMessages(
+  db: DatabaseSync,
+  params: { taskId: string; tenantId: string },
+): A2AMessageRow[] {
+  const task = getA2ATaskById(db, { taskId: params.taskId, tenantId: params.tenantId });
+  if (!task) return [];
+  return (
+    db
+      .prepare("SELECT * FROM a2a_messages WHERE task_id = ? ORDER BY seq ASC")
+      .all(task.task_id) as Array<Record<string, unknown>>
+  ).map(mapA2AMessageRow);
+}
+
+export interface A2AArtifactInput {
+  taskId: string;
+  tenantId: string;
+  direction: "input" | "output";
+  kind: string;
+  brandId?: string | null;
+  campaignId?: string | null;
+  refId: string;
+  versionId: string;
+  sha256: string;
+  grantSource: "human_confirmed" | "recipient_scope";
+  now?: string;
+}
+
+export function insertA2AArtifact(db: DatabaseSync, input: A2AArtifactInput): A2AArtifactRow {
+  if (!A2A_ARTIFACT_KINDS_SET.has(input.kind)) {
+    throw new A2ADbError("A2A_INVALID_ARTIFACT_KIND", `未知 A2A artifact kind：${input.kind}`);
+  }
+  if (input.direction !== "input" && input.direction !== "output") {
+    throw new A2ADbError("A2A_INVALID_ARTIFACT_DIRECTION", "direction 必須是 input 或 output");
+  }
+  if (!/^[a-f0-9]{64}$/i.test(input.sha256)) {
+    throw new A2ADbError("A2A_INVALID_ARTIFACT_SHA256", "artifact sha256 必須是 64 位 hex");
+  }
+  if (input.direction === "input" && input.grantSource !== "human_confirmed") {
+    throw new A2ADbError("A2A_ARTIFACT_GRANT_SOURCE_INVALID", "input artifact 必須是 human_confirmed grant");
+  }
+  if (input.direction === "output" && input.grantSource !== "recipient_scope") {
+    throw new A2ADbError("A2A_ARTIFACT_GRANT_SOURCE_INVALID", "output artifact 必須是 recipient_scope");
+  }
+  if (!input.refId.trim() || !input.versionId.trim()) {
+    throw new A2ADbError("A2A_INVALID_ARTIFACT_REF", "artifact ref_id／version_id 必填");
+  }
+  const now = input.now ?? new Date().toISOString();
+  const sha256 = input.sha256.toLowerCase();
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const task = getA2ATaskById(db, { taskId: input.taskId, tenantId: input.tenantId });
+    if (!task) throw new A2ADbError("A2A_TASK_NOT_FOUND", "找不到 A2A task");
+    if (input.tenantId !== task.tenant_id) {
+      throw new A2ADbError("A2A_CROSS_TENANT", "artifact tenant 必須與 task tenant 相同");
+    }
+    const brandId = input.brandId?.trim() || null;
+    const campaignId = input.campaignId?.trim() || null;
+    if (input.direction === "input") {
+      let grants: Array<Record<string, unknown>> = [];
+      try {
+        const parsed = JSON.parse(task.artifact_grants_json) as unknown;
+        if (Array.isArray(parsed)) grants = parsed.filter((g) => g && typeof g === "object") as Array<Record<string, unknown>>;
+      } catch {
+        grants = [];
+      }
+      const matched = grants.some((grant) => {
+        return (
+          grant.kind === input.kind &&
+          grant.tenant_id === input.tenantId &&
+          (grant.brand_id ?? null) === brandId &&
+          (grant.campaign_id ?? null) === campaignId &&
+          grant.ref_id === input.refId &&
+          grant.version_id === input.versionId &&
+          String(grant.sha256 ?? "").toLowerCase() === sha256
+        );
+      });
+      if (!matched) {
+        throw new A2ADbError("A2A_ARTIFACT_NOT_GRANTED", "input artifact 不在 task 的明確 grant 中");
+      }
+    }
+    const countRow = db
+      .prepare("SELECT COUNT(*) AS n FROM a2a_artifacts WHERE task_id = ?")
+      .get(task.task_id) as { n: number };
+    if (Number(countRow.n) >= A2A_MAX_ARTIFACTS_PER_TASK) {
+      throw new A2ADbError("A2A_ARTIFACT_LIMIT_EXCEEDED", "task 的 artifact 數已達上限");
+    }
+    const artifactId = `art_${crypto.randomUUID()}`;
+    db.prepare(
+      `INSERT INTO a2a_artifacts (
+        artifact_id, task_id, direction, kind, tenant_id, brand_id, campaign_id,
+        ref_id, version_id, sha256, grant_source, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      artifactId,
+      task.task_id,
+      input.direction,
+      input.kind,
+      input.tenantId,
+      brandId,
+      campaignId,
+      input.refId,
+      input.versionId,
+      sha256,
+      input.grantSource,
+      now,
+    );
+    db.exec("COMMIT");
+    return {
+      artifact_id: artifactId,
+      task_id: task.task_id,
+      direction: input.direction,
+      kind: input.kind,
+      tenant_id: input.tenantId,
+      brand_id: brandId,
+      campaign_id: campaignId,
+      ref_id: input.refId,
+      version_id: input.versionId,
+      sha256,
+      grant_source: input.grantSource,
+      created_at: now,
+    };
+  } catch (error) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // 交易已回滾
+    }
+    throw error;
+  }
+}
+
+export function listA2AArtifacts(
+  db: DatabaseSync,
+  params: { taskId: string; tenantId: string; direction?: "input" | "output" },
+): A2AArtifactRow[] {
+  const task = getA2ATaskById(db, { taskId: params.taskId, tenantId: params.tenantId });
+  if (!task) return [];
+  const rows = params.direction
+    ? db
+        .prepare("SELECT * FROM a2a_artifacts WHERE task_id = ? AND direction = ? ORDER BY created_at ASC, rowid ASC")
+        .all(task.task_id, params.direction)
+    : db
+        .prepare("SELECT * FROM a2a_artifacts WHERE task_id = ? ORDER BY created_at ASC, rowid ASC")
+        .all(task.task_id);
+  return (rows as Array<Record<string, unknown>>).map(mapA2AArtifactRow);
+}
