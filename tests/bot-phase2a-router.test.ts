@@ -1362,6 +1362,140 @@ describe("Phase 2A flag on：GET /api/bots/:botId/capabilities final route", () 
   });
 });
 
+describe("Phase 2A K1：capabilities final route 剩餘情境（無 vision／無 writeTarget／專案覆寫）", () => {
+  it("無 vision：capabilities 警告與 allowed_tools 收斂一致；有 vision 時 analyze_visual 保留", async () => {
+    const f = setup();
+    const app = makeApp(f, { flag: true });
+    const assetId = insertAsset(f.tenantDir, "d".repeat(64));
+    const assetsQuery = {
+      tenant: "demo-tenant",
+      page: "/assets",
+      mode: "collab",
+      assetId: String(assetId),
+      writeTargetTenant: "demo-tenant",
+      writeTargetBrand: "nordic-roast",
+      writeTargetCampaignId: "camp-1",
+    };
+    const vision = await getCapabilities(app, "role:art-director", assetsQuery);
+    expect(vision.status).toBe(200);
+    expect(vision.body.models.chat.model.capabilities).toContain("vision");
+    expect(vision.body.allowed_tools).toContain("analyze_visual");
+    expect(
+      vision.body.final_route.warnings.filter((warning: any) => /vision/.test(warning.code)),
+    ).toEqual([]);
+
+    setRoleModel(f, "art-director", { provider: "p2a-custom", model: "m-chat", thinking: "off" });
+    const noVision = await getCapabilities(app, "role:art-director", assetsQuery);
+    expect(noVision.status).toBe(200);
+    expect(noVision.body.models.chat.model.capabilities).not.toContain("vision");
+    expect(noVision.body.allowed_tools).toEqual(["inspect_asset", "compare_asset"]);
+    expect(
+      noVision.body.final_route.warnings.some((warning: any) => /vision/.test(warning.code)),
+    ).toBe(true);
+    expect(noVision.body.warnings.join(" ")).toContain("沒有 vision 能力");
+    expect(
+      noVision.body.final_route.denied.some(
+        (item: any) =>
+          item.capability === "analyze_visual" &&
+          (item.reason === "bot_model_capability_missing:vision" ||
+            item.reason === "assistant_vision_unavailable"),
+      ),
+    ).toBe(true);
+  });
+
+  it("無 writeTarget：assets 唯讀（allowed_proposal_kinds=[]、advisory_only=true）；帶 writeTarget 才開放 asset mutation", async () => {
+    const f = setup();
+    const app = makeApp(f, { flag: true });
+    const assetId = insertAsset(f.tenantDir, "e".repeat(64));
+    const base = {
+      tenant: "demo-tenant",
+      page: "/assets",
+      mode: "collab",
+      assetId: String(assetId),
+    };
+    const noWriteTarget = await getCapabilities(app, "role:art-director", base);
+    expect(noWriteTarget.status).toBe(200);
+    expect(noWriteTarget.body.final_route.write_target).toBeUndefined();
+    expect(noWriteTarget.body.allowed_proposal_kinds).toEqual([]);
+    expect(noWriteTarget.body.advisory_only).toBe(true);
+    // 素材與 vision 工具仍可用（唯讀），只少了 mutation 授權。
+    expect(noWriteTarget.body.allowed_tools).toContain("analyze_visual");
+
+    const withWriteTarget = await getCapabilities(app, "role:art-director", {
+      ...base,
+      writeTargetTenant: "demo-tenant",
+      writeTargetBrand: "nordic-roast",
+      writeTargetCampaignId: "camp-1",
+    });
+    expect(withWriteTarget.status).toBe(200);
+    expect(withWriteTarget.body.final_route.write_target).toEqual({
+      tenantId: "demo-tenant",
+      brandId: "nordic-roast",
+      campaignId: "camp-1",
+    });
+    expect(withWriteTarget.body.advisory_only).toBe(false);
+    expect(withWriteTarget.body.allowed_proposal_kinds.length).toBeGreaterThan(0);
+    for (const kind of withWriteTarget.body.allowed_proposal_kinds) {
+      expect(HARNESS_ASSET_PROPOSAL_KINDS).toContain(kind);
+    }
+  });
+
+  it("專案覆寫：capabilities models 的 execute／review 來源吃專案，chat 不受影響", async () => {
+    const f = setup();
+    seedCampaign(f.tenantsRoot, "camp-override", {
+      role_bindings: {
+        copywriter: { provider: "p2a-custom", model: "m-review", thinking: "low" },
+      },
+      stage_models: {
+        S3_COPY: { provider: "p2a-custom", model: "m-exec", thinking: "off" },
+      },
+      checker_stage_models: {
+        S3_COPY: { provider: "p2a-custom", model: "m-a2a", thinking: "high" },
+      },
+    });
+    const app = makeApp(f, { flag: true });
+    const base = await getCapabilities(app, "role:copywriter", {
+      tenant: "demo-tenant",
+      brand: "nordic-roast",
+      page: "/verify",
+      campaignId: "camp-1",
+      stageId: "S3_COPY",
+      mode: "intel",
+    });
+    const overridden = await getCapabilities(app, "role:copywriter", {
+      tenant: "demo-tenant",
+      brand: "nordic-roast",
+      page: "/verify",
+      campaignId: "camp-override",
+      stageId: "S3_COPY",
+      mode: "intel",
+    });
+    expect(base.status).toBe(200);
+    expect(overridden.status).toBe(200);
+    // chat 永遠不吃專案覆寫
+    expect(base.body.models.chat.model.model).toBe("m-chat");
+    expect(overridden.body.models.chat.model.model).toBe("m-chat");
+    expect(base.body.models.execute.model.model_source).toBe("bot_primary");
+    expect(overridden.body.models.execute.model.model).toBe("m-exec");
+    expect(overridden.body.models.execute.model.model_source).toBe("project_stage_model");
+    expect(overridden.body.models.review.model.model).toBe("m-a2a");
+    expect(overridden.body.models.review.model.model_source).toBe("project_stage_model");
+
+    // 無 stage 時 execute 走 role_bindings → project_role_binding；chat 仍是 bot 設定。
+    const home = await getCapabilities(app, "role:copywriter", {
+      tenant: "demo-tenant",
+      brand: "nordic-roast",
+      page: "/",
+      campaignId: "camp-override",
+    });
+    expect(home.status).toBe(200);
+    expect(home.body.models.execute.model.model).toBe("m-review");
+    expect(home.body.models.execute.model.model_source).toBe("project_role_binding");
+    expect(home.body.models.chat.model.model).toBe("m-chat");
+    expect(home.body.models.chat.model.model_source).toBe("bot_primary");
+  });
+});
+
 describe("Phase 2A：flag 回滾與 Phase 1 bot chat 契約不退化", () => {
   it("flag on → flag off（回滾）：同一 tenant/config 的舊路徑照常運作，不寫新 usage", async () => {
     const f = setup();

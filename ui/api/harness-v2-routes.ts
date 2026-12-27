@@ -53,7 +53,7 @@ import {
   registerLegacyPendingProposal,
   unregisterLegacyPendingProposal,
 } from "../../core/runtime/bot-cutover-state";
-import { withDeploymentLock, ProcessLockBusyError } from "../../core/runtime/bot-cutover-lock";
+import { withDeploymentLock, withDeploymentLockAsync, ProcessLockBusyError } from "../../core/runtime/bot-cutover-lock";
 import { BotStoreWriteError, writeTenantBotStoreModel, readBotStoreOverrideSha } from "../../core/runtime/bot-store-writes";
 import { validateBotModelBinding } from "../../shared/bot-model-binding";
 import { loadBotEntry } from "../../core/runtime/bot-registry";
@@ -2012,6 +2012,16 @@ export function clearPendingProposalsForTests(): void {
   pendingProposals.clear();
 }
 
+/**
+ * 測試注入點（僅測試使用；生產為 null）：apply 在 claim 完成、即將開始執行之前的觀測 hook，
+ * 用於 deterministic 驗證「claim→執行」期間出現 freeze marker 時不會 mutation。
+ */
+type ApplyFreezeProbe = (info: { tenantsRoot: string; proposalId: string; kind: string }) => void;
+let applyFreezeProbeForTests: ApplyFreezeProbe | null = null;
+export function setApplyFreezeProbeForTests(probe: ApplyFreezeProbe | null): void {
+  applyFreezeProbeForTests = probe;
+}
+
 /** 測試斷言用：確認 offline／fail closed 路徑沒有新增 pending proposal。 */
 export function pendingProposalCountForTests(): number {
   return pendingProposals.size;
@@ -2073,6 +2083,14 @@ async function executeProposal(
   requestTenant: string,
 ): Promise<{ result: Record<string, unknown> }> {
   const { kind, target, payload, proposalId } = pending;
+  // High-3 縱深防線：claim→執行之間若出現 freeze marker（例如未走 deployment lock 的工具直寫），立即停寫。
+  if (isBotCutoverWriteFrozen(deps.tenantsRoot)) {
+    throw apiError(
+      409,
+      "bot authority cutover 進行中（preparing／reversing）：全域停寫，暫停套用 proposal。",
+      "CUTOVER_FROZEN",
+    );
+  }
   const cutoverActive = isBotCutoverActive(deps.tenantsRoot);
 
   if (target.kind === "assistant_model") {
@@ -3484,6 +3502,8 @@ async function runFlagOnHarnessChatRequest(
         "CUTOVER_FROZEN",
       );
     }
+    // High-3 測試觀測點：claim 完成、即將開始執行（生產為 null 無副作用）。
+    applyFreezeProbeForTests?.({ tenantsRoot: deps.tenantsRoot, proposalId, kind: pending.kind });
     if (durableApply) {
       const { row: rowForApply, snapshot } = durableApply;
       const operator = operatorForDurable();
@@ -3538,8 +3558,16 @@ async function runFlagOnHarnessChatRequest(
       execHolder.promise = executeProposal(deps, { ...pending, target }, scope.tenant);
     }
     };
+    // High-3：claim→執行→結果登錄整段持同一 deployment lock（async 變體）。
+    // freeze marker 的寫入（cutoff／preparing／reversing）全部需要同一把鎖，因此 freeze 只可能發生在
+    // claim 之前（claim 檢查可見）或執行完畢之後，不可能穿插在執行期間（關閉跨 process TOCTOU）。
+    let executed: { result: Record<string, unknown> } | null = null;
     try {
-      withDeploymentLock(deps.tenantsRoot, runApplyLocked, { waitMs: 5_000 });
+      await withDeploymentLockAsync(deps.tenantsRoot, async () => {
+        runApplyLocked();
+        if (earlyResponse) return;
+        executed = await execHolder.promise!;
+      }, { waitMs: 5_000 });
     } catch (error) {
       if (error instanceof ProcessLockBusyError) {
         throw apiError(409, "bot authority cutover 進行中：無法取得 deployment lock，暫停套用 proposal", "CUTOVER_LOCK_BUSY");
@@ -3547,7 +3575,7 @@ async function runFlagOnHarnessChatRequest(
       throw error;
     }
     if (earlyResponse) return earlyResponse;
-    const { result } = await execHolder.promise!;
+    const { result } = executed!;
     const idempotent = result.already_applied === true;
     const finalResult = { ...result };
     delete finalResult.already_applied;

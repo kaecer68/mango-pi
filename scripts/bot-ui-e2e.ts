@@ -113,7 +113,18 @@ async function main(): Promise<void> {
       model: "m-chat",
       thinking: "low",
     });
-    createCampaignStub(tenants.tenantsRoot, TENANT, BRAND, CAMP);
+    // K1 無 vision：art-director 的 chat 模型沒有 vision 標籤。
+    writeTenantRoleOverride(tenants.tenantsRoot, TENANT, "art-director", {
+      provider: "custom-openai",
+      model: "m-chat",
+      thinking: "low",
+    });
+    // K1 專案覆寫：此專案把 copywriter 的 execute 模型覆寫成 m-exec（chat 仍為 m-chat）。
+    createCampaignStub(tenants.tenantsRoot, TENANT, BRAND, CAMP, {
+      role_bindings: {
+        copywriter: { provider: "custom-openai", model: "m-exec", thinking: "low" },
+      },
+    });
     const campaignStateFile = path.join(
       tenants.tenantsRoot,
       TENANT,
@@ -136,6 +147,45 @@ async function main(): Promise<void> {
     });
     assert.equal(seed.verified, true, "bot projection seed 必須 verified");
     assert.deepEqual(seed.mismatches, []);
+
+    // K1 assets：放入一筆有實體檔案的素材，供無 vision／無 writeTarget 對照。
+    const tenantDir = path.join(tenants.tenantsRoot, TENANT);
+    fs.mkdirSync(path.join(tenantDir, "assets"), { recursive: true });
+    fs.writeFileSync(
+      path.join(tenantDir, "assets", "e2e.png"),
+      Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=",
+        "base64",
+      ),
+    );
+    const assetId = (() => {
+      const db = CatalogDb.open(tenantDir);
+      try {
+        return db.insertAsset({
+          sha256: "f".repeat(64),
+          tenant_id: TENANT,
+          brand_id: BRAND,
+          campaign_id: CAMP,
+          brief_id: null,
+          file_path: "assets/e2e.png",
+          media_type: "image/png",
+          asset_type: "poster",
+          aspect_ratio: "1:1",
+          width: 512,
+          height: 512,
+          generator_adapter: "e2e",
+          render_strategy: "solid_brand",
+          status: "approved",
+          license_type: "owned",
+          commercial_cleared: false,
+          vlm_tags_json: "[]",
+          lineage_json: "{}",
+          created_at: "2026-12-27T00:00:00.000Z",
+        }).id;
+      } finally {
+        db.close();
+      }
+    })();
 
     const responderCalls: BotChatResponderInput[] = [];
     const responder: BotChatResponder = async (input) => {
@@ -167,9 +217,9 @@ async function main(): Promise<void> {
       botRouterEnabled: true,
     });
     activeServer = server;
-    return { server, responderCalls, tenantDir: path.join(tenants.tenantsRoot, TENANT) };
+    return { server, responderCalls, tenantDir, assetId };
   })();
-  const { server, responderCalls, tenantDir } = handle;
+  const { server, responderCalls, tenantDir, assetId } = handle;
   const base = server.url;
 
   fs.mkdirSync(shotsDir, { recursive: true });
@@ -195,6 +245,15 @@ async function main(): Promise<void> {
     !capsRes.body.allowed_proposal_kinds.includes("update_s4_copy"),
     "K3：home 的 final route 不應照抄 declared proposal kinds",
   );
+  // K1 專案覆寫（API 事實）：capabilities 帶 campaignId → execute 吃 role_bindings；
+  // /api/bots（無 campaign scope）仍只顯示 bot 設定。
+  assert.equal(capsRes.body.models.chat.model.model, "m-chat");
+  assert.equal(capsRes.body.models.chat.model.model_source, "bot_primary");
+  assert.equal(capsRes.body.models.execute.available, true);
+  assert.equal(capsRes.body.models.execute.model.model, "m-exec");
+  assert.equal(capsRes.body.models.execute.model.model_source, "project_role_binding");
+  assert.equal(copyApi.models.execute?.model.model, "m-chat");
+  assert.equal(copyApi.models.execute?.model.model_source, "bot_primary");
   const scopedCapsRes = await apiJson(
     base,
     `/api/bots/${encodeURIComponent(COPY_BOT)}/capabilities?tenant=${TENANT}&brand=${BRAND}&campaignId=${CAMP}&stageId=S3_COPY&page=${encodeURIComponent("/verify")}`,
@@ -334,10 +393,16 @@ async function main(): Promise<void> {
   await page.waitForFunction(() =>
     (document.querySelector("#harnessRail .bot-roster-card")?.textContent ?? "").includes("文案設計"),
   );
+  // K1 專案覆寫（UI 對照）：能力卡 execute 要來自 capabilities 的專案 models，不是 /api/bots 的 bot 設定。
+  await page.waitForFunction(() =>
+    (document.querySelector("#harnessRail .bot-roster-card")?.textContent ?? "").includes("此專案角色覆寫"),
+  );
   const card = page.locator("#harnessRail .bot-roster-card");
   const cardMainText = await card.innerText();
   assert.ok(cardMainText.includes("可用"));
   assert.ok(cardMainText.includes("此 bot 的主要設定"));
+  assert.ok(cardMainText.includes("執行模型"));
+  assert.ok(cardMainText.includes("此專案角色覆寫"));
   assert.ok(!cardMainText.includes("更新 S3 文案草稿"), "K3：home 主畫面不得顯示 declared proposal");
   assert.ok(cardMainText.includes("能做"));
   assert.ok(cardMainText.includes("不能做"));
@@ -743,6 +808,242 @@ async function main(): Promise<void> {
     return Boolean(rail && rail.classList.contains("drawer-closed"));
   });
   pass("窄螢幕可讀：drawer 開啟顯示 roster 身份/能做不能做/缺什麼，無橫向溢出，Esc 可關");
+
+  // ── K1 無 vision／無 writeTarget：assets 能力卡與 capabilities API 對照 ──
+  const noVisionQuery = new URLSearchParams({
+    tenant: TENANT,
+    page: "/assets",
+    assetId: String(assetId),
+    writeTargetTenant: TENANT,
+    writeTargetBrand: BRAND,
+    writeTargetCampaignId: CAMP,
+  });
+  const artCapsNoVision = await apiJson(
+    base,
+    `/api/bots/${encodeURIComponent("role:art-director")}/capabilities?${noVisionQuery.toString()}`,
+  );
+  assert.equal(
+    artCapsNoVision.status,
+    200,
+    `K1 art-director capabilities 失敗：${JSON.stringify(artCapsNoVision.body)}`,
+  );
+  assert.equal(artCapsNoVision.body.source, "final_route");
+  assert.equal(artCapsNoVision.body.models.chat.model.model, "m-chat");
+  assert.ok(!artCapsNoVision.body.models.chat.model.capabilities.includes("vision"));
+  assert.deepEqual(artCapsNoVision.body.allowed_tools, ["inspect_asset", "compare_asset"]);
+  assert.ok(
+    artCapsNoVision.body.final_route.warnings.some((warning: any) => /vision/.test(warning.code)),
+    "API 應回 vision 缺失 warning",
+  );
+  assert.ok(artCapsNoVision.body.warnings.join(" ").includes("沒有 vision 能力"));
+
+  const readOnlyQuery = new URLSearchParams({
+    tenant: TENANT,
+    page: "/assets",
+    mode: "collab",
+    assetId: String(assetId),
+  });
+  const readOnlyCaps = await apiJson(
+    base,
+    `/api/bots/${encodeURIComponent("role:art-director")}/capabilities?${readOnlyQuery.toString()}`,
+  );
+  assert.equal(readOnlyCaps.status, 200);
+  assert.equal(readOnlyCaps.body.final_route.write_target, undefined);
+  assert.deepEqual(readOnlyCaps.body.allowed_proposal_kinds, []);
+  assert.equal(readOnlyCaps.body.advisory_only, true);
+  const writableQuery = new URLSearchParams({
+    tenant: TENANT,
+    page: "/assets",
+    mode: "collab",
+    assetId: String(assetId),
+    writeTargetTenant: TENANT,
+    writeTargetBrand: BRAND,
+    writeTargetCampaignId: CAMP,
+  });
+  const writableCaps = await apiJson(
+    base,
+    `/api/bots/${encodeURIComponent("role:art-director")}/capabilities?${writableQuery.toString()}`,
+  );
+  assert.equal(writableCaps.status, 200);
+  assert.equal(writableCaps.body.advisory_only, false);
+  assert.ok(writableCaps.body.allowed_proposal_kinds.length > 0);
+
+  const assetsContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  cleanups.push(() => void assetsContext.close());
+  const assetsPage = await assetsContext.newPage();
+  assetsPage.on("console", (message: any) => {
+    if (message.type() === "error") consoleErrors.push(`[assets] ${message.text()}`);
+  });
+  assetsPage.on("pageerror", (error: any) => pageErrors.push(`[assets] ${String(error)}`));
+  const assetCapabilityRequests: string[] = [];
+  assetsPage.on("request", (request: any) => {
+    if (request.url().includes("/capabilities")) assetCapabilityRequests.push(request.url());
+  });
+  await assetsPage.goto(`${base}/?botUi=1`, { waitUntil: "domcontentloaded" });
+  await assetsPage.waitForSelector("#leftRail .bot-roster-item");
+  await assetsPage.locator('#leftRail [data-bot-id="art-director"]').click();
+  await assetsPage.waitForFunction(() =>
+    (document.querySelector("#harnessRail .bot-roster-card")?.textContent ?? "").includes("美術設計"),
+  );
+  await assetsPage.locator('a.nav-btn[href="/assets"]').click();
+  await assetsPage.waitForSelector(".asset-card-draggable, .asset-card", { timeout: 15000 });
+  // 未選素材（無 assetId／無 writeTarget）→ capabilities 只回唯讀；能力卡不能提案。
+  await assetsPage.waitForFunction(() =>
+    (document.querySelector("#harnessRail .bot-roster-card")?.textContent ?? "").includes("提出變更提案"),
+  );
+  const bareAssetsCaps = await apiJson(
+    base,
+    `/api/bots/${encodeURIComponent("role:art-director")}/capabilities?${new URLSearchParams({
+      tenant: TENANT,
+      page: "/assets",
+    }).toString()}`,
+  );
+  assert.equal(bareAssetsCaps.status, 200);
+  assert.deepEqual(bareAssetsCaps.body.allowed_tools, []);
+  assert.deepEqual(bareAssetsCaps.body.allowed_proposal_kinds, []);
+  assert.equal(bareAssetsCaps.body.advisory_only, true);
+  const bareCardText = await assetsPage.locator("#harnessRail .bot-roster-card").innerText();
+  assert.ok(bareCardText.includes("不能做"));
+  assert.ok(bareCardText.includes("提出變更提案"));
+  pass("K1 無 writeTarget：未帶 writeTarget 時 capabilities 回唯讀（無 mutation），能力卡同步顯示不能提案");
+
+  // 選素材 → UI 以 assetId + writeTarget 查 final route；無 vision 的 analyze_visual 被移除並顯示白話提示。
+  const selectAssetButton = assetsPage.getByRole("button", { name: "指定給 AI 助理" }).first();
+  await selectAssetButton.waitFor();
+  await selectAssetButton.click();
+  await assetsPage.waitForFunction(() =>
+    (document.querySelector("#harnessRail .bot-roster-card")?.textContent ?? "").includes("沒有看圖能力"),
+  );
+  const capabilityRequest = assetCapabilityRequests.find((url) => url.includes("assetId="));
+  assert.ok(capabilityRequest, "UI 選素材後 capabilities 必須帶 assetId");
+  assert.ok(capabilityRequest!.includes(`writeTargetBrand=${BRAND}`));
+  assert.ok(capabilityRequest!.includes(`writeTargetCampaignId=${CAMP}`));
+  const assetsCardText = await assetsPage.locator("#harnessRail .bot-roster-card").innerText();
+  const assetsCanDoText = await assetsPage.evaluate(() => {
+    for (const row of document.querySelectorAll("#harnessRail .bot-roster-card .harness-row")) {
+      const key = row.querySelector(".harness-k")?.textContent?.trim();
+      if (key === "能做") return row.querySelector(".harness-v")?.textContent?.trim() ?? "";
+    }
+    return "";
+  });
+  assert.ok(assetsCanDoText.includes("檢視素材"));
+  assert.ok(assetsCanDoText.includes("比較素材"));
+  assert.ok(!assetsCanDoText.includes("分析圖片內容"), "無 vision 時「能做」不得顯示分析圖片");
+  assert.ok(assetsCardText.includes("沒有看圖能力"));
+  assert.ok(!assetsCardText.includes("role:art-director"), "主流程不得露出 raw bot id");
+  const warningText = await assetsPage
+    .locator('[data-bot-capability-warnings="true"]')
+    .innerText();
+  assert.ok(warningText.includes("沒有看圖能力"));
+  pass("K1 無 vision：能力卡不顯示分析圖片，capabilities warning 以白話提示（與 API allowed_tools 一致）");
+  await assetsPage.close();
+
+  // ── K1 offline_rules：沒有注入 botChatResponder 的 server，UI 與 API 同一事實 ──
+  const offlineHandle = await (async () => {
+    const offlineRegDir = makeTempRegistryCopy(cleanups);
+    const offlineTenants = makeTempTenants(cleanups);
+    const offlineConfigPath = makeTempConfig(cleanups, {
+      models: ["m-chat", "m-exec", "m-review"],
+      assistant_model: { provider: "custom-openai", model: "m-chat" },
+    });
+    const offlineCredentialsPath = path.join(offlineTenants.tempRoot, "no-creds.json");
+    writeTenantRoleOverride(offlineTenants.tenantsRoot, TENANT, "copywriter", {
+      provider: "custom-openai",
+      model: "m-chat",
+      thinking: "low",
+    });
+    createCampaignStub(offlineTenants.tenantsRoot, TENANT, BRAND, CAMP);
+    const offlineSeed = runBotProjectionSeed({
+      registryDir: offlineRegDir,
+      tenantsRoot: offlineTenants.tenantsRoot,
+      configPath: offlineConfigPath,
+    });
+    assert.equal(offlineSeed.verified, true, "offline server 的 bot projection seed 必須 verified");
+    return startUiServer({
+      tenantsRoot: offlineTenants.tenantsRoot,
+      registryDir: offlineRegDir,
+      port: 0,
+      hostname: "127.0.0.1",
+      serveSpa: true,
+      spaDistDir: path.join(repoRoot, "ui", "web", "dist"),
+      configPath: offlineConfigPath,
+      credentialsPath: offlineCredentialsPath,
+      modelCatalogCachePath: path.join(offlineTenants.tempRoot, "model-catalog-cache.json"),
+      providerModelFetcher: (async () => {
+        throw new Error("E2E：不得呼叫外部模型 API");
+      }) as unknown as typeof fetch,
+      providerCenterEnv: {},
+      botRouterEnabled: true,
+      // 刻意不注入 botChatResponder → responder_mode=offline_rules。
+    });
+  })();
+  cleanups.push(() => void offlineHandle.close().catch(() => undefined));
+  const offlineBase = offlineHandle.url;
+  const offlineBotsRes = await apiJson(offlineBase, `/api/bots?tenant=${encodeURIComponent(TENANT)}`);
+  assert.equal(offlineBotsRes.status, 200);
+  const offlineCopy = offlineBotsRes.body.bots.find((bot: any) => bot.id === COPY_BOT);
+  assert.ok(offlineCopy);
+  assert.equal(offlineCopy.models.chat.available, true, "offline_rules 仍應有可用 chat 模型設定");
+  assert.equal(offlineCopy.responder_mode, "offline_rules");
+  assert.equal(offlineCopy.responder_configured, false);
+
+  const offlineContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  cleanups.push(() => void offlineContext.close());
+  const offlinePage = await offlineContext.newPage();
+  offlinePage.on("console", (message: any) => {
+    if (message.type() === "error") consoleErrors.push(`[offline] ${message.text()}`);
+  });
+  offlinePage.on("pageerror", (error: any) => pageErrors.push(`[offline] ${String(error)}`));
+  await offlinePage.goto(`${offlineBase}/?botUi=1`, { waitUntil: "domcontentloaded" });
+  await offlinePage.waitForSelector("#leftRail .bot-roster-item");
+  await offlinePage.locator('#leftRail [data-bot-id="copywriter"]').click();
+  await offlinePage.waitForFunction(() =>
+    (document.querySelector("#harnessRail .bot-roster-card")?.textContent ?? "").includes("離線規則對話"),
+  );
+  const offlineCardText = await offlinePage.locator("#harnessRail .bot-roster-card").innerText();
+  assert.ok(offlineCardText.includes("離線規則回覆"));
+  assert.ok(offlineCardText.includes("不會呼叫模型"));
+  assert.ok(offlineCardText.includes("尚未接入模型回覆器"));
+  assert.ok(offlineCardText.includes("呼叫模型回覆（目前為離線規則）"));
+  await offlinePage.locator("#harnessRail .bot-conv-bar button", { hasText: "新對話" }).click();
+  await offlinePage.waitForSelector('#harnessRail select[aria-label="選擇 bot 對話"]');
+  const offlineTextarea = offlinePage.locator("#harnessRail textarea");
+  await offlinePage.waitForFunction(() => {
+    const el = document.querySelector("#harnessRail textarea") as HTMLTextAreaElement | null;
+    return Boolean(el && !el.disabled);
+  });
+  await offlineTextarea.fill("離線規則檢查");
+  await offlinePage.locator('#harnessRail button[aria-label="送出訊息"]').click();
+  await offlinePage.waitForFunction(() =>
+    (document.querySelector("#harnessRail .chat-messages")?.innerText ?? "").includes("未呼叫模型"),
+  );
+  await waitForMessagesIdle(offlinePage);
+  const offlineChatText = await offlinePage.locator("#harnessRail .chat-messages").innerText();
+  assert.ok(offlineChatText.includes("離線規則回覆"));
+  assert.ok(offlineChatText.includes("未呼叫模型"));
+  const offlineConv = await apiJson(
+    offlineBase,
+    `/api/bots/${encodeURIComponent(COPY_BOT)}/conversations?tenant=${TENANT}`,
+  );
+  assert.equal(offlineConv.status, 200);
+  const offlineConversation = offlineConv.body.conversations[0];
+  const offlineChatApi = await apiJson(offlineBase, `/api/bots/${encodeURIComponent(COPY_BOT)}/chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      tenant: TENANT,
+      conversation_id: offlineConversation.conversation_id,
+      ...turnScopeForConversation(offlineConversation),
+      message: "API offline 對照",
+      idempotency_key: "e2e-offline-api-1",
+      page: "/",
+    }),
+  });
+  assert.equal(offlineChatApi.status, 200, `offline chat API 失敗：${JSON.stringify(offlineChatApi.body)}`);
+  assert.equal(offlineChatApi.body.responder_mode, "offline_rules");
+  assert.ok(offlineChatApi.body.message.content_text.includes("未呼叫模型"));
+  pass("K1 offline_rules：API 回 responder_mode=offline_rules／responder_configured=false；能力卡與回覆內容一致顯示未呼叫模型");
+  await offlineHandle.close();
 
   assert.deepEqual(consoleErrors, [], `console.error：${consoleErrors.join(" | ")}`);
   assert.deepEqual(pageErrors, [], `pageerror：${pageErrors.join(" | ")}`);
