@@ -1511,6 +1511,63 @@ describe("durable bot_proposals API：cutover 後 creation → confirm → apply
     expect(allowedStill && allowedStill.available && allowedStill.bot.config.model_binding?.model).not.toBe("m-exec");
   });
 
+  it("durable 提案缺少 durable row → legacy apply fail closed（PROPOSAL_DURABLE_MISSING）", async () => {
+    const f = setup();
+    applyCutover(f);
+    const responder = async () => ({
+      reply: "已提案",
+      proposal: {
+        kind: "update_role_model_binding",
+        title: "更新角色模型",
+        payload: { provider: "custom-openai", model: "m-exec", thinking: "off" },
+      },
+    });
+    const app = makeApp(f, { flag: false, responder });
+    const ctx = await getContext(app, TEAM_COPY_QUERY);
+    expect(ctx.status).toBe(200);
+    const chat = await postChat(app, {
+      scopeVersion: 2,
+      tenant: "demo-tenant",
+      brand: "nordic-roast",
+      page: "/team",
+      roleIntent: "copywriter",
+      campaignId: "camp-1",
+      stageId: "S3_COPY",
+      mode: "intel",
+      message: "請改角色模型 missing",
+      history: [],
+      sourceScope: ctx.body.scope,
+      contextKey: ctx.body.contextKey,
+    });
+    expect(chat.status).toBe(200);
+    const proposalId = chat.body.proposal.proposalId as string;
+    const db = CatalogDb.open(f.tenantDir);
+    try {
+      db.db.prepare("DELETE FROM bot_proposals WHERE proposal_id = ?").run(proposalId);
+    } finally {
+      db.close();
+    }
+    const applied = await postApply(app, {
+      scopeVersion: 2,
+      tenant: "demo-tenant",
+      brand: "nordic-roast",
+      page: "/team",
+      roleIntent: "copywriter",
+      campaignId: "camp-1",
+      stageId: "S3_COPY",
+      mode: "intel",
+      sourceScope: ctx.body.scope,
+      contextKey: ctx.body.contextKey,
+      proposalId,
+      target: chat.body.proposal.target,
+      operator: "owner-1",
+    });
+    expect(applied.status).toBe(409);
+    expect(applied.body.code).toBe("PROPOSAL_DURABLE_MISSING");
+    const entry = loadBotEntry({ registryDir: f.registryDir, tenantDir: f.tenantDir, botId: "role:copywriter" });
+    expect(entry && entry.available && entry.bot.config.model_binding?.model).not.toBe("m-exec");
+  });
+
   it("legacy apply 的 already_applied replay 必補 durable 同步（不重複執行）", async () => {
     const f = setup();
     applyCutover(f);
@@ -1565,7 +1622,7 @@ describe("durable bot_proposals API：cutover 後 creation → confirm → apply
     const db = CatalogDb.open(f.tenantDir);
     try {
       db.db
-        .prepare("UPDATE bot_proposals SET status = 'pending', result_json = NULL WHERE proposal_id = ?")
+        .prepare("UPDATE bot_proposals SET status = 'confirmed', result_json = NULL WHERE proposal_id = ?")
         .run(proposalId);
     } finally {
       db.close();

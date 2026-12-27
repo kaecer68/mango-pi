@@ -1996,6 +1996,7 @@ interface PendingProposal {
   target: HarnessProposalTargetV2;
   payload: Record<string, unknown>;
   confirmation: HarnessProposalConfirmationV2;
+  requiresDurable?: boolean;
   result?: Record<string, unknown>;
 }
 
@@ -3322,9 +3323,67 @@ async function runFlagOnHarnessChatRequest(
     if (JSON.stringify(body.target) !== JSON.stringify(pending.target)) {
       throw apiError(409, "target 與 server 核發的提案不符（可能被竄改）", "TAMPERED_TARGET");
     }
-    // 冪等重試（double click/retry）：回放同結果，不做 freshness/capability 複檢
-    // （資料指紋可能正是被第一次套用更新，例如 route_s3 會寫 campaign_state）。
+    const durableTenantDir = path.join(deps.tenantsRoot, scope.tenant);
+    const durableDbFile = path.join(durableTenantDir, "assets", "catalog.db");
+    let durableRow: BotProposalRow | null = null;
+    if (fs.existsSync(durableDbFile)) {
+      const durableDb = CatalogDb.open(durableTenantDir);
+      try {
+        const row = getBotProposalById(durableDb.db, proposalId);
+        if (row && row.tenant_id === scope.tenant) durableRow = row;
+      } finally {
+        durableDb.close();
+      }
+    }
+    if (pending.requiresDurable && !durableRow) {
+      throw apiError(409, "提案缺少 durable 狀態，請重新產生提案。", "PROPOSAL_DURABLE_MISSING");
+    }
+    const expectedDurableBotId = botActor?.bot_id ?? "workspace-assistant";
+    const operatorForDurable = (): string => {
+      const operator = pickString(body.operator, body.confirmed_by, body.actor);
+      if (!operator) {
+        throw apiError(403, "只有確認這個提案的人可以套用。", "CONFIRMATION_ACTOR_MISMATCH");
+      }
+      return operator;
+    };
+    const requireDurableOperator = (row: BotProposalRow): void => {
+      if (!row.confirmed_by || row.confirmed_by !== operatorForDurable()) {
+        throw apiError(403, "只有確認這個提案的人可以套用。", "CONFIRMATION_ACTOR_MISMATCH");
+      }
+    };
+    const durableBlocked = (status: string): never => {
+      const blocked: Record<string, { status: number; code: string; message: string }> = {
+        pending: { status: 409, code: "PROPOSAL_NOT_CONFIRMED", message: "提案尚未確認；請先確認提案。" },
+        rejected: { status: 409, code: "PROPOSAL_REJECTED", message: "提案已被拒絕，不可套用。" },
+        expired: { status: 409, code: "PROPOSAL_EXPIRED", message: "提案已過期，請重新產生提案。" },
+        stale: { status: 409, code: "PROPOSAL_STALE", message: "提案確認後設定已改變，請重新產生提案。" },
+        applying: { status: 409, code: "PROPOSAL_IN_PROGRESS", message: "提案正在套用中。" },
+        needs_reconcile: {
+          status: 409,
+          code: "PROPOSAL_NEEDS_RECONCILE",
+          message: "提案需要人工對帳。",
+        },
+        failed: { status: 409, code: "PROPOSAL_FAILED", message: "提案套用失敗，請重新產生提案。" },
+      };
+      const entry = blocked[status] ?? {
+        status: 409,
+        code: "PROPOSAL_NOT_CONFIRMED",
+        message: `proposal 狀態為 ${status}，不可套用。`,
+      };
+      throw apiError(entry.status, entry.message, entry.code);
+    };
+
+    // 冪等重試（double click/retry）：回放同結果，但 durable 提案仍要先驗 actor／狀態。
     if (pending.result) {
+      if (durableRow) {
+        if (durableRow.bot_id !== expectedDurableBotId) {
+          throw apiError(404, "找不到 proposal。", "PROPOSAL_NOT_FOUND");
+        }
+        requireDurableOperator(durableRow);
+        if (durableRow.status !== "applied" && durableRow.status !== "confirmed") {
+          durableBlocked(durableRow.status);
+        }
+      }
       if (!markDurableProposalLegacyApplied(deps, scope.tenant, proposalId, pending.result)) {
         throw apiError(503, "無法同步提案狀態，請重試。", "DURABLE_SYNC_FAILED");
       }
@@ -3356,88 +3415,67 @@ async function runFlagOnHarnessChatRequest(
     const payload = requirePayload(pending.kind, pending.payload);
     validateKindPayload(pending.kind, payload);
 
-    // Durable 提案（cutover／bot-aware 核發）必須經 durable confirm／operator／TTL／digest 驗證；
-    // 舊 legacy 路徑不得繞過 durable 狀態（rejected／未確認／過期一律拒絕）。
-    const durableTenantDir = path.join(deps.tenantsRoot, scope.tenant);
-    const durableDbFile = path.join(durableTenantDir, "assets", "catalog.db");
-    if (fs.existsSync(durableDbFile)) {
-      const durableDb = CatalogDb.open(durableTenantDir);
-      try {
-        const durableRow = getBotProposalById(durableDb.db, proposalId);
-        if (durableRow && durableRow.tenant_id === scope.tenant) {
-          const expectedBotId = botActor?.bot_id ?? "workspace-assistant";
-          if (durableRow.bot_id !== expectedBotId) {
-            throw apiError(404, "找不到 proposal。", "PROPOSAL_NOT_FOUND");
-          }
-          if (durableRow.status === "applied") {
-            let rowResult: Record<string, unknown> = {};
-            try {
-              const parsed = durableRow.result_json ? JSON.parse(durableRow.result_json) : {};
-              if (isPlainObject(parsed)) rowResult = parsed;
-            } catch {
-              rowResult = {};
-            }
-            unregisterLegacyPendingProposal(deps.tenantsRoot, proposalId);
-            earlyResponse = c.json({
-              ok: true,
-              proposalId,
-              kind: pending.kind,
-              applied: false,
-              already_applied: true,
-              result: rowResult,
-            });
-            return;
-          }
-          const blocked: Record<string, { status: number; code: string; message: string }> = {
-            pending: { status: 409, code: "PROPOSAL_NOT_CONFIRMED", message: "提案尚未確認；請先確認提案。" },
-            rejected: { status: 409, code: "PROPOSAL_REJECTED", message: "提案已被拒絕，不可套用。" },
-            expired: { status: 409, code: "PROPOSAL_EXPIRED", message: "提案已過期，請重新產生提案。" },
-            stale: { status: 409, code: "PROPOSAL_STALE", message: "提案確認後設定已改變，請重新產生提案。" },
-            applying: { status: 409, code: "PROPOSAL_IN_PROGRESS", message: "提案正在套用中。" },
-            needs_reconcile: {
-              status: 409,
-              code: "PROPOSAL_NEEDS_RECONCILE",
-              message: "提案需要人工對帳。",
-            },
-            failed: { status: 409, code: "PROPOSAL_FAILED", message: "提案套用失敗，請重新產生提案。" },
-          };
-          if (durableRow.status !== "confirmed") {
-            const entry = blocked[durableRow.status] ?? {
-              status: 409,
-              code: "PROPOSAL_NOT_CONFIRMED",
-              message: `proposal 狀態為 ${durableRow.status}，不可套用。`,
-            };
-            throw apiError(entry.status, entry.message, entry.code);
-          }
-          const operator = pickString(body.operator, body.confirmed_by, body.actor);
-          if (!operator || durableRow.confirmed_by !== operator) {
-            throw apiError(403, "只有確認這個提案的人可以套用。", "CONFIRMATION_ACTOR_MISMATCH");
-          }
-          if (durableRow.expires_at < new Date().toISOString()) {
-            throw apiError(409, "提案已過期，請重新產生提案。", "PROPOSAL_EXPIRED");
-          }
-          const snapshot = buildDurableProposalExecutionSnapshot(deps, durableRow);
-          const expectedDigest = durableRow.confirmation_digest ?? "";
-          const actualDigest =
-            snapshot && durableRow.confirmed_by
-              ? computeBotProposalConfirmationDigest(durableRow, durableRow.confirmed_by, snapshot)
-              : "";
-          if (!snapshot || !expectedDigest || actualDigest !== expectedDigest) {
-            markBotProposalStale(durableDb.db, {
-              proposalId: durableRow.proposal_id,
-              tenantId: durableRow.tenant_id,
-              botId: durableRow.bot_id,
-              errorCode: "PROPOSAL_STALE",
-              now: new Date().toISOString(),
-            });
-            throw apiError(409, "提案確認後設定已改變，請重新產生提案。", "PROPOSAL_STALE");
-          }
+    // Durable 提案（cutover／bot-aware 核發）必須經 durable confirm／operator／TTL／digest 驗證。
+    if (durableRow) {
+      if (durableRow.bot_id !== expectedDurableBotId) {
+        throw apiError(404, "找不到 proposal。", "PROPOSAL_NOT_FOUND");
+      }
+      if (durableRow.status === "applied") {
+        requireDurableOperator(durableRow);
+        let rowResult: Record<string, unknown> = {};
+        try {
+          const parsed = durableRow.result_json ? JSON.parse(durableRow.result_json) : {};
+          if (isPlainObject(parsed)) rowResult = parsed;
+        } catch {
+          rowResult = {};
         }
-      } finally {
-        durableDb.close();
+        unregisterLegacyPendingProposal(deps.tenantsRoot, proposalId);
+        earlyResponse = c.json({
+          ok: true,
+          proposalId,
+          kind: pending.kind,
+          applied: false,
+          already_applied: true,
+          result: rowResult,
+        });
+        return;
+      }
+      if (durableRow.status !== "confirmed") {
+        durableBlocked(durableRow.status);
+      }
+      requireDurableOperator(durableRow);
+      if (durableRow.expires_at < new Date().toISOString()) {
+        throw apiError(409, "提案已過期，請重新產生提案。", "PROPOSAL_EXPIRED");
+      }
+      const snapshot = buildDurableProposalExecutionSnapshot(deps, durableRow);
+      const expectedDigest = durableRow.confirmation_digest ?? "";
+      const actualDigest =
+        snapshot && durableRow.confirmed_by
+          ? computeBotProposalConfirmationDigest(durableRow, durableRow.confirmed_by, snapshot)
+          : "";
+      if (!snapshot || !expectedDigest || actualDigest !== expectedDigest) {
+        const staleDb = CatalogDb.open(durableTenantDir);
+        try {
+          markBotProposalStale(staleDb.db, {
+            proposalId: durableRow.proposal_id,
+            tenantId: durableRow.tenant_id,
+            botId: durableRow.bot_id,
+            errorCode: "PROPOSAL_STALE",
+            now: new Date().toISOString(),
+          });
+        } finally {
+          staleDb.close();
+        }
+        throw apiError(409, "提案確認後設定已改變，請重新產生提案。", "PROPOSAL_STALE");
       }
     }
-
+    if (isBotCutoverWriteFrozen(deps.tenantsRoot)) {
+      throw apiError(
+        409,
+        "bot authority cutover 進行中（preparing／reversing）：全域停寫，暫停套用 proposal。",
+        "CUTOVER_FROZEN",
+      );
+    }
     execHolder.promise = executeProposal(deps, { ...pending, target }, scope.tenant);
     };
     try {
@@ -3542,9 +3580,9 @@ function persistDurableProposal(
   route: AssistantResolvedRoute,
   proposal: HarnessProposalV2,
   actor?: BotRouterActor | null,
-): void {
+): boolean {
   const context = resolveDurableProposalContext(deps, scope, actor);
-  if (!context) return;
+  if (!context) return false;
   const tenantDir = path.join(deps.tenantsRoot, scope.tenant);
   try {
     const db = CatalogDb.open(tenantDir);
@@ -3595,11 +3633,12 @@ function persistDurableProposal(
         idempotency_key: proposal.proposalId,
         expires_at: expiresAt,
       });
+      return true;
     } finally {
       db.close();
     }
   } catch {
-    // durable 寫入失敗不阻斷既有 legacy pending 路徑；此提案仍可用 legacy apply。
+    return false;
   }
 }
 
@@ -3760,6 +3799,13 @@ export async function executeDurableBotProposal(
   deps: ApiDeps,
   row: BotProposalRow,
 ): Promise<Record<string, unknown>> {
+  if (isBotCutoverWriteFrozen(deps.tenantsRoot)) {
+    throw apiError(
+      409,
+      "bot authority cutover 進行中（preparing／reversing）：全域停寫，暫停套用 proposal。",
+      "CUTOVER_FROZEN",
+    );
+  }
   const sourceScope = JSON.parse(row.source_scope_json) as HarnessSourceScope;
   const writeTarget = row.write_target_json
     ? (JSON.parse(row.write_target_json) as HarnessWriteTarget)
@@ -3848,8 +3894,13 @@ function tryBuildProposalInner(
       target,
       payload,
       confirmation,
+      requiresDurable: Boolean(actor),
     }, deps.tenantsRoot);
-    if (actor) persistDurableProposal(deps, scope, route, proposal, actor);
+    if (actor && !persistDurableProposal(deps, scope, route, proposal, actor)) {
+      pendingProposals.delete(proposalId);
+      unregisterLegacyPendingProposal(deps.tenantsRoot, proposalId);
+      return { ok: false, reason: "durable proposal 寫入失敗，請重試" };
+    }
     return { ok: true, proposal };
   } catch (error) {
     return {
