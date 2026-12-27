@@ -21,6 +21,11 @@ import { ConflictError, sha256Text } from "../../core/runtime/yaml-guard";
 import { loadTaskDefinition } from "../../core/engine/shared";
 import { CatalogDb } from "../../core/db/catalog-db";
 import { normalizeModelBinding } from "../../shared/model-binding";
+import {
+  isBotCutoverActive,
+  isBotCutoverActiveForTenantDir,
+} from "../../core/runtime/bot-cutover-state";
+import { loadBotEntry } from "../../core/runtime/bot-registry";
 import type {
   BrandDetail,
   BrandSummary,
@@ -97,6 +102,29 @@ function roleDiskSha256(registryDir: string, ref: string, tenantDir?: string): s
   } catch {
     return undefined;
   }
+}
+
+
+function projectRoleBotModel(
+  deps: ApiDeps,
+  roleRef: string,
+  tenantDir: string | undefined,
+  target: RoleSummary | RoleDetail,
+): void {
+  const cutover = tenantDir
+    ? isBotCutoverActiveForTenantDir(tenantDir)
+    : isBotCutoverActive(deps.tenantsRoot);
+  if (!cutover) return;
+  const entry = loadBotEntry({
+    registryDir: deps.registryDir,
+    ...(tenantDir ? { tenantDir } : { baseOnly: true, cutoverActive: true, ignorePending: true }),
+    botId: `role:${roleRef}`,
+  });
+  const binding = entry && entry.available ? normalizeModelBinding(entry.bot.config.model_binding) : null;
+  if (binding) target.model_binding = binding;
+  else delete target.model_binding;
+  if (entry && entry.available) target.disabled = entry.bot.config.status === "disabled";
+  target.model_binding_source = "bot_store";
 }
 
 function loadProductCatalog(
@@ -632,7 +660,7 @@ export function registerRegistryRoutes(app: Hono, deps: ApiDeps): void {
       const result = loadEffectiveRoleProfile(deps.registryDir, ref, tenantDir);
       const profile = result.profile;
       const sha256 = roleDiskSha256(deps.registryDir, ref, tenantDir);
-      return {
+      const summary: RoleSummary = {
         ref,
         role_ref: ref,
         id: String(profile.id ?? ref),
@@ -653,6 +681,8 @@ export function registerRegistryRoutes(app: Hono, deps: ApiDeps): void {
         disabled: (profile as Record<string, unknown>).disabled === true,
         ...(sha256 ? { sha256 } : {}),
       };
+      projectRoleBotModel(deps, ref, tenantDir, summary);
+      return summary;
     });
     return c.json({ ok: true, tenant: tenant ?? null, roles });
   });
@@ -698,6 +728,7 @@ export function registerRegistryRoutes(app: Hono, deps: ApiDeps): void {
       forbidden_tools_locked: profileResult.forbiddenToolsLocked,
       referenced_by: scanRoleReferences(deps, ref, tenantDir),
     };
+    projectRoleBotModel(deps, ref, tenantDir, detail);
     return c.json({ ok: true, role: detail });
   });
 

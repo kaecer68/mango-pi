@@ -59,7 +59,13 @@ export function TeamPage() {
     const profile = res.profile ?? {};
     setDisplayName(String(res.display_name || res.name || res.id || ""));
     setDescription(String(profile.description || res.description || ""));
-    setModelBinding(normalizeModelBinding(res.model_binding ?? profile.model_binding));
+    setModelBinding(
+      normalizeModelBinding(
+        res.model_binding_source === "bot_store"
+          ? res.model_binding
+          : (res.model_binding ?? profile.model_binding),
+      ),
+    );
     setSkillDraft({ skills: [...(res.skills ?? [])] });
     setMaxTurns(Number(profile.default_max_turns ?? res.default_max_turns ?? 10));
     const meta = (res.role_meta ?? {}) as Record<string, unknown>;

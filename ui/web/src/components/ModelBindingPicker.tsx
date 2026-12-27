@@ -182,7 +182,9 @@ export function ModelBindingPicker({
 
       {partitioned.excluded.length > 0 && (
         <div className="tiny model-picker-excluded">
-          另有 {partitioned.excluded.length} 個模型缺少必要能力，未列出。
+          {requiredDetails.length > 0
+            ? `此角色必要能力（${requiredDetails.map((item) => item.label).join("、")}）：另有 ${partitioned.excluded.length} 個未具備的模型已隱藏。`
+            : `另有 ${partitioned.excluded.length} 個模型未列出。`}
         </div>
       )}
 

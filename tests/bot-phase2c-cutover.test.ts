@@ -546,6 +546,12 @@ describe("Phase 2C cutover 後寫入委託 bot store（單一權威，不雙寫�
     expect(ctx.status).toBe(200);
     expect(ctx.body.snapshot.role_execution_model.model).toBe("m-exec");
     expect(ctx.body.snapshot.role_execution_model.model_source).toBe("bot_primary");
+    // Team UI 重新讀 detail 時也必須看到 bot store 現值（不能退回舊 YAML null，否則顯示未設定）。
+    const detailAfter = await json(await app.request("/api/roles/detail?tenant=demo-tenant&ref=copywriter"));
+    expect(detailAfter.role.model_binding?.model).toBe("m-exec");
+    expect(detailAfter.role.model_binding_source).toBe("bot_store");
+    const listAfter = await json(await app.request("/api/roles?tenant=demo-tenant"));
+    expect(listAfter.roles.find((r: any) => r.ref === "copywriter")?.model_binding?.model).toBe("m-exec");
     // 舊 role 寫入+投影交易在 cutover 後一律拒絕（不得覆寫 bot store）
     expect(() =>
       writeTenantRoleWithProjection({
