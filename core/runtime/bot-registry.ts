@@ -40,6 +40,11 @@ import { CORE_SKILL_WHITELIST } from "./skill-composer";
 import { sha256Text } from "./yaml-guard";
 import { loadEffectiveRoleProfile } from "../engine/override-resolver";
 import { isBotCutoverActiveForTenantDir } from "./bot-cutover-state";
+import {
+  BOT_TOMBSTONE_FILENAME,
+  loadTombstoneBotFromRevisions,
+  readTombstoneMarker,
+} from "./bot-tombstone";
 
 export class BotRegistryFatalError extends Error {
   readonly code = "INVALID_BOT_REGISTRY" as const;
@@ -1373,22 +1378,68 @@ export function loadBotRegistry(options: LoadBotRegistryOptions): BotEntry[] {
         });
       }
     }
-    // tenant 投影檔指向不存在的 base bot（自訂但 role 已無 profile）→ 隔離該 bot，不影響其他
+    // tenant 投影檔指向不存在的 base bot（自訂但 role 已無 profile）→ 隔離該 bot，不影響其他；
+    // 若為刪除流程寫入的 tombstone marker → 由 bot_revisions 的 deleted sanitized snapshot 載入
+    // status=deleted（永不執行，歷史保留；§12.9）。
     const overridesDir = path.join(tenantDir, "overrides", "bots");
     if (fs.existsSync(overridesDir)) {
       for (const dir of fs.readdirSync(overridesDir, { withFileTypes: true })) {
         if ((!dir.isDirectory() && !dir.isSymbolicLink()) || dir.name.startsWith(".")) continue;
         const candidate = path.join(overridesDir, dir.name, "bot.override.yaml");
+        const tombstoneMarkerPath = path.join(overridesDir, dir.name, BOT_TOMBSTONE_FILENAME);
         let candidateExists = false;
+        let tombstoneExists = false;
         try {
           candidateExists = fs.existsSync(candidate);
+          tombstoneExists = fs.existsSync(tombstoneMarkerPath);
         } catch {
           candidateExists = false;
+          tombstoneExists = false;
         }
-        if (!candidateExists) continue;
+        if (!candidateExists && !tombstoneExists) continue;
         const decoded = botIdFromSafeDir(dir.name);
         if (decoded === null || knownIds.has(decoded)) continue;
         if (entries.some((entry) => entry.bot_id === decoded)) continue;
+        if (tombstoneExists) {
+          if (!realPathInside(overridesDir, tombstoneMarkerPath)) {
+            entries.push({
+              bot_id: decoded,
+              available: false,
+              reason_code: "INVALID_BOT_OVERRIDE",
+              message: "tenant bot tombstone marker 路徑逃出 overrides/bots 邊界",
+              projection_state: null,
+              override_path: null,
+            });
+            continue;
+          }
+          const marker = readTombstoneMarker(tenantDir, decoded);
+          if (!marker) {
+            entries.push({
+              bot_id: decoded,
+              available: false,
+              reason_code: "INVALID_BOT_OVERRIDE",
+              message: "tenant bot tombstone marker 損壞或 bot_id 不一致",
+              projection_state: null,
+              override_path: null,
+            });
+            continue;
+          }
+          const tombstone = loadTombstoneBotFromRevisions(tenantDir, decoded);
+          if (tombstone) {
+            entries.push({ bot_id: decoded, available: true, bot: tombstone });
+          } else {
+            entries.push({
+              bot_id: decoded,
+              available: false,
+              reason_code: "BOT_NOT_FOUND",
+              message: "bot 已 tombstone 但 bot_revisions 缺少 deleted sanitized snapshot",
+              projection_state: null,
+              override_path: null,
+            });
+          }
+          continue;
+        }
+        if (!candidateExists) continue;
         if (!realPathInside(overridesDir, candidate)) {
           entries.push({
             bot_id: decoded,

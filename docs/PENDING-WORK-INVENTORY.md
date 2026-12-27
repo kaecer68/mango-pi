@@ -14,14 +14,16 @@
 - 真實 tenant 的 derived projection role default bindings 清理；未授權的 OpenAI／DeepSeek provider 設定已還原（保留原 assistant 使用的 minimax-cn 設定）。
 - 2026-12-26 業主定案：credential policy 改為 manual-only；process.env／mmx／pi-ai env fallback 不再自動採用（呼叫端明確注入或 `allowEnv:true` 才可用）；Setup 只接受 UI 手動儲存的憑證。
 - 2026-12-26 業主定案：未綁定角色可先儲存其他欄位；Team UI 與 API 皆允許，執行時缺 binding 仍 fail closed。
+- 2026-12-26 Setup 手動憑證流程隔離 E2E 完成：`scripts/setup-manual-credentials-e2e.ts`（11 checks）新增／編輯／Team 選單／logout／自訂供應商；`scripts/model-settings-e2e.ts` 維持通過。
+- 2026-12-26 custom bot tombstone／生命週期完成（§12.9）：`core/runtime/bot-tombstone.ts`、registry tombstone loader、delete/rollback/audit、bot API 拒絕修改 deleted、同 slug 重建清除 marker；`tests/bot-tombstone.test.ts`。
 
 ## 尚未完成／待驗收
 
 ### Setup、Provider Center、角色 UI
-- Setup／Team 瀏覽器 smoke 已完成：`scripts/model-settings-e2e.ts` 通過（Setup providers、Team 角色模型選擇、AI 助理模型、UI/UX 無溢出、console/external requests 0；使用 fake providers，零真實 API）。仍待「輸入有效 API Key → live fetch 最新模型」的真實憑證 UAT（需要使用者手動輸入憑證；不做自動 env fallback）。
+- Setup／Team 瀏覽器 smoke 已完成：`scripts/model-settings-e2e.ts` 通過；新增 `scripts/setup-manual-credentials-e2e.ts` 以 mock fetcher 驗證手動憑證、live fetch、Team 選單、logout 與底座重新加入；兩者零真實 API。
 - 決定：Provider snapshot 保留 pi-ai 內建模型 metadata（source=builtin，預設 visible=false）供能力推斷；不作為可選清單，不再列為 blocker。
-- Provider「刪除設定」已於單元/整合測試與 UI 對話框實作；仍待完整 Playwright 操作確認（不呼叫真實 provider）。
-- 多供應商並存、真實 provider `/models` 實測（不呼叫付費 completion）與 provider 憑證失效後的重新驗證流程未做完整 UAT。
+- Provider「刪除設定」已完成單元/整合測試與 Playwright 操作確認（`setup-manual-credentials-e2e.ts`）。
+- 多供應商並存（minimax-cn + commandcode）與真實 provider `/models` 實測（不呼叫付費 completion）仍待實機 UAT；憑證失效重新驗證已有 mock 測試。
 
 ### Phase 3 A2A／Orchestrator
 - A2A `inbox/outbox`、orchestrator dispatch→人工確認→apply、grantor/recipient digest、durable lease/fence/journal/reconcile、server worker 與 formal grant flow 尚未實作（D4/D6/D7；herdr 第一版不接）。
@@ -30,7 +32,7 @@
 ### Phase 4 Bot UI／Phase 5 退場
 - BotRail 的 per-bot conversation、capability card、a2a 狀態與 bot-specific AI 助理入口尚未完整實作（目前路由與部分 operator UI 已有，非完整 Phase 4）。
 - D8：`/api/harness/v2/*` 退場需 active-client 證明、用量觀察、in-flight 遷移與 reverse recovery；Phase 5 未做。
-- `bot_proposals` durable API／狀態機、custom bot tombstone／完整 lifecycle、`recordAssetJobCall` 完整 actor/journal/bot 整合仍未完成。
+- `bot_proposals` durable API／狀態機、`recordAssetJobCall` 完整 actor/journal/bot 整合仍未完成；custom bot tombstone／lifecycle 已完成。
 
 ### Assets／成本／測試
 - Asset chat proposal kinds 仍回 501（目前走專用 Assets 面板 API）；需整合或明確認可維持獨立路徑。
@@ -42,13 +44,13 @@
 ## 驗證（2026-12-26）
 
 - `npm run typecheck` PASS；`npm run typecheck:web` PASS；`npm run build:web` PASS。
-- 全量 `npm test`：65 files / 720 tests PASS。
+- 全量 `npm test`：66 files / 724 tests PASS。
 - 所有測試使用 temp/mock；未新增真實 provider 付費呼叫。
 
 ## 真實環境現況（2026-12-26）
 
 - Tenant：`self-portfolio`（`/Users/kaecer/workspace-1/mango-pi-clients`）。
 - Cutover：已完成、`status` mode=cutover valid=true；reverse 未執行。
-- Setup 目前掛載：`minimax-cn`（既有 assistant_model 相容配置）；OpenAI／DeepSeek 先前由本工作階段誤加設定已移除，底座仍在新增目錄。
+- Setup 目前掛載：`minimax-cn`（credentials；MiniMax-M4、DeepSeek-Flash、MiniMax-M3.1-Flash）與 `commandcode`（credentials；7 個模型）；OpenAI／DeepSeek 先前由本工作階段誤加設定已移除，底座仍在新增目錄。
 - 角色：所有 role bots 初始 model_binding 未設定；由使用者在 Team 人工選擇。
 - 備份：`/tmp/mango-mpi-clients-backup-*`、`/tmp/mkt.config.local.*`；cutover backup 保留於 tenant `.bot-cutover/backups/`。

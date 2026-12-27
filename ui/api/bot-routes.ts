@@ -908,6 +908,9 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
     const tenantDir = tenantDirOf(deps, tenant);
     const entry = loadBotEntry({ registryDir: deps.registryDir, tenantDir, botId });
     if (!entry) throw apiError(404, `找不到 bot：${botId}`, "BOT_NOT_FOUND");
+    if (entry.available && entry.bot.status === "deleted") {
+      throw apiError(409, `bot「${botId}」已刪除（tombstone），不可修改。`, "BOT_UNAVAILABLE");
+    }
     if (botId === "orchestrator" || botId === "workspace-assistant") {
       throw apiError(
         403,
@@ -1060,6 +1063,9 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
     const tenantDir = tenantDirOf(deps, tenant);
     const entry = loadBotEntry({ registryDir: deps.registryDir, tenantDir, botId });
     if (!entry) throw apiError(404, `找不到 bot：${botId}`, "BOT_NOT_FOUND");
+    if (entry.available && entry.bot.status === "deleted") {
+      throw apiError(409, `bot「${botId}」已刪除（tombstone），不可修改。`, "BOT_UNAVAILABLE");
+    }
     if (body.model_binding === undefined && body.purpose_overrides === undefined) {
       throw apiError(400, "需要 model_binding 或 purpose_overrides", "INVALID_BODY");
     }

@@ -695,7 +695,13 @@ describe("多檔 projection 兩階段：fault injection / 還原 / pending_rebui
     expect(fs.existsSync(customBotDir)).toBe(true);
     const deleted = await app.request("/api/roles/temp-bot?tenant=demo-tenant", { method: "DELETE" });
     expect(deleted.status).toBe(200);
-    expect(fs.existsSync(customBotDir)).toBe(false);
+    // 刪除後保留 tombstone（status=deleted；由 bot_revisions sanitized snapshot 載入）
+    expect(fs.existsSync(customBotDir)).toBe(true);
+    expect(fs.existsSync(path.join(customBotDir, "bot.override.yaml"))).toBe(false);
+    expect(fs.existsSync(path.join(customBotDir, "bot.tombstone.json"))).toBe(true);
+    const tomb = loadBotEntry({ registryDir: f.regDir, tenantDir: f.tenantDir, botId: "role:temp-bot" })!;
+    expect(tomb.available).toBe(true);
+    if (tomb.available) expect(tomb.bot.status).toBe("deleted");
   });
 
   it("composer 多 tenant workspace-assistant 投影：投影失敗 → config 還原、所有 tenant 投影還原", async () => {

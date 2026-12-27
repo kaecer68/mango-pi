@@ -629,7 +629,10 @@ describe("P1-2 projection transaction / restore / seed / marker", () => {
     const retry = await f.app.request("/api/roles/temp-delete?tenant=demo-tenant", { method: "DELETE" });
     expect(retry.status).toBe(200);
     expect(fs.existsSync(customDir)).toBe(false);
-    expect(fs.existsSync(botDir)).toBe(false);
+    // 刪除後留 tombstone（marker + deleted snapshot），移除可寫 override
+    expect(fs.existsSync(botDir)).toBe(true);
+    expect(fs.existsSync(path.join(botDir, "bot.override.yaml"))).toBe(false);
+    expect(fs.existsSync(path.join(botDir, "bot.tombstone.json"))).toBe(true);
   }, 15000);
 
   it("seed 多檔 transaction：write_projection fault → 全部投影檔還原、零半寫、無 marker", () => {
@@ -1962,7 +1965,7 @@ describe("v2 P1-3 projection pre-existing marker / custom delete cleanup", () =>
     expect(fs.existsSync(markerPath)).toBe(false);
   }, 15000);
 
-  it("custom delete 最後 botDir cleanup 失敗：API 仍成功（非 500）、authority/projection 完整刪除、無 marker", async () => {
+  it("custom delete 成功：authority 移除、bot.override 移除、留 tombstone marker、無 pending marker", async () => {
     const f = setup();
     const created = await f.app.request("/api/roles", {
       method: "POST",
@@ -1977,20 +1980,11 @@ describe("v2 P1-3 projection pre-existing marker / custom delete cleanup", () =>
     expect(created.status).toBe(200);
     const customDir = path.join(f.tenantDir, "overrides", "roles", "cleanup-fail");
     const botDir = path.join(f.tenantDir, "overrides", "bots", botIdSafeDir("role:cleanup-fail"));
-    const originalRmSync = fs.rmSync.bind(fs);
-    const spy = vi.spyOn(fs, "rmSync").mockImplementation((target: any, ...rest: any[]) => {
-      if (String(target) === botDir) throw new Error("injected final cleanup failure");
-      return (originalRmSync as any)(target, ...rest);
-    });
-    let deletedRes: Response;
-    try {
-      deletedRes = await f.app.request("/api/roles/cleanup-fail?tenant=demo-tenant", { method: "DELETE" });
-    } finally {
-      spy.mockRestore();
-    }
+    const deletedRes = await f.app.request("/api/roles/cleanup-fail?tenant=demo-tenant", { method: "DELETE" });
     expect(deletedRes.status).toBe(200);
     expect(fs.existsSync(customDir)).toBe(false);
     expect(fs.existsSync(path.join(botDir, "bot.override.yaml"))).toBe(false);
+    expect(fs.existsSync(path.join(botDir, "bot.tombstone.json"))).toBe(true);
     expect(fs.existsSync(path.join(botDir, "projection_state.json"))).toBe(false);
   }, 15000);
 });

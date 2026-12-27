@@ -63,6 +63,7 @@ import {
   writeTenantBotStoreModel,
 } from "../../core/runtime/bot-store-writes";
 import { loadBotEntry } from "../../core/runtime/bot-registry";
+import { clearTombstoneMarker } from "../../core/runtime/bot-tombstone";
 
 const REVIEWER_LOCKED = ["write_draft", "bash", "edit"];
 const RESERVED_ROLE_SLUGS = new Set(["orchestrator", "workspace-assistant"]);
@@ -895,6 +896,8 @@ export function registerTeamRoutes(app: Hono, deps: ApiDeps): void {
           patch: { model_binding: modelBinding },
           providerSnapshot: providerCenterSnapshotForTeam(deps),
         });
+        // 同一 slug 重建：清除舊 tombstone marker，bot 回到 active。
+        clearTombstoneMarker(tenantDir, `role:${slug}`);
       } catch (error) {
         try {
           if (profileBefore === null) fs.rmSync(profilePath, { force: true });
@@ -972,11 +975,15 @@ export function registerTeamRoutes(app: Hono, deps: ApiDeps): void {
     }
     if (info.customDir && fs.existsSync(info.customDir)) {
       if (cutoverNow) {
-        // cutover 後：移除 custom role 與其 tenant bot override（無舊投影交易可重建）。
-        fs.rmSync(info.customDir, { recursive: true, force: true });
-        fs.rmSync(path.join(tenantDir, "overrides", "bots", botIdSafeDir(`role:${roleRef}`)), {
-          recursive: true,
-          force: true,
+        // cutover 後：移除 custom role 並把 bot 轉 tombstone（status=deleted；snapshot/audit 保留）。
+        deleteCustomRoleWithProjection({
+          registryDir: deps.registryDir,
+          tenantsRoot: deps.tenantsRoot,
+          tenant: safeTenant,
+          roleRef,
+          customDir: info.customDir,
+          fault: deps.botProjectionFault,
+          allowCutover: true,
         });
         return c.json({ ok: true, deleted: true, disabled: false, custom: true, role_id: roleRef, authority: "bot_store" });
       }
@@ -1042,10 +1049,14 @@ export function registerTeamRoutes(app: Hono, deps: ApiDeps): void {
     }
     if (info.customDir && fs.existsSync(info.customDir)) {
       if (cutoverNow) {
-        fs.rmSync(info.customDir, { recursive: true, force: true });
-        fs.rmSync(path.join(tenantDir, "overrides", "bots", botIdSafeDir(`role:${roleRef}`)), {
-          recursive: true,
-          force: true,
+        deleteCustomRoleWithProjection({
+          registryDir: deps.registryDir,
+          tenantsRoot: deps.tenantsRoot,
+          tenant,
+          roleRef,
+          customDir: info.customDir,
+          fault: deps.botProjectionFault,
+          allowCutover: true,
         });
         return c.json({ ok: true, deleted: true, disabled: false, custom: true, role_id: roleRef, authority: "bot_store" });
       }

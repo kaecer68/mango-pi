@@ -44,6 +44,13 @@ import {
   isBotCutoverWriteFrozen,
   tenantsRootForTenantDir,
 } from "./bot-cutover-state";
+import {
+  botTombstonePath,
+  buildTombstoneBot,
+  loadLatestRevisionBot,
+  recordBotTombstone,
+  tombstoneMarkerContent,
+} from "./bot-tombstone";
 
 export type ProjectionFaultStage =
   | "backup"
@@ -689,6 +696,11 @@ export function verifyRoleBotProjection(params: {
   if (!entry.available) {
     throw new ProjectionWriteError(`投影驗證失敗：${botId} 被隔離（${entry.reason_code}）：${entry.message}`);
   }
+  // tombstone（status=deleted）豁免 role profile 存在檢查：由 bot_revisions sanitized snapshot 載入，
+  // 永不執行；呼叫端（resolveBotModel／router context）必須看到 deleted 並回 BOT_UNAVAILABLE。
+  if (entry.bot.status === "deleted") {
+    return entry.bot;
+  }
   // Phase 2C cutover 後：bot store 是唯一權威，舊 role YAML 僅備份，不再做投影等值比對。
   if (params.tenantDir && isBotCutoverActiveForTenantDir(params.tenantDir)) {
     return entry.bot;
@@ -1220,13 +1232,20 @@ export function writeCustomRoleWithProjection(params: {
     },
     computeProjections: () => {
       const derived = deriveTenantRoleOverride(params.registryDir, tenantDir, params.roleRef);
-      return [
+      const overridesRoot = path.join(tenantDir, "overrides", "bots");
+      const ops: ProjectionFileOp[] = [
         {
           path: derived.path,
           content: derived.content,
-          rootDir: path.join(tenantDir, "overrides", "bots"),
+          rootDir: overridesRoot,
         },
       ];
+      // 同一 slug 重新建立角色：清除舊 tombstone marker（不得讓 deleted 狀態殘留）。
+      const tombPath = botTombstonePath(tenantDir, botId);
+      if (fs.existsSync(tombPath)) {
+        ops.push({ path: tombPath, content: null, rootDir: overridesRoot });
+      }
+      return ops;
     },
     verify: () => {
       verified = verifyRoleBotProjection({
@@ -1442,6 +1461,52 @@ function listFilesRecursive(dir: string): string[] {
 }
 
 /** 自訂角色刪除：authority（role profile/overlay）與 bot 投影同一交易，失敗完整還原。 */
+interface PreparedCustomTombstone {
+  botId: string;
+  bot: LoadedBot;
+  markerPath: string;
+  markerContent: string;
+  overridePath: string;
+  rollback: () => void;
+}
+
+/**
+ * 刪除自訂角色前的 tombstone 準備：先寫最後一份 deleted sanitized snapshot + audit，
+ * 再進入檔案交易（失敗時 rollback 該 snapshot/audit，不留下假 tombstone）。
+ */
+function prepareCustomRoleTombstone(params: {
+  registryDir: string;
+  tenantDir: string;
+  roleRef: string;
+}): PreparedCustomTombstone {
+  const botId = `role:${params.roleRef}`;
+  const entry = loadBotEntry({
+    registryDir: params.registryDir,
+    tenantDir: params.tenantDir,
+    botId,
+    ignorePending: true,
+  });
+  const previous =
+    entry && entry.available ? entry.bot : loadLatestRevisionBot(params.tenantDir, botId);
+  const deletedAt = new Date().toISOString();
+  const bot = buildTombstoneBot({ botId, roleRef: params.roleRef, previous });
+  const recorded = recordBotTombstone({ tenantDir: params.tenantDir, bot, deletedAt });
+  return {
+    botId,
+    bot,
+    markerPath: botTombstonePath(params.tenantDir, botId),
+    markerContent: tombstoneMarkerContent({ botId, roleRef: params.roleRef, deletedAt }),
+    overridePath: path.join(tenantBotDir(params.tenantDir, botId), "bot.override.yaml"),
+    rollback: recorded.rollback,
+  };
+}
+
+/**
+ * 自訂角色刪除：authority（role profile/overlay）、bot override 移除、tombstone marker 與
+ * deleted snapshot 同一交易，失敗完整還原。
+ * `allowCutover=true`：Phase 2C cutover 後（bot store 為權威）的刪除走同一生命週期交易，
+ * 但仍受 preparing／reversing 全域停寫限制。
+ */
 export function deleteCustomRoleWithProjection(params: {
   registryDir: string;
   tenantsRoot: string;
@@ -1449,43 +1514,79 @@ export function deleteCustomRoleWithProjection(params: {
   roleRef: string;
   customDir: string;
   fault?: ProjectionFaultHook;
+  allowCutover?: boolean;
 }): void {
-  assertLegacyProjectionWritesAllowed(params.tenantsRoot, path.join(params.tenantsRoot, params.tenant));
   const tenantDir = path.join(params.tenantsRoot, params.tenant);
+  if (params.allowCutover) {
+    if (
+      isBotCutoverWriteFrozen(params.tenantsRoot) ||
+      isBotCutoverWriteFrozen(tenantsRootForTenantDir(tenantDir))
+    ) {
+      throw new ProjectionWriteError(
+        "bot authority cutover 進行中（preparing／reversing）：全域停寫（tombstone 交易亦停寫）。",
+      );
+    }
+  } else {
+    assertLegacyProjectionWritesAllowed(params.tenantsRoot, tenantDir);
+  }
   const botId = `role:${params.roleRef}`;
   const botDir = tenantBotDir(tenantDir, botId);
-  const botFile = path.join(botDir, "bot.override.yaml");
   const overridesRoot = path.join(tenantDir, "overrides", "bots");
   const authorityFiles = listFilesRecursive(params.customDir).map((file) => ({
     path: file,
     before: fs.readFileSync(file, "utf8"),
   }));
-  applyLegacyWriteWithProjection({
-    tenantsRoot: params.tenantsRoot,
-    authorityFiles,
-    pendingTargets: [{ dir: botDir, botId }],
-    writeAuthority: () => {
-      fs.rmSync(params.customDir, { recursive: true, force: true });
-      if (fs.existsSync(params.customDir)) {
-        throw new ProjectionWriteError("無法移除自訂角色目錄");
-      }
-    },
-    computeProjections: () => [{ path: botFile, content: null, rootDir: overridesRoot }],
-    verify: () => {
-      if (fs.existsSync(params.customDir)) {
-        throw new ProjectionWriteError("自訂角色目錄仍存在（刪除未完成）");
-      }
-      if (fs.existsSync(botFile)) {
-        throw new ProjectionWriteError("自訂角色 bot 投影仍存在（刪除未完成）");
-      }
-    },
-    fault: params.fault,
+  const tombstone = prepareCustomRoleTombstone({
+    registryDir: params.registryDir,
+    tenantDir,
+    roleRef: params.roleRef,
   });
-  // 交易成功後的非必要 cleanup：失敗只留下空目錄，不得在 commit 後追加會造成 500 的 mutation。
   try {
-    if (fs.existsSync(botDir)) fs.rmSync(botDir, { recursive: true, force: true });
-  } catch {
-    // 留空目錄比半寫安全；authority 與 bot 投影檔已完整刪除並驗證。
+    applyLegacyWriteWithProjection({
+      tenantsRoot: params.tenantsRoot,
+      authorityFiles,
+      pendingTargets: [{ dir: botDir, botId }],
+      writeAuthority: () => {
+        fs.rmSync(params.customDir, { recursive: true, force: true });
+        if (fs.existsSync(params.customDir)) {
+          throw new ProjectionWriteError("無法移除自訂角色目錄");
+        }
+      },
+      computeProjections: () => [
+        // 移除可寫 override；改以 tombstone marker + bot_revisions snapshot 表示 deleted 狀態。
+        { path: tombstone.overridePath, content: null, rootDir: overridesRoot },
+        { path: tombstone.markerPath, content: tombstone.markerContent, rootDir: overridesRoot },
+      ],
+      verify: () => {
+        if (fs.existsSync(params.customDir)) {
+          throw new ProjectionWriteError("自訂角色目錄仍存在（刪除未完成）");
+        }
+        if (fs.existsSync(tombstone.overridePath)) {
+          throw new ProjectionWriteError("自訂角色 bot override 仍存在（刪除未完成）");
+        }
+        if (!fs.existsSync(tombstone.markerPath)) {
+          throw new ProjectionWriteError("自訂角色 tombstone marker 未寫入（刪除未完成）");
+        }
+        const entry = loadBotEntry({
+          registryDir: params.registryDir,
+          tenantDir,
+          botId,
+          ignorePending: true,
+        });
+        if (!entry || !entry.available) {
+          throw new ProjectionWriteError(
+            `tombstone bot 無法載入：${entry && !entry.available ? `${entry.reason_code} ${entry.message}` : "BOT_NOT_FOUND"}`,
+          );
+        }
+        if (entry.bot.status !== "deleted") {
+          throw new ProjectionWriteError(`tombstone bot status=${entry.bot.status}（預期 deleted）`);
+        }
+      },
+      fault: params.fault,
+    });
+  } catch (error) {
+    tombstone.rollback();
+    throw error;
   }
 }
 
@@ -1528,7 +1629,27 @@ export function restoreTenantRoleDefaultsWithProjection(params: {
   const roleStillExists = (ref: string): boolean =>
     fs.existsSync(path.join(params.registryDir, "roles", ref, "profile.yaml")) ||
     fs.existsSync(path.join(tenantDir, "overrides", "roles", ref, "profile.yaml"));
-  applyLegacyWriteWithProjection({
+  const customRefsToRemove = new Set<string>();
+  if (params.clearCustom) {
+    for (const ref of affectedRefs) {
+      const hasBaseProfile = fs.existsSync(path.join(params.registryDir, "roles", ref, "profile.yaml"));
+      const hasCustomProfile = fs.existsSync(path.join(overridesRoot, ref, "profile.yaml"));
+      if (!hasBaseProfile && hasCustomProfile) customRefsToRemove.add(ref);
+    }
+  }
+  const tombstones = new Map<string, PreparedCustomTombstone>();
+  try {
+    for (const ref of customRefsToRemove) {
+      tombstones.set(
+        ref,
+        prepareCustomRoleTombstone({
+          registryDir: params.registryDir,
+          tenantDir,
+          roleRef: ref,
+        }),
+      );
+    }
+    applyLegacyWriteWithProjection({
     tenantsRoot: params.tenantsRoot,
     authorityFiles,
     pendingTargets,
@@ -1571,7 +1692,17 @@ export function restoreTenantRoleDefaultsWithProjection(params: {
       for (const ref of affectedRefs) {
         const botId = `role:${ref}`;
         const botFile = path.join(tenantBotDir(tenantDir, botId), "bot.override.yaml");
-        if (roleStillExists(ref)) {
+        const tombstone = tombstones.get(ref);
+        if (tombstone) {
+          if (fs.existsSync(botFile)) {
+            ops.push({ path: botFile, content: null, rootDir: botOverridesRoot });
+          }
+          ops.push({
+            path: tombstone.markerPath,
+            content: tombstone.markerContent,
+            rootDir: botOverridesRoot,
+          });
+        } else if (roleStillExists(ref)) {
           const derived = deriveTenantRoleOverride(params.registryDir, tenantDir, ref);
           if (derived.content !== null) {
             ops.push({ path: derived.path, content: derived.content, rootDir: botOverridesRoot });
@@ -1586,6 +1717,26 @@ export function restoreTenantRoleDefaultsWithProjection(params: {
     },
     verify: () => {
       for (const ref of affectedRefs) {
+        const tombstone = tombstones.get(ref);
+        if (tombstone) {
+          const botFile = path.join(tenantBotDir(tenantDir, `role:${ref}`), "bot.override.yaml");
+          if (fs.existsSync(botFile)) {
+            throw new ProjectionWriteError(`已刪除自訂角色的 bot override 仍存在：${ref}`);
+          }
+          if (!fs.existsSync(tombstone.markerPath)) {
+            throw new ProjectionWriteError(`已刪除自訂角色的 tombstone marker 未寫入：${ref}`);
+          }
+          const entry = loadBotEntry({
+            registryDir: params.registryDir,
+            tenantDir,
+            botId: `role:${ref}`,
+            ignorePending: true,
+          });
+          if (!entry || !entry.available || entry.bot.status !== "deleted") {
+            throw new ProjectionWriteError(`已刪除自訂角色的 tombstone bot 無法載入：${ref}`);
+          }
+          continue;
+        }
         if (!roleStillExists(ref)) {
           const botFile = path.join(tenantBotDir(tenantDir, `role:${ref}`), "bot.override.yaml");
           if (fs.existsSync(botFile)) {
@@ -1603,6 +1754,10 @@ export function restoreTenantRoleDefaultsWithProjection(params: {
     },
     fault: params.fault,
   });
+  } catch (error) {
+    for (const tombstone of tombstones.values()) tombstone.rollback();
+    throw error;
+  }
   return { restored, customRemoved };
 }
 
