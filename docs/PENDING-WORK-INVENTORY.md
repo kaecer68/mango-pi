@@ -18,7 +18,7 @@
 ## 尚未完成／待驗收
 
 ### Setup、Provider Center、角色 UI
-- Setup 瀏覽器 smoke 已完成（實際開啟 Setup → 模型與供應商，card 顯示未設定 API Key，編輯對話框顯示「驗證憑證並取得模型」）；完整「輸入有效 API Key → 取得最新模型 → 勾選儲存 → Team 選擇器出現」Playwright UAT 尚未做（需要使用者憑證）。
+- Setup／Team 瀏覽器 smoke 已完成：`scripts/model-settings-e2e.ts` 通過（Setup providers、Team 角色模型選擇、AI 助理模型、UI/UX 無溢出、console/external requests 0；使用 fake providers，零真實 API）。仍待「輸入有效 API Key → live fetch 最新模型」的真實憑證 UAT（需要使用者手動輸入憑證；不做自動 env fallback）。
 - 決定：Provider snapshot 保留 pi-ai 內建模型 metadata（source=builtin，預設 visible=false）供能力推斷；不作為可選清單，不再列為 blocker。
 - Provider「刪除設定」已於單元/整合測試與 UI 對話框實作；仍待完整 Playwright 操作確認（不呼叫真實 provider）。
 - 多供應商並存、真實 provider `/models` 實測（不呼叫付費 completion）與 provider 憑證失效後的重新驗證流程未做完整 UAT。
