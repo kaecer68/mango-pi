@@ -303,12 +303,12 @@ export function WorkflowPage() {
       );
       setPlanResp(res);
       setPlanDraft(clonePlan(res.plan));
-      setPlanNotice("已儲存品牌編輯日曆（註解保留、樂觀鎖通過）");
+      setPlanNotice("已儲存品牌編輯日曆");
       await reloadAnti();
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : String(caught);
       if (message.includes("409") || message.includes("已被其他操作修改") || message.includes("sha256")) {
-        setPlanError("編輯日曆已被其他操作修改（409 樂觀鎖衝突）；請重新整理後再儲存。");
+        setPlanError("編輯日曆已在其他頁面被修改，請重新整理後再儲存。");
       } else {
         setPlanError(message);
       }
@@ -345,23 +345,23 @@ export function WorkflowPage() {
   return (
     <div className="stack">
       <div className="page-bar">
-        <h1>Workflow（商業價值轉譯 {stages.length} 關）</h1>
+        <h1>工作流（{stages.length} 關）</h1>
         <div className="row">
           {harnessInfo && (
             <span className="pill">
-              {`Pi 底座：${harnessInfo.effective.preset_name}（${
+              {`AI 引擎：${harnessInfo.effective.preset_name}（${
                 harnessInfo.effective.source_scope === "campaign"
-                  ? "專案覆寫"
+                  ? "此專案設定"
                   : harnessInfo.effective.source_scope === "brand"
-                    ? "行銷目標覆寫"
+                    ? "此客戶設定"
                     : harnessInfo.effective.source_scope === "tenant"
-                      ? "工作空間覆寫"
-                      : "引擎預設"
+                      ? "客戶共用設定"
+                      : "系統預設"
               }）`}
             </span>
           )}
           <button type="button" className="btn btn-sm" onClick={() => navigate("/setup?tab=harness")}>
-            調整底座
+            調整 AI 設定
           </button>
           <button type="button" className="btn btn-grad btn-sm" onClick={() => navigate("/verify")}>
             前往執行與驗收 →
@@ -435,11 +435,10 @@ export function WorkflowPage() {
                     </span>
                   </div>
                   <h3>{stage.name || stage.id}</h3>
-                  <div className="tiny">交接：{stage.provides || stage.artifact || "依契約"}</div>
+                  <div className="tiny">交給下一關：{stage.provides || stage.artifact || "依流程"}</div>
                   <div className="chip-wrap" style={{ marginTop: "auto" }}>
                     <span className="chip exec">{maker ? roleLabel(maker) : stage.role}</span>
                     {checker && <span className="chip review">{roleLabel(checker)}</span>}
-                    {stage.model_alias && <span className="chip">{stage.model_alias}</span>}
                   </div>
                 </button>
               );
@@ -485,7 +484,7 @@ export function WorkflowPage() {
               <div className="block-tag">品牌編輯日曆與內容支柱</div>
               <div className="row">
                 <span className="pill">{planResp?.is_default ? "使用安全預設" : "自訂設定"}</span>
-                {planResp?.sha256 && <span className="tiny">樂觀鎖 {planResp.sha256.slice(0, 12)}…</span>}
+                
               </div>
             </div>
             {planError && <div className="banner banner-red"><span>{planError}</span></div>}
@@ -790,9 +789,9 @@ export function WorkflowPage() {
                 </div>
                 <div className="row">
                   <button type="button" className="btn btn-green" onClick={() => void savePlan()} disabled={planSaving}>
-                    {planSaving ? "儲存中…" : "儲存編輯日曆（樂觀鎖）"}
+                    {planSaving ? "儲存中…" : "儲存編輯日曆"}
                   </button>
-                  {planResp?.is_default && <span className="tiny">目前尚未建立 editorial-plan.yaml；儲存後才會寫入品牌目錄。</span>}
+                  {planResp?.is_default && <span className="tiny">尚未儲存過編輯日曆；儲存後立即生效。</span>}
                 </div>
               </>
             )}
@@ -800,7 +799,7 @@ export function WorkflowPage() {
 
           <div className="card stack">
             <div className="between">
-              <div className="block-tag">近 14 天反重複記憶庫</div>
+              <div className="block-tag">近 14 天題材重複檢查</div>
               <button type="button" className="btn btn-sm" onClick={() => void reloadAnti()}>重新整理</button>
             </div>
             {antiError && <div className="banner banner-red"><span>{antiError}</span></div>}
@@ -808,18 +807,16 @@ export function WorkflowPage() {
               <>
                 <div className="grid-3">
                   <div className="card card-sm"><div className="tiny">掃描近期專案</div><strong>{anti.scanned_campaigns}</strong></div>
-                  <div className="card card-sm"><div className="tiny">冷卻中指紋</div><strong>{anti.blocked_fingerprints.length}</strong></div>
-                  <div className="card card-sm"><div className="tiny">過熱視角</div><strong>{anti.overused_lenses.length ? anti.overused_lenses.map((lens) => LENS_LABELS[lens] ?? lens).join("、") : "無"}</strong></div>
+                  <div className="card card-sm"><div className="tiny">近期已用題材</div><strong>{anti.blocked_fingerprints.length}</strong></div>
+                  <div className="card card-sm"><div className="tiny">重複較多的視角</div><strong>{anti.overused_lenses.length ? anti.overused_lenses.map((lens) => LENS_LABELS[lens] ?? lens).join("、") : "無"}</strong></div>
+                </div>
+                <div className="tiny">
+                  {anti.blocked_fingerprints.length === 0
+                    ? "近期沒有重複題材。"
+                    : "近期已有題材，系統會自動避開重複主題。"}
                 </div>
                 <div>
-                  <div className="tiny">冷卻中指紋清單</div>
-                  <div className="row">
-                    {anti.blocked_fingerprints.length === 0 && <span className="tiny">目前沒有冷卻中指紋</span>}
-                    {anti.blocked_fingerprints.map((fp) => <span className="pill" key={fp}>{fp}</span>)}
-                  </div>
-                </div>
-                <div>
-                  <div className="tiny">5 視角使用次數分布</div>
+                  <div className="tiny">各寫作視角使用次數</div>
                   <div className="grid-3">
                     {Object.entries(LENS_LABELS).map(([lens, label]) => (
                       <div className="card card-sm between" key={lens}>
@@ -832,7 +829,7 @@ export function WorkflowPage() {
                   </div>
                 </div>
                 <div className="card card-sm stack" style={{ gap: 4 }}>
-                  <strong>今日建議輪換組合</strong>
+                  <strong>今日建議組合</strong>
                   <div className="tiny">
                     星期：{DAY_LABELS[anti.recommended_next_slot.day] ?? anti.recommended_next_slot.day}
                     ｜ 層級：{TIER_LABELS[anti.recommended_next_slot.tier ?? ""] ?? "—"}
@@ -851,7 +848,7 @@ export function WorkflowPage() {
                     {anti.recent_items.slice(0, 6).map((item, idx) => (
                       <div className="card card-sm" key={`${item.campaign_id ?? "loop"}-${item.master_id ?? idx}`}>
                         <div className="between">
-                          <strong>{item.topic_fingerprint ?? item.master_id ?? "未命名題材"}</strong>
+                          <strong>{item.master_id ?? "未命名題材"}</strong>
                           <span className="pill">{item.perspective_lens ? (LENS_LABELS[item.perspective_lens] ?? item.perspective_lens) : "未標視角"}</span>
                         </div>
                         <div className="tiny">
@@ -868,7 +865,7 @@ export function WorkflowPage() {
 
           <div className="card stack">
             <div className="between">
-              <div className="block-tag">時事借勢雷達工作匣</div>
+              <div className="block-tag">時事話題建議</div>
               <span className="pill pill-green">{data?.loops?.length ?? 0} 個排程</span>
             </div>
             <div className="stack-sm">
@@ -905,7 +902,7 @@ export function WorkflowPage() {
                 <textarea
                   rows={3}
                   aria-label="熱點摘要"
-                  placeholder="輸入一兩句熱點內容，系統會先跑危機禁蹭與冷卻去重濾網"
+                  placeholder="輸入一兩句熱點內容，系統會先檢查是否適合搭配目前話題"
                   value={newsjackSummary}
                   onChange={(e) => setNewsjackSummary(e.target.value)}
                 />
@@ -940,7 +937,6 @@ export function WorkflowPage() {
                             配對：視角 {LENS_LABELS[result.newsjack_brief.perspective_lens] ?? result.newsjack_brief.perspective_lens}
                             ｜ 支柱 {result.newsjack_brief.pillar_name}
                             ｜ 來源 {TRIGGER_LABELS[result.newsjack_brief.source_trigger] ?? result.newsjack_brief.source_trigger}
-                            ｜ 指紋 {result.newsjack_brief.topic_fingerprint}
                           </div>
                           <div className="tiny">建議載體：{(result.newsjack_brief.suggested_carriers ?? []).map((carrier) => CARRIER_LABELS[carrier] ?? carrier).join("、")}</div>
                           <div className="tiny">{result.newsjack_brief.safety_note}</div>

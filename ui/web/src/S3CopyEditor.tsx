@@ -158,7 +158,7 @@ export function S3CopyEditor({
     return (
       <Card>
         <CardContent className="p-6 text-sm text-[#8d9aad]">
-          此階段 artifact 尚無 copy_items 或草稿檔。請先執行 S3 或回來重新整理。
+          此階段尚無文案草稿。請先執行流程，或重新整理。
         </CardContent>
       </Card>
     );
@@ -185,8 +185,7 @@ export function S3CopyEditor({
                 {dirty && <Badge tone="warn">未儲存</Badge>}
               </CardTitle>
               <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[10px] text-[#718096]">
-                <span>{selectedPath}</span>
-                {baseSha && <span>sha256 {baseSha.slice(0, 12)}…</span>}
+                <span>{selectedPath.split("/").pop()}</span>
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -199,7 +198,7 @@ export function S3CopyEditor({
                 <IconRefresh className="h-3.5 w-3.5" /> 重新載入
               </Button>
               <Button size="sm" onClick={() => void save()} loading={saving} disabled={!dirty || !draft}>
-                <IconShield className="h-3.5 w-3.5" /> 儲存並重跑 Gate 1A
+                <IconShield className="h-3.5 w-3.5" /> 儲存並檢查
               </Button>
             </div>
           </div>
@@ -209,7 +208,7 @@ export function S3CopyEditor({
           {conflict && (
             <InfoBanner
               tone="danger"
-              title="409 樂觀鎖衝突：草稿已被其他操作修改"
+              title="草稿已在其他頁面被修改"
               icon={<IconRefresh className="h-4 w-4" />}
               action={
                 <Button size="xs" variant="secondary" onClick={() => void reloadLatest()} loading={refreshing}>
@@ -223,7 +222,7 @@ export function S3CopyEditor({
           {error && <ErrorState message={error} />}
 
           <div className="grid gap-3 lg:grid-cols-2">
-            <Field label="Markdown 編輯區" hint="草稿檔案只能放可直接發佈的純文案正文；不要加入標題、metadata 或自審備註。">
+            <Field label="文案內容" hint="輸入可直接發佈的文案內容。">
               <Textarea
                 value={content}
                 onChange={(event) => setContent(event.target.value)}
@@ -233,7 +232,7 @@ export function S3CopyEditor({
               />
             </Field>
             <div className="min-w-0">
-              <div className="mb-1.5 text-xs font-semibold text-[#9eacbd]">Markdown 預覽</div>
+              <div className="mb-1.5 text-xs font-semibold text-[#9eacbd]">預覽</div>
               <div className="max-h-[480px] min-h-[420px] overflow-y-auto rounded-xl border border-[#2a3647] bg-[#0a0f16] p-4">
                 <MarkdownPreview content={content} />
               </div>
@@ -243,7 +242,7 @@ export function S3CopyEditor({
           <div className="rounded-xl border border-[#223040] bg-[#0a0f16] p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-bold text-slate-200">
-                <IconShield className="h-4 w-4 text-[#45e6b4]" /> Gate 1A 即時檢核燈號
+                <IconShield className="h-4 w-4 text-[#45e6b4]" /> 即時內容檢查
               </div>
               <div className="flex items-center gap-1.5">
                 {dirty && <Badge tone="warn">修改尚未儲存</Badge>}
@@ -256,21 +255,21 @@ export function S3CopyEditor({
                 verdict === "PASS" ? "border-[#1f6f5b] bg-[#0d2c24] text-[#7df0cd]" : "border-[#222c3a] bg-[#0d121a]",
               )}>
                 <span className={cn("h-2 w-2 rounded-full", verdict === "PASS" ? "bg-[#45e6b4]" : "bg-[#334155]")} />
-                綠燈 PASS
+                通過
               </div>
               <div className={cn(
                 "flex items-center gap-2 rounded-lg border px-2.5 py-1.5",
                 verdict === "WARN" ? "border-[#71551e] bg-[#2b210d] text-[#f5c45e]" : "border-[#222c3a] bg-[#0d121a]",
               )}>
                 <span className={cn("h-2 w-2 rounded-full", verdict === "WARN" ? "bg-[#f5c45e]" : "bg-[#334155]")} />
-                黃燈 WARN
+                提醒
               </div>
               <div className={cn(
                 "flex items-center gap-2 rounded-lg border px-2.5 py-1.5",
                 verdict === "BLOCK" ? "border-[#7c3330] bg-[#2a1212] text-[#ff9a93]" : "border-[#222c3a] bg-[#0d121a]",
               )}>
                 <span className={cn("h-2 w-2 rounded-full", verdict === "BLOCK" ? "bg-[#ff7b72]" : "bg-[#334155]")} />
-                紅燈 BLOCK
+                需修改
               </div>
             </div>
             {checks.filter((check) => check.severity === "BLOCK" || check.severity === "WARN").length > 0 && (
@@ -287,7 +286,7 @@ export function S3CopyEditor({
                           : "border-[#71551e] bg-[#2b210d] text-[#f5c45e]",
                       )}
                     >
-                      <span className="font-bold">{check.severity}</span>{" "}
+                      <span className="font-bold">{check.severity === "BLOCK" ? "需修改" : check.severity === "WARN" ? "提醒" : check.severity}</span>{" "}
                       {String(check.message ?? "")}
                       {check.evidence ? (
                         <span className="mt-0.5 block font-mono text-[10px] opacity-80">
@@ -300,7 +299,7 @@ export function S3CopyEditor({
             )}
             {!dirty && verdict === "PASS" && checks.length === 0 && (
               <div className="mt-2 flex items-center gap-1.5 text-[11px] text-[#7df0cd]">
-                <IconCheck className="h-3.5 w-3.5" /> 最近一次 Gate 1A 通過，無阻擋項目。
+                <IconCheck className="h-3.5 w-3.5" /> 最近一次檢查通過。
               </div>
             )}
           </div>

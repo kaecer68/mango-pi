@@ -8,6 +8,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { createUiApp } from "../ui/server";
+import { CatalogDb } from "../core/db/catalog-db";
+import { insertBotProposal } from "../core/db/bot-db";
 import { runBotProjectionSeed } from "../core/runtime/bot-projection";
 import { botIdSafeDir } from "../core/runtime/bot-id";
 import {
@@ -664,5 +666,95 @@ describe("server-only history 與訊息（C2、C6、C7、C8）", () => {
     expect(queryRows(f.tenantDir, "bot_messages")).toHaveLength(0);
     expect(queryRows(f.tenantDir, "bot_chat_requests")).toHaveLength(0);
     expect(f.calls).toHaveLength(0);
+  });
+});
+
+describe("durable bot_proposals API：list / get / confirm / reject", () => {
+  function insertOne(f: ReturnType<typeof setup>, idempotencyKey: string): string {
+    const db = CatalogDb.open(f.tenantDir);
+    try {
+      return insertBotProposal(db.db, {
+        tenant_id: "demo-tenant",
+        bot_id: "role:copywriter",
+        bot_revision: 1,
+        effective_bot_digest: "ebd-api",
+        resolved_model_digest: "rmd-api",
+        project_config_digest: "pcd-api",
+        role_execution_context_digest: "rec-api",
+        policy_digest: "pol-api",
+        kind: "update_s4_copy",
+        scope_key: "scope-api",
+        source_scope_json: "{}",
+        profile_id: "content-collab",
+        profile_revision: 1,
+        route_fingerprint: "rf-api",
+        target_json: JSON.stringify({ kind: "campaign_artifact" }),
+        payload_json: JSON.stringify({ path: "drafts/a.md", content: "hello" }),
+        confirmation_json: JSON.stringify({ type: "unified_diff" }),
+        idempotency_digest: "idem-api",
+        idempotency_key: idempotencyKey,
+        expires_at: "2099-01-01T00:00:00.000Z",
+      });
+    } finally {
+      db.close();
+    }
+  }
+
+  it("列出、讀取、確認與拒絕 proposal；跨 tenant 不洩漏", async () => {
+    const f = setup();
+    const p1 = insertOne(f, "key-api-1");
+    const p2 = insertOne(f, "key-api-2");
+
+    const list = await json(
+      await f.app.request("/api/bots/role%3Acopywriter/proposals?tenant=demo-tenant"),
+    );
+    expect(list.proposals.map((p: any) => p.proposal_id)).toContain(p1);
+    expect(list.proposals[0].proposal_id).toBeTruthy();
+
+    const got = await json(
+      await f.app.request(`/api/bots/role%3Acopywriter/proposals/${p1}?tenant=demo-tenant`),
+    );
+    expect(got.proposal.status).toBe("pending");
+    expect(got.proposal.target.kind).toBe("campaign_artifact");
+
+    const confirmedRes = await f.app.request(
+      `/api/bots/role%3Acopywriter/proposals/${p1}/confirm`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tenant: "demo-tenant", confirmed_by: "owner-1" }),
+      },
+    );
+    expect(confirmedRes.status).toBe(200);
+    const confirmed = await json(confirmedRes);
+    expect(confirmed.proposal.status).toBe("confirmed");
+    expect(confirmed.proposal.confirmed_by).toBe("owner-1");
+    expect(confirmed.proposal.confirmation_digest).toBeTruthy();
+
+    const rejectConfirmed = await f.app.request(
+      `/api/bots/role%3Acopywriter/proposals/${p1}/reject`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tenant: "demo-tenant", rejected_by: "owner-1" }),
+      },
+    );
+    expect(rejectConfirmed.status).toBe(409);
+
+    const rejectedRes = await f.app.request(
+      `/api/bots/role%3Acopywriter/proposals/${p2}/reject`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tenant: "demo-tenant", rejected_by: "owner-1", reason: "不採用" }),
+      },
+    );
+    expect(rejectedRes.status).toBe(200);
+    expect((await json(rejectedRes)).proposal.status).toBe("rejected");
+
+    const wrongTenant = await f.app.request(
+      `/api/bots/role%3Acopywriter/proposals/${p1}?tenant=tenant-b`,
+    );
+    expect(wrongTenant.status).toBe(404);
   });
 });

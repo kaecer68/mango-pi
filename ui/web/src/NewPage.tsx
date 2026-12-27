@@ -477,7 +477,7 @@ export function NewPage() {
             )}
           </div>
           {cloneSource && (
-            <div className="tiny">會沿用來源專案的工作流、產品、角色、技能、模型與底座設定；建立後可再調整。</div>
+            <div className="tiny">會沿用來源專案的工作流、產品、角色、技能、模型與 AI 引擎設定；建立後可再調整。</div>
           )}
           {projectError && <div className="banner banner-red"><span>{projectError}</span></div>}
           <div className="row">

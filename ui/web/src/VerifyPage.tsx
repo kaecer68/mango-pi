@@ -591,22 +591,22 @@ export function VerifyPage() {
           .map((item) => String(item.item_id ?? ""));
         setDraftNotice(
           verdict === "BLOCK"
-            ? "已儲存母本，但 Gate 1A 回報 BLOCK，請立即修正。"
+            ? "已儲存母本，但內容檢查未通過，請立即修正。"
             : `已儲存故事母本；受影響派生項需同步重新檢核：${affected.join("、") || "（尚無派生）"}`,
         );
       } else {
         setDraftNotice(
           verdict === "BLOCK"
-            ? "已儲存，但 Gate 1A 回報 BLOCK，請立即修正。"
-            : `已儲存並通過 Gate 1A（${verdict}）`,
+            ? "已儲存，但內容檢查未通過，請立即修正。"
+            : `已儲存並通過內容檢查（${verdict}）`,
         );
       }
       await refreshEverything();
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 422) {
-        setDraftError(`Gate 1A 紅線攔截（422）：${caught.message}`);
+        setDraftError(`內容檢查未通過：${caught.message}`);
       } else if (caught instanceof ApiError && caught.status === 409) {
-        setDraftError("草稿已被其他操作修改（409 樂觀鎖）；請重新載入後再儲存。");
+        setDraftError("草稿已在其他頁面被修改，請重新載入後再儲存。");
       } else {
         setDraftError(caught instanceof Error ? caught.message : String(caught));
       }
@@ -656,7 +656,7 @@ export function VerifyPage() {
       await refreshEverything();
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 409) {
-        setBriefError("視覺 Brief 已被其他操作修改（409）；請重新載入。");
+        setBriefError("視覺 Brief 已在其他頁面被修改，請重新載入。");
       } else {
         setBriefError(caught instanceof Error ? caught.message : String(caught));
       }
@@ -689,7 +689,7 @@ export function VerifyPage() {
 
   const reviseProductionItem = async (briefId: string) => {
     if (!canOperate || briefBusyId) return;
-    const note = (briefNotes[briefId] || "").trim() || `S5 成品退回：請依 VLM 品檢意見重做 ${briefId}。`;
+    const note = (briefNotes[briefId] || "").trim() || `成品退回：請依視覺品檢意見重做 ${briefId}。`;
     setBriefBusyId(briefId);
     setBriefError(null);
     setBriefNotice(null);
@@ -867,20 +867,20 @@ export function VerifyPage() {
       <div className="card-upstream between">
         <div style={{ flex: 1, minWidth: 220 }}>
           <div className="row" style={{ marginBottom: 3 }}>
-            <span className="block-tag">① 上游鎖定交接依據</span>
+            <span className="block-tag">① 本關使用的上游資料</span>
             <span className="pill">{prevTrack ? `上游 ${prevTrack.code} ${prevTrack.short}` : "起始關卡"}</span>
             {stageDetail?.inputs && stageDetail.inputs.length > 0 && (
-              <span className="tiny">{stageDetail.inputs.length} 份鎖定輸入</span>
+              <span className="tiny">{stageDetail.inputs.length} 份上游資料</span>
             )}
           </div>
           <div className="sub">
             {stageDetail?.inputs?.length
               ? stageDetail.inputs
                   .slice(0, 4)
-                  .map((inp) => `${String(inp.path ?? "input")}（${String(inp.sha256 ?? "").slice(0, 8)}…）`)
+                  .map((inp) => String(inp.path ?? "資料").split("/").pop())
                   .join(" ｜ ")
               : prevTrack
-                ? `來自 ${prevTrack.code} ${prevTrack.label} 的已核准契約與快照。`
+                ? `來自 ${prevTrack.code} ${prevTrack.label} 的已核准內容。`
                 : "本關由業主目標與品牌固定規範啟動。"}
           </div>
         </div>
@@ -894,7 +894,7 @@ export function VerifyPage() {
       {isS7 ? (
         <div className="card stack">
           <div className="between">
-            <span className="block-tag">② 《漏斗斷點歸因與上位修正工單》</span>
+            <span className="block-tag">② 《漏斗問題與修正建議》</span>
             <div className="row">
               {Object.entries(FUNNEL_SCENARIOS).map(([key, sc]) => (
                 <button
@@ -1019,7 +1019,7 @@ export function VerifyPage() {
                 </div>
                 <div className="ammo-box">
                   <strong>後置紅線安檢</strong>
-                  Gate 1A 會即時檢查禁用詞、渠道字數與 CTA；命中 BLOCK 會拒絕覆寫。
+                  送出前會即時檢查禁用詞、字數與 CTA；不符合時會阻擋儲存。
                 </div>
               </div>
               {draftNotice && <div className="banner banner-green"><span>{draftNotice}</span></div>}
@@ -1068,7 +1068,7 @@ export function VerifyPage() {
                           {Boolean(master.pillar || master.perspective_lens || master.source_trigger || master.topic_fingerprint) && (
                             <div className="row">
                               {Boolean(master.pillar) && (
-                                <span className="pill" title={master.topic_fingerprint ? `去重指紋：${String(master.topic_fingerprint)}` : undefined}>
+                                <span className="pill">
                                   支柱：{String(master.pillar)}
                                 </span>
                               )}
@@ -1082,11 +1082,6 @@ export function VerifyPage() {
                                   來源：{TRIGGER_LABELS[String(master.source_trigger)] ?? String(master.source_trigger)}
                                 </span>
                               )}
-                            </div>
-                          )}
-                          {Boolean(master.topic_fingerprint) && (
-                            <div className="tiny" style={{ opacity: 0.65 }} title={`去重指紋：${String(master.topic_fingerprint)}`}>
-                              指紋：{String(master.topic_fingerprint)}
                             </div>
                           )}
                           <div className="sub" style={{ whiteSpace: "pre-wrap", maxHeight: 110, overflowY: "auto" }}>
@@ -1203,19 +1198,19 @@ export function VerifyPage() {
                       );
                     })}
                   </div>
-                  <div className="tiny inline-code">{draftPath} ｜ sha256 {(stageDetail.drafts ?? []).find((d) => d.path === draftPath)?.sha256?.slice(0, 12) ?? "—"}</div>
+                  <div className="tiny inline-code">{draftPath.split("/").pop()}</div>
                   <textarea rows={9} value={draftContent} onChange={(e) => setDraftContent(e.target.value)} />
                   <div className="between">
                     <span className="tiny">
-                      字數 {draftContent.length} ｜ 儲存前會先驗證樂觀鎖與 Gate 1A
+                      字數 {draftContent.length} ｜ 儲存前會先檢查版本與內容規則
                     </span>
                     <button type="button" className="btn btn-green btn-sm" onClick={() => void saveDraft()} disabled={draftSaving}>
-                      {draftSaving ? "儲存安檢中…" : "儲存草稿並跑 Gate 1A"}
+                      {draftSaving ? "儲存中…" : "儲存並檢查"}
                     </button>
                   </div>
                 </>
               ) : (
-                <div className="sub">此文案關卡尚未產生草稿檔；可先執行流程或由 Harness 產生提案。</div>
+                <div className="sub">此關還沒有草稿；可先執行流程，或請右側 AI 工作區協助產生。</div>
               )}
             </div>
           )}
@@ -1359,7 +1354,7 @@ export function VerifyPage() {
 
           {activeStageId === "S5_PRODUCTION" && stageDetail && (
             <div className="stack">
-              <div className="block-tag">成品預覽與 VLM 品檢</div>
+              <div className="block-tag">成品預覽與視覺品檢</div>
               {checkpointNotice && <div className="banner banner-green"><span>{checkpointNotice}</span></div>}
               {checkpointError && <div className="banner banner-red"><span>{checkpointError}</span></div>}
               {(() => {
@@ -1369,7 +1364,7 @@ export function VerifyPage() {
                 return (
                   <div className="banner banner-amber">
                     <span>
-                      斷點快取：已保存 {count} 項完成品（續跑自動跳過不重費）
+                      已保存 {count} 項成品，續跑時不會重複產生
                     </span>
                     <button
                       type="button"
@@ -1456,7 +1451,7 @@ export function VerifyPage() {
                               <span className="pill pill-green">{realBadgeText}</span>
                             )}
                             <span className={`pill ${verdictClass}`}>
-                              VLM {VLM_VERDICT_LABELS[verdict] ?? (verdict || "待品檢")}
+                              視覺品檢 {VLM_VERDICT_LABELS[verdict] ?? (verdict || "待品檢")}
                             </span>
                           </div>
                         </div>
@@ -1479,7 +1474,7 @@ export function VerifyPage() {
                         <div className="tiny">
                           渲染策略：{RENDER_STRATEGY_LABELS[strategy] ?? (strategy || "—")}
                           {item.fallback_triggered ? "（已降級）" : ""}
-                          {item.fallback_reason ? ` ｜ ${String(item.fallback_reason)}` : ""}
+                          
                         </div>
                         <div className="tiny">
                           尺寸：{String(item.width ?? "—")}×{String(item.height ?? "—")} ｜ 比例：{String(item.aspect_ratio ?? "—")}
@@ -1512,7 +1507,7 @@ export function VerifyPage() {
                           </div>
                         )}
                         <div className="tiny">
-                          VLM 分數：{String(item.vlm_score ?? "—")} ｜ 意見：{String(item.vlm_summary ?? "（無摘要）")}
+                          視覺品檢分數：{String(item.vlm_score ?? "—")} ｜ 意見：{String(item.vlm_summary ?? "（無摘要）")}
                         </div>
                         {(Boolean(flags.text_artifact_detected) || Boolean(flags.contrast_ok === false) || Boolean(flags.subject_occluded)) && (
                           <div className="tiny">
@@ -1533,7 +1528,7 @@ export function VerifyPage() {
                           </ul>
                         )}
                         {Array.isArray(item.vlm_tags) && item.vlm_tags.length > 0 && (
-                          <div className="tiny">VLM 標籤：{(item.vlm_tags as unknown[]).map(String).join("、")}</div>
+                          <div className="tiny">視覺標籤：{(item.vlm_tags as unknown[]).map(String).join("、")}</div>
                         )}
                         <div className="field">
                           <label>單張退回 S4 重做</label>
@@ -1568,17 +1563,19 @@ export function VerifyPage() {
             <div className="stack">
               {Object.keys(artifactObj).length > 0 ? (
                 <>
-                  <div className="tiny">交付物摘要</div>
-                  <pre style={{ margin: 0, maxHeight: 330, overflow: "auto", background: "rgba(0,0,0,0.22)", border: "1px solid var(--border)", borderRadius: 10, padding: 11, fontSize: 12, color: "var(--ink-secondary)", whiteSpace: "pre-wrap" }}>
-                    {JSON.stringify(artifactObj, null, 2)}
-                  </pre>
+                  <details>
+                    <summary className="tiny">查看完整交付內容</summary>
+                    <pre style={{ margin: 0, maxHeight: 330, overflow: "auto", background: "rgba(0,0,0,0.22)", border: "1px solid var(--border)", borderRadius: 10, padding: 11, fontSize: 12, color: "var(--ink-secondary)", whiteSpace: "pre-wrap" }}>
+                      {JSON.stringify(artifactObj, null, 2)}
+                    </pre>
+                  </details>
                 </>
               ) : (
-                <div className="sub">此關尚無產出 artifact；可先執行關卡或透過上方續跑按鈕啟動。</div>
+                <div className="sub">此關尚無產出內容；可先執行關卡或按上方繼續執行。</div>
               )}
               {(stageDetail.drafts ?? []).length > 0 && (
                 <div className="tiny">
-                  草稿：{(stageDetail.drafts ?? []).map((d) => d.path).join("、")}
+                  草稿：{(stageDetail.drafts ?? []).map((d) => d.path.split("/").pop()).join("、")}
                 </div>
               )}
               {stageDetail.last_error && <div className="banner banner-red"><span>{stageDetail.last_error}</span></div>}
@@ -1592,7 +1589,7 @@ export function VerifyPage() {
           <div className="between">
             <span className="block-tag">③ 本關事前驗收清單與審查官裁決</span>
             <span className="tiny">
-              審查官：{roleLabelMap.get(activeStageId === "S3_COPY" ? "reviewers/copy-auditor" : activeStageId === "S4_CREATIVE" ? "reviewers/brief-auditor" : "") || "依流程契約"}
+              審查官：{roleLabelMap.get(activeStageId === "S3_COPY" ? "reviewers/copy-auditor" : activeStageId === "S4_CREATIVE" ? "reviewers/brief-auditor" : "") || "依流程"}
             </span>
           </div>
           <div className="grid-3">
@@ -1603,9 +1600,9 @@ export function VerifyPage() {
               </span>
             </div>
             <div className="check-row" style={{ padding: "7px 10px" }}>
-              <span>Gate 1A 紅線安檢</span>
+              <span>內容檢查</span>
               <span className={`pill ${gate1a?.verdict === "BLOCK" ? "pill-red" : gate1a?.verdict ? "pill-green" : ""}`}>
-                {stageDetail.gate1a?.verdict ? String(stageDetail.gate1a.verdict) : "未執行"}
+                {stageDetail.gate1a?.verdict === "BLOCK" ? "阻擋" : stageDetail.gate1a?.verdict === "WARN" ? "提醒" : stageDetail.gate1a?.verdict === "PASS" ? "通過" : stageDetail.gate1a?.verdict ? String(stageDetail.gate1a.verdict) : "未執行"}
               </span>
             </div>
             <div className="check-row" style={{ padding: "7px 10px" }}>
@@ -1637,7 +1634,7 @@ export function VerifyPage() {
           )}
           {stageDetail.forced_keep && (
             <div className="banner banner-amber">
-              <span>人工 force-keep：{stageDetail.forced_keep_reason}</span>
+              <span>人工保留：{stageDetail.forced_keep_reason}</span>
             </div>
           )}
         </div>
@@ -1647,7 +1644,7 @@ export function VerifyPage() {
         <div className="card card-sm stack" style={{ gap: 7 }}>
           <div className="between">
             <span className="block-tag">③ 歸因品質檢核</span>
-            <span className="tiny">依核心歸因準則（確定性斷點規則）</span>
+            <span className="tiny">依固定歸因規則</span>
           </div>
           <div className="grid-3">
             <div className="check-row" style={{ padding: "7px 10px" }}>

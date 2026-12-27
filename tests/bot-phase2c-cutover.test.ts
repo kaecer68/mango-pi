@@ -35,6 +35,8 @@ import {
   registerLegacyPendingProposal,
   listLegacyPendingProposals,
   isBotCutoverReversing,
+  writeBotCutoverReversing,
+  clearBotCutoverReversing,
 } from "../core/runtime/bot-cutover-state";
 import {
   writeTenantBotStoreModel,
@@ -174,6 +176,23 @@ async function postApply(app: ReturnType<typeof createUiApp>, body: Record<strin
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
+  return { status: res.status, body: await json(res) };
+}
+
+async function confirmDurableProposal(
+  app: ReturnType<typeof createUiApp>,
+  botId: string,
+  proposalId: string,
+  confirmedBy = "owner-1",
+) {
+  const res = await app.request(
+    `/api/bots/${encodeURIComponent(botId)}/proposals/${encodeURIComponent(proposalId)}/confirm`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", confirmed_by: confirmedBy }),
+    },
+  );
   return { status: res.status, body: await json(res) };
 }
 
@@ -546,6 +565,12 @@ describe("Phase 2C cutover 後寫入委託 bot store（單一權威，不雙寫�
     expect(ctx.status).toBe(200);
     expect(ctx.body.snapshot.role_execution_model.model).toBe("m-exec");
     expect(ctx.body.snapshot.role_execution_model.model_source).toBe("bot_primary");
+    // Team UI 重新讀 detail 時也必須看到 bot store 現值（不能退回舊 YAML null，否則顯示未設定）。
+    const detailAfter = await json(await app.request("/api/roles/detail?tenant=demo-tenant&ref=copywriter"));
+    expect(detailAfter.role.model_binding?.model).toBe("m-exec");
+    expect(detailAfter.role.model_binding_source).toBe("bot_store");
+    const listAfter = await json(await app.request("/api/roles?tenant=demo-tenant"));
+    expect(listAfter.roles.find((r: any) => r.ref === "copywriter")?.model_binding?.model).toBe("m-exec");
     // 舊 role 寫入+投影交易在 cutover 後一律拒絕（不得覆寫 bot store）
     expect(() =>
       writeTenantRoleWithProjection({
@@ -665,6 +690,29 @@ describe("Phase 2C cutover 後寫入委託 bot store（單一權威，不雙寫�
     });
     expect(roleChat.status).toBe(200);
     expect(roleChat.body.proposal?.kind).toBe("update_role_model_binding");
+    // durable bot_proposals：cutover 後提案同時落地（proposal_id 與 legacy pending 一致）。
+    {
+      const db = CatalogDb.open(f.tenantDir);
+      try {
+        const row = db.db
+          .prepare("SELECT * FROM bot_proposals WHERE proposal_id = ?")
+          .get(roleChat.body.proposal.proposalId) as Record<string, unknown> | undefined;
+        expect(row).toBeTruthy();
+        expect(row?.kind).toBe("update_role_model_binding");
+        expect(String(row?.effective_bot_digest ?? "").length).toBeGreaterThan(0);
+      } finally {
+        db.close();
+      }
+    }
+    expect(
+      (
+        await confirmDurableProposal(
+          app,
+          "workspace-assistant",
+          roleChat.body.proposal.proposalId,
+        )
+      ).status,
+    ).toBe(200);
     const roleApply = await postApply(app, {
       scopeVersion: 2,
       tenant: "demo-tenant",
@@ -678,6 +726,7 @@ describe("Phase 2C cutover 後寫入委託 bot store（單一權威，不雙寫�
       contextKey: roleCtx.body.contextKey,
       proposalId: roleChat.body.proposal.proposalId,
       target: roleChat.body.proposal.target,
+      operator: "owner-1",
     });
     expect(roleApply.status).toBe(200);
     expect(roleApply.body.result.source).toBe("bot_store");
@@ -698,6 +747,15 @@ describe("Phase 2C cutover 後寫入委託 bot store（單一權威，不雙寫�
     });
     expect(setupChat.status).toBe(200);
     expect(setupChat.body.proposal?.kind).toBe("update_assistant_model");
+    expect(
+      (
+        await confirmDurableProposal(
+          app,
+          "workspace-assistant",
+          setupChat.body.proposal.proposalId,
+        )
+      ).status,
+    ).toBe(200);
     const setupApply = await postApply(app, {
       scopeVersion: 2,
       tenant: "demo-tenant",
@@ -706,6 +764,7 @@ describe("Phase 2C cutover 後寫入委託 bot store（單一權威，不雙寫�
       contextKey: setupCtx.body.contextKey,
       proposalId: setupChat.body.proposal.proposalId,
       target: setupChat.body.proposal.target,
+      operator: "owner-1",
     });
     expect(setupApply.status).toBe(200);
     expect(setupApply.body.result.source).toBe("bot_store");
@@ -1244,5 +1303,394 @@ describe("Phase 2C CLI 安全預設與 H4 old-DB migration", () => {
     }
     expect(jobStatus(f.tenantDir, jobId).status).toBe("needs_reconcile");
     expect(jobStatus(f.tenantDir, jobId).reconcile_from_status).toBe("qa");
+  });
+});
+
+describe("durable bot_proposals API：cutover 後 creation → confirm → apply", () => {
+  it("chat 核發的提案落地 bot_proposals；confirm 後 apply 只執行一次，legacy 結果一致", async () => {
+    const f = setup();
+    applyCutover(f);
+    const responder = async () => ({
+      reply: "已提案",
+      proposal: {
+        kind: "update_role_model_binding",
+        title: "更新角色模型",
+        payload: { provider: "custom-openai", model: "m-exec", thinking: "off" },
+      },
+    });
+    const app = makeApp(f, { flag: false, responder });
+    const ctx = await getContext(app, TEAM_COPY_QUERY);
+    expect(ctx.status).toBe(200);
+    const chat = await postChat(app, {
+      scopeVersion: 2,
+      tenant: "demo-tenant",
+      brand: "nordic-roast",
+      page: "/team",
+      roleIntent: "copywriter",
+      campaignId: "camp-1",
+      stageId: "S3_COPY",
+      mode: "intel",
+      message: "請把角色模型改一下",
+      history: [],
+      sourceScope: ctx.body.scope,
+      contextKey: ctx.body.contextKey,
+    });
+    expect(chat.status).toBe(200);
+    const proposalId = chat.body.proposal.proposalId as string;
+    const botPath = `/api/bots/${encodeURIComponent("workspace-assistant")}/proposals/${encodeURIComponent(proposalId)}`;
+
+    const confirmRes = await app.request(`${botPath}/confirm`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", confirmed_by: "owner-1" }),
+    });
+    expect(confirmRes.status).toBe(200);
+    const confirmed = await json(confirmRes);
+    expect(confirmed.proposal.status).toBe("confirmed");
+
+    const applyRes = await app.request(`${botPath}/apply`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", operator: "owner-1" }),
+    });
+    const applyBody = await json(applyRes);
+    expect(applyRes.status).toBe(200);
+    expect(applyBody.applied).toBe(true);
+    expect(applyBody.proposal.status).toBe("applied");
+    const entry = loadBotEntry({ registryDir: f.registryDir, tenantDir: f.tenantDir, botId: "role:copywriter" });
+    expect(entry && entry.available && entry.bot.config.model_binding?.model).toBe("m-exec");
+
+    const replayRes = await app.request(`${botPath}/apply`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", operator: "owner-1" }),
+    });
+    const replay = await json(replayRes);
+    expect(replayRes.status).toBe(200);
+    expect(replay.applied).toBe(false);
+    expect(replay.already_applied).toBe(true);
+  });
+
+  it("apply 重算 current route/state：confirm 後 bot 設定改變 → PROPOSAL_STALE", async () => {
+    const f = setup();
+    applyCutover(f);
+    const responder = async () => ({
+      reply: "已提案",
+      proposal: {
+        kind: "update_role_model_binding",
+        title: "更新角色模型",
+        payload: { provider: "custom-openai", model: "m-exec", thinking: "off" },
+      },
+    });
+    const app = makeApp(f, { flag: false, responder });
+    const ctx = await getContext(app, TEAM_COPY_QUERY);
+    expect(ctx.status).toBe(200);
+    const chat = await postChat(app, {
+      scopeVersion: 2,
+      tenant: "demo-tenant",
+      brand: "nordic-roast",
+      page: "/team",
+      roleIntent: "copywriter",
+      campaignId: "camp-1",
+      stageId: "S3_COPY",
+      mode: "intel",
+      message: "請把角色模型改一下",
+      history: [],
+      sourceScope: ctx.body.scope,
+      contextKey: ctx.body.contextKey,
+    });
+    expect(chat.status).toBe(200);
+    const proposalId = chat.body.proposal.proposalId as string;
+    const botPath = `/api/bots/${encodeURIComponent("workspace-assistant")}/proposals/${encodeURIComponent(proposalId)}`;
+    const confirmRes = await app.request(`${botPath}/confirm`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", confirmed_by: "owner-1" }),
+    });
+    expect(confirmRes.status).toBe(200);
+    writeTenantBotStoreModel({
+      registryDir: f.registryDir,
+      tenantDir: f.tenantDir,
+      botId: "workspace-assistant",
+      patch: { model_binding: { provider: "custom-openai", model: "m-review", thinking: "off" } },
+    });
+    const applyRes = await app.request(`${botPath}/apply`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", operator: "owner-1" }),
+    });
+    expect(applyRes.status).toBe(409);
+    expect((await json(applyRes)).code).toBe("PROPOSAL_STALE");
+  });
+
+  it("legacy apply 不可繞過 durable 狀態：未確認／已拒絕／非 confirmer 全部拒絕且零套用", async () => {
+    const f = setup();
+    applyCutover(f);
+    const responder = async () => ({
+      reply: "已提案",
+      proposal: {
+        kind: "update_role_model_binding",
+        title: "更新角色模型",
+        payload: { provider: "custom-openai", model: "m-exec", thinking: "off" },
+      },
+    });
+    const app = makeApp(f, { flag: false, responder });
+    const ctx = await getContext(app, TEAM_COPY_QUERY);
+    expect(ctx.status).toBe(200);
+    const chatBody = (message: string) => ({
+      scopeVersion: 2,
+      tenant: "demo-tenant",
+      brand: "nordic-roast",
+      page: "/team",
+      roleIntent: "copywriter",
+      campaignId: "camp-1",
+      stageId: "S3_COPY",
+      mode: "intel",
+      message,
+      history: [],
+      sourceScope: ctx.body.scope,
+      contextKey: ctx.body.contextKey,
+    });
+    const chat1 = await postChat(app, chatBody("請改角色模型 1"));
+    expect(chat1.status).toBe(200);
+    const proposal1 = chat1.body.proposal.proposalId as string;
+    const applyBody = (proposal: any, extra: Record<string, unknown> = {}) => ({
+      scopeVersion: 2,
+      tenant: "demo-tenant",
+      brand: "nordic-roast",
+      page: "/team",
+      roleIntent: "copywriter",
+      campaignId: "camp-1",
+      stageId: "S3_COPY",
+      mode: "intel",
+      sourceScope: ctx.body.scope,
+      contextKey: ctx.body.contextKey,
+      proposalId: proposal.proposalId,
+      target: proposal.target,
+      ...extra,
+    });
+    const unconfirmed = await postApply(app, applyBody(chat1.body.proposal));
+    expect(unconfirmed.status).toBe(409);
+    expect(unconfirmed.body.code).toBe("PROPOSAL_NOT_CONFIRMED");
+    const rejectRes = await app.request(
+      `/api/bots/${encodeURIComponent("workspace-assistant")}/proposals/${encodeURIComponent(proposal1)}/reject`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tenant: "demo-tenant", rejected_by: "owner-1" }),
+      },
+    );
+    expect(rejectRes.status).toBe(200);
+    const rejectedApply = await postApply(app, applyBody(chat1.body.proposal, { operator: "owner-1" }));
+    expect(rejectedApply.status).toBe(409);
+    expect(rejectedApply.body.code).toBe("PROPOSAL_REJECTED");
+    const allowedBefore = loadBotEntry({
+      registryDir: f.registryDir,
+      tenantDir: f.tenantDir,
+      botId: "role:copywriter",
+    });
+    expect(allowedBefore && allowedBefore.available && allowedBefore.bot.config.model_binding?.model).not.toBe("m-exec");
+
+    const chat2 = await postChat(app, chatBody("請改角色模型 2"));
+    expect(chat2.status).toBe(200);
+    const proposal2 = chat2.body.proposal.proposalId as string;
+    expect(
+      (await confirmDurableProposal(app, "workspace-assistant", proposal2, "owner-1")).status,
+    ).toBe(200);
+    const wrongOperator = await postApply(
+      app,
+      applyBody(chat2.body.proposal, { operator: "someone-else" }),
+    );
+    expect(wrongOperator.status).toBe(403);
+    expect(wrongOperator.body.code).toBe("CONFIRMATION_ACTOR_MISMATCH");
+    const allowedStill = loadBotEntry({
+      registryDir: f.registryDir,
+      tenantDir: f.tenantDir,
+      botId: "role:copywriter",
+    });
+    expect(allowedStill && allowedStill.available && allowedStill.bot.config.model_binding?.model).not.toBe("m-exec");
+  });
+
+  it("durable 提案缺少 durable row → legacy apply fail closed（PROPOSAL_DURABLE_MISSING）", async () => {
+    const f = setup();
+    applyCutover(f);
+    const responder = async () => ({
+      reply: "已提案",
+      proposal: {
+        kind: "update_role_model_binding",
+        title: "更新角色模型",
+        payload: { provider: "custom-openai", model: "m-exec", thinking: "off" },
+      },
+    });
+    const app = makeApp(f, { flag: false, responder });
+    const ctx = await getContext(app, TEAM_COPY_QUERY);
+    expect(ctx.status).toBe(200);
+    const chat = await postChat(app, {
+      scopeVersion: 2,
+      tenant: "demo-tenant",
+      brand: "nordic-roast",
+      page: "/team",
+      roleIntent: "copywriter",
+      campaignId: "camp-1",
+      stageId: "S3_COPY",
+      mode: "intel",
+      message: "請改角色模型 missing",
+      history: [],
+      sourceScope: ctx.body.scope,
+      contextKey: ctx.body.contextKey,
+    });
+    expect(chat.status).toBe(200);
+    const proposalId = chat.body.proposal.proposalId as string;
+    const db = CatalogDb.open(f.tenantDir);
+    try {
+      db.db.prepare("DELETE FROM bot_proposals WHERE proposal_id = ?").run(proposalId);
+    } finally {
+      db.close();
+    }
+    const applied = await postApply(app, {
+      scopeVersion: 2,
+      tenant: "demo-tenant",
+      brand: "nordic-roast",
+      page: "/team",
+      roleIntent: "copywriter",
+      campaignId: "camp-1",
+      stageId: "S3_COPY",
+      mode: "intel",
+      sourceScope: ctx.body.scope,
+      contextKey: ctx.body.contextKey,
+      proposalId,
+      target: chat.body.proposal.target,
+      operator: "owner-1",
+    });
+    expect(applied.status).toBe(409);
+    expect(applied.body.code).toBe("PROPOSAL_DURABLE_MISSING");
+    const entry = loadBotEntry({ registryDir: f.registryDir, tenantDir: f.tenantDir, botId: "role:copywriter" });
+    expect(entry && entry.available && entry.bot.config.model_binding?.model).not.toBe("m-exec");
+  });
+
+  it("legacy apply 的 already_applied replay 必補 durable 同步（不重複執行）", async () => {
+    const f = setup();
+    applyCutover(f);
+    const responder = async () => ({
+      reply: "已提案",
+      proposal: {
+        kind: "update_role_model_binding",
+        title: "更新角色模型",
+        payload: { provider: "custom-openai", model: "m-exec", thinking: "off" },
+      },
+    });
+    const app = makeApp(f, { flag: false, responder });
+    const ctx = await getContext(app, TEAM_COPY_QUERY);
+    expect(ctx.status).toBe(200);
+    const chat = await postChat(app, {
+      scopeVersion: 2,
+      tenant: "demo-tenant",
+      brand: "nordic-roast",
+      page: "/team",
+      roleIntent: "copywriter",
+      campaignId: "camp-1",
+      stageId: "S3_COPY",
+      mode: "intel",
+      message: "請改角色模型 replay",
+      history: [],
+      sourceScope: ctx.body.scope,
+      contextKey: ctx.body.contextKey,
+    });
+    expect(chat.status).toBe(200);
+    const proposalId = chat.body.proposal.proposalId as string;
+    expect(
+      (await confirmDurableProposal(app, "workspace-assistant", proposalId, "owner-1")).status,
+    ).toBe(200);
+    const body = {
+      scopeVersion: 2,
+      tenant: "demo-tenant",
+      brand: "nordic-roast",
+      page: "/team",
+      roleIntent: "copywriter",
+      campaignId: "camp-1",
+      stageId: "S3_COPY",
+      mode: "intel",
+      sourceScope: ctx.body.scope,
+      contextKey: ctx.body.contextKey,
+      proposalId,
+      target: chat.body.proposal.target,
+      operator: "owner-1",
+    };
+    const first = await postApply(app, body);
+    expect(first.status).toBe(200);
+    expect(first.body.applied).toBe(true);
+    const db = CatalogDb.open(f.tenantDir);
+    try {
+      db.db
+        .prepare("UPDATE bot_proposals SET status = 'confirmed', result_json = NULL WHERE proposal_id = ?")
+        .run(proposalId);
+    } finally {
+      db.close();
+    }
+    const replay = await postApply(app, body);
+    expect(replay.status).toBe(200);
+    expect(replay.body.already_applied).toBe(true);
+    expect(replay.body.applied).toBe(false);
+    const db2 = CatalogDb.open(f.tenantDir);
+    try {
+      const row = db2.db
+        .prepare("SELECT status FROM bot_proposals WHERE proposal_id = ?")
+        .get(proposalId) as { status?: string } | undefined;
+      expect(row?.status).toBe("applied");
+    } finally {
+      db2.close();
+    }
+  });
+
+  it("durable apply 在 cutover reversing 期間必須 CUTOVER_FROZEN 且零套用", async () => {
+    const f = setup();
+    applyCutover(f);
+    const responder = async () => ({
+      reply: "已提案",
+      proposal: {
+        kind: "update_role_model_binding",
+        title: "更新角色模型",
+        payload: { provider: "custom-openai", model: "m-exec", thinking: "off" },
+      },
+    });
+    const app = makeApp(f, { flag: false, responder });
+    const ctx = await getContext(app, TEAM_COPY_QUERY);
+    expect(ctx.status).toBe(200);
+    const chat = await postChat(app, {
+      scopeVersion: 2,
+      tenant: "demo-tenant",
+      brand: "nordic-roast",
+      page: "/team",
+      roleIntent: "copywriter",
+      campaignId: "camp-1",
+      stageId: "S3_COPY",
+      mode: "intel",
+      message: "請改角色模型 frozen",
+      history: [],
+      sourceScope: ctx.body.scope,
+      contextKey: ctx.body.contextKey,
+    });
+    expect(chat.status).toBe(200);
+    const proposalId = chat.body.proposal.proposalId as string;
+    expect(
+      (await confirmDurableProposal(app, "workspace-assistant", proposalId, "owner-1")).status,
+    ).toBe(200);
+    writeBotCutoverReversing(f.tenantsRoot, { cutover_id: "test-reversing", operator: "owner-1" });
+    try {
+      const applyRes = await app.request(
+        `/api/bots/${encodeURIComponent("workspace-assistant")}/proposals/${encodeURIComponent(proposalId)}/apply`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ tenant: "demo-tenant", operator: "owner-1" }),
+        },
+      );
+      expect(applyRes.status).toBe(409);
+      expect((await json(applyRes)).code).toBe("CUTOVER_FROZEN");
+    } finally {
+      clearBotCutoverReversing(f.tenantsRoot);
+    }
+    const entry = loadBotEntry({ registryDir: f.registryDir, tenantDir: f.tenantDir, botId: "role:copywriter" });
+    expect(entry && entry.available && entry.bot.config.model_binding?.model).not.toBe("m-exec");
   });
 });

@@ -9,7 +9,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
-import type { BotConversationDto, BotSnapshotView } from "../../../shared/bot-types";
+import type { BotConversationDto, BotProposalDto, BotSnapshotView } from "../../../shared/bot-types";
 import { api } from "./api";
 import { useWorkspace } from "./WorkspaceContext";
 import { usePathname } from "./router";
@@ -21,6 +21,11 @@ import {
   botChatReplyNote,
   botConversationLabel,
   botConversationStatusLabel,
+  botProposalCanApply,
+  botProposalCanConfirm,
+  botProposalKindLabel,
+  botProposalStatusLabel,
+  botProposalSummary,
   buildBotChatTurnScope,
   buildBotConversationScope,
   buildBotRosterCard,
@@ -42,6 +47,8 @@ function newIdempotencyKey(): string {
   }
   return `ui-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
+
+const LOCAL_ACTOR = "local-owner";
 
 export function BotChatRail() {
   const pathname = usePathname();
@@ -78,8 +85,20 @@ export function BotChatRail() {
   const [busy, setBusy] = useState(false);
   const [creating, setCreating] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [convQuery, setConvQuery] = useState("");
+  const [showJumpLatest, setShowJumpLatest] = useState(false);
+  const [proposals, setProposals] = useState<BotProposalDto[]>([]);
+  const [proposalsLoading, setProposalsLoading] = useState(false);
+  const [proposalsError, setProposalsError] = useState<string | null>(null);
+  const [proposalBusyId, setProposalBusyId] = useState<string | null>(null);
+  const [proposalNotice, setProposalNotice] = useState<string | null>(null);
+  const [finalCapabilities, setFinalCapabilities] = useState<{
+    allowed_tools: string[] | null;
+    allowed_proposal_kinds: string[] | null;
+  } | null>(null);
 
   const boxRef = useRef<HTMLDivElement | null>(null);
+  const asideRef = useRef<HTMLElement | null>(null);
   const selectedConversationRef = useRef<string | null>(null);
 
   const effectiveBotId = useMemo(() => {
@@ -95,7 +114,42 @@ export function BotChatRail() {
     () => (effectiveBotId ? bots.find((item) => item.id === effectiveBotId) ?? null : null),
     [bots, effectiveBotId],
   );
-  const card = useMemo(() => (bot ? buildBotRosterCard(bot) : null), [bot]);
+  const card = useMemo(
+    () => (bot ? buildBotRosterCard(bot, { finalRoute: finalCapabilities }) : null),
+    [bot, finalCapabilities],
+  );
+
+  useEffect(() => {
+    if (!selectedTenantId || !bot) {
+      setFinalCapabilities(null);
+      return;
+    }
+    let cancelled = false;
+    setFinalCapabilities(null);
+    api
+      .getBotCapabilities(bot.id, selectedTenantId, {
+        page: pathname || "/",
+        brand: selectedBrandId,
+        campaignId: selectedCampaignId,
+      })
+      .then((data) => {
+        if (cancelled) return;
+        if (data.source === "final_route") {
+          setFinalCapabilities({
+            allowed_tools: data.allowed_tools,
+            allowed_proposal_kinds: data.allowed_proposal_kinds,
+          });
+        } else {
+          setFinalCapabilities(null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setFinalCapabilities(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [bot?.id, selectedTenantId, selectedBrandId, selectedCampaignId, pathname]);
 
   useEffect(() => {
     if (effectiveBotId && selectedBotId !== effectiveBotId && bots.length > 0) {
@@ -115,6 +169,73 @@ export function BotChatRail() {
 
   const conversationsKey =
     selectedTenantId && effectiveBotId ? `${selectedTenantId}::${effectiveBotId}` : "";
+  const reloadProposals = useCallback(async (): Promise<void> => {
+    if (!selectedTenantId || !effectiveBotId) {
+      setProposals([]);
+      return;
+    }
+    setProposalsLoading(true);
+    setProposalsError(null);
+    try {
+      const list = await api.listBotProposals(effectiveBotId, selectedTenantId);
+      setProposals(list);
+    } catch (error) {
+      setProposalsError(botActionErrorMessage(error));
+    } finally {
+      setProposalsLoading(false);
+    }
+  }, [selectedTenantId, effectiveBotId]);
+
+  useEffect(() => {
+    setProposalNotice(null);
+    void reloadProposals();
+  }, [reloadProposals]);
+
+  const actOnProposal = async (
+    proposal: BotProposalDto,
+    action: "confirm" | "reject" | "apply",
+  ): Promise<void> => {
+    if (!selectedTenantId || !effectiveBotId || proposalBusyId) return;
+    if (action === "reject") {
+      const ok = typeof window !== "undefined" ? window.confirm("確定拒絕這個提案？") : true;
+      if (!ok) return;
+    }
+    setProposalBusyId(proposal.proposal_id);
+    setProposalsError(null);
+    setProposalNotice(null);
+    try {
+      if (action === "confirm") {
+        const next = await api.confirmBotProposal(effectiveBotId, proposal.proposal_id, {
+          tenant: selectedTenantId,
+          confirmed_by: LOCAL_ACTOR,
+        });
+        setProposals((prev) => prev.map((item) => (item.proposal_id === next.proposal_id ? next : item)));
+        setProposalNotice("提案已確認，請按「套用」執行。");
+      } else if (action === "reject") {
+        const next = await api.rejectBotProposal(effectiveBotId, proposal.proposal_id, {
+          tenant: selectedTenantId,
+          rejected_by: LOCAL_ACTOR,
+        });
+        setProposals((prev) => prev.map((item) => (item.proposal_id === next.proposal_id ? next : item)));
+        setProposalNotice("已拒絕這個提案。");
+      } else {
+        const result = await api.applyBotProposal(effectiveBotId, proposal.proposal_id, {
+          tenant: selectedTenantId,
+          operator: LOCAL_ACTOR,
+        });
+        setProposals((prev) =>
+          prev.map((item) => (item.proposal_id === result.proposal.proposal_id ? result.proposal : item)),
+        );
+        setProposalNotice(result.already_applied ? "此提案先前已套用。" : "提案已套用。");
+        await refreshBots();
+      }
+    } catch (error) {
+      setProposalsError(botActionErrorMessage(error));
+      void reloadProposals();
+    } finally {
+      setProposalBusyId(null);
+    }
+  };
 
   const reloadConversations = useCallback(
     async (preferId?: string | null) => {
@@ -164,6 +285,22 @@ export function BotChatRail() {
         item.bot_id === effectiveBotId,
     ) ?? null;
   const activeConversationId = selectedConversation?.conversation_id ?? null;
+  const filteredConversations = useMemo(() => {
+    const query = convQuery.trim().toLowerCase();
+    if (!query) return conversations;
+    const matched = conversations.filter((conversation) =>
+      botConversationLabel(conversation, conversationNames).toLowerCase().includes(query),
+    );
+    if (
+      activeConversationId &&
+      !matched.some((conversation) => conversation.conversation_id === activeConversationId)
+    ) {
+      const current = conversations.find((item) => item.conversation_id === activeConversationId);
+      if (current) matched.unshift(current);
+    }
+    return matched;
+  }, [activeConversationId, conversationNames, conversations, convQuery]);
+
   useEffect(() => {
     selectedConversationRef.current = activeConversationId;
   }, [activeConversationId]);
@@ -210,11 +347,60 @@ export function BotChatRail() {
   }, [lastMessageId, busy, activeConversationId]);
 
   useEffect(() => {
+    const box = boxRef.current;
+    if (!box) return;
+    const onScroll = () => {
+      const distance = box.scrollHeight - box.scrollTop - box.clientHeight;
+      setShowJumpLatest(distance > 80);
+    };
+    onScroll();
+    box.addEventListener("scroll", onScroll, { passive: true });
+    return () => box.removeEventListener("scroll", onScroll);
+  }, [activeConversationId, messages.length, messagesLoading]);
+
+  const jumpToLatest = () => {
+    const box = boxRef.current;
+    if (!box) return;
+    box.scrollTop = box.scrollHeight;
+    setShowJumpLatest(false);
+  };
+
+  useEffect(() => {
     if (!isNarrowViewport || !harnessDrawerOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
         setHarnessDrawerOpen(false);
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const root = asideRef.current;
+      if (!root) return;
+      const focusable = Array.from(
+        root.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), a[href], input:not([disabled]), textarea:not([disabled]), select:not([disabled]), summary, [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+      if (focusable.length === 0) {
+        event.preventDefault();
+        return;
+      }
+      const first = focusable[0]!;
+      const last = focusable[focusable.length - 1]!;
+      const active = document.activeElement;
+      if (!root.contains(active)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+        return;
+      }
+      if (event.shiftKey && active === first) {
+        event.preventDefault();
+        last.focus();
+        return;
+      }
+      if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
       }
     };
     document.addEventListener("keydown", onKeyDown);
@@ -470,6 +656,7 @@ export function BotChatRail() {
         />
       )}
       <aside
+        ref={asideRef}
         className={`right-rail ${
           isNarrowViewport ? (harnessDrawerOpen ? "drawer-open" : "drawer-closed") : ""
         }`}
@@ -481,7 +668,7 @@ export function BotChatRail() {
       >
         <div className="chat-head">
           <div className="between">
-            <strong style={{ fontSize: 13.5 }}>AI 工作區 · Bot 對話</strong>
+            <strong style={{ fontSize: 13.5 }}>AI 工作區</strong>
             <button
               type="button"
               className="icon-only"
@@ -496,7 +683,7 @@ export function BotChatRail() {
             </button>
           </div>
 
-          {botsLoading && <div className="harness-card harness-loading">正在載入 bot 名冊…</div>}
+          {botsLoading && <div className="harness-card harness-loading">正在載入成員…</div>}
           {botsError && (
             <div className="banner banner-red" role="alert">
               <span>{botsError}</span>
@@ -507,7 +694,7 @@ export function BotChatRail() {
             <div className="harness-card">請先在上方選擇客戶。</div>
           )}
           {!botsLoading && !botsError && selectedTenantId && !bot && (
-            <div className="harness-card">找不到可用的 bot。</div>
+            <div className="harness-card">找不到可用的 AI 成員。</div>
           )}
           {card && (
             <div className="harness-card bot-roster-card" data-bot-roster="true">
@@ -573,27 +760,146 @@ export function BotChatRail() {
             </div>
           )}
 
-          <div className="bot-conv-bar">
-            {conversations.length > 0 ? (
-              <select
-                aria-label="選擇 bot 對話"
-                value={activeConversationId ?? ""}
-                onChange={(event) => {
-                  setSelectedConversationId(event.target.value || null);
-                  setConfirmAction(null);
+          {selectedTenantId && effectiveBotId && (
+            <div className="harness-card stack" data-bot-proposals="true" style={{ gap: 8 }}>
+              <div className="between">
+                <strong style={{ fontSize: 13 }}>提案</strong>
+                <span className="row" style={{ gap: 6 }}>
+                  <span className="pill">{proposals.length}</span>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => void reloadProposals()}
+                    disabled={proposalsLoading}
+                  >
+                    {proposalsLoading ? "更新中…" : "重新整理"}
+                  </button>
+                </span>
+              </div>
+              {proposalsError && (
+                <div className="banner banner-red" role="alert"><span>{proposalsError}</span></div>
+              )}
+              {proposalNotice && (
+                <div className="banner banner-green" role="status"><span>{proposalNotice}</span></div>
+              )}
+              {proposalsLoading && proposals.length === 0 && (
+                <div className="tiny">正在讀取提案…</div>
+              )}
+              {!proposalsLoading && proposals.length === 0 && !proposalsError && (
+                <div className="tiny">目前沒有提案。</div>
+              )}
+              {proposals.map((proposal) => {
+                const busy = proposalBusyId === proposal.proposal_id;
+                const hint =
+                  proposal.status === "stale"
+                    ? "設定已改變，請重新產生提案。"
+                    : proposal.status === "expired"
+                      ? "提案已過期，請重新產生。"
+                      : proposal.status === "needs_reconcile"
+                        ? "這筆提案需要人工確認，不會自動重跑。"
+                        : proposal.status === "failed"
+                          ? "套用失敗，請查看目前設定後再決定是否重新提案。"
+                          : null;
+                return (
+                  <div
+                    className="stack"
+                    key={proposal.proposal_id}
+                    data-bot-proposal={proposal.proposal_id}
+                    data-proposal-status={proposal.status}
+                    style={{ gap: 5, padding: "8px 0", borderTop: "1px solid var(--border)" }}
+                  >
+                    <div className="between">
+                      <strong style={{ fontSize: 12.5 }}>{botProposalKindLabel(proposal.kind)}</strong>
+                      <span className="pill">{botProposalStatusLabel(proposal.status)}</span>
+                    </div>
+                    <div className="tiny">{botProposalSummary(proposal)}</div>
+                    {hint && <div className="tiny" style={{ color: "var(--amber)" }}>{hint}</div>}
+                    {(botProposalCanConfirm(proposal) || botProposalCanApply(proposal)) && (
+                      <div className="row" style={{ gap: 5 }}>
+                        {botProposalCanConfirm(proposal) && (
+                          <>
+                            <button
+                              type="button"
+                              className="btn btn-grad btn-sm"
+                              data-bot-proposal-action="confirm"
+                              disabled={busy}
+                              onClick={() => void actOnProposal(proposal, "confirm")}
+                            >
+                              {busy ? "處理中…" : "確認"}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-red btn-sm"
+                              data-bot-proposal-action="reject"
+                              disabled={busy}
+                              onClick={() => void actOnProposal(proposal, "reject")}
+                            >
+                              拒絕
+                            </button>
+                          </>
+                        )}
+                        {botProposalCanApply(proposal) && (
+                          <button
+                            type="button"
+                            className="btn btn-green btn-sm"
+                            data-bot-proposal-action="apply"
+                            disabled={busy}
+                            onClick={() => void actOnProposal(proposal, "apply")}
+                          >
+                            {busy ? "套用中…" : "套用"}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          <div className="stack" style={{ gap: 6 }}>
+            {conversations.length > 3 && (
+              <input
+                type="search"
+                value={convQuery}
+                onChange={(event) => setConvQuery(event.target.value)}
+                placeholder="搜尋對話"
+                aria-label="搜尋對話"
+                style={{
+                  width: "100%",
+                  padding: "6px 9px",
+                  borderRadius: 8,
+                  border: "1px solid var(--border)",
+                  background: "transparent",
+                  color: "inherit",
+                  fontSize: 12,
                 }}
-                disabled={convLoading || busy || convActionBusy}
-              >
-                {conversations.map((conversation) => (
-                  <option key={conversation.conversation_id} value={conversation.conversation_id}>
-                    {botConversationLabel(conversation, conversationNames)}
-                    {conversation.status !== "open" ? "（已封存）" : ""}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <span className="tiny">{convLoading ? "正在讀取對話…" : "尚未建立對話"}</span>
+              />
             )}
+            <div className="bot-conv-bar">
+              {conversations.length > 0 ? (
+                <select
+                  aria-label="選擇 bot 對話"
+                  value={activeConversationId ?? ""}
+                  onChange={(event) => {
+                    setSelectedConversationId(event.target.value || null);
+                    setConfirmAction(null);
+                  }}
+                  disabled={convLoading || busy || convActionBusy}
+                >
+                  {filteredConversations.length === 0 && (
+                    <option value="" disabled>找不到符合的對話</option>
+                  )}
+                  {filteredConversations.map((conversation) => (
+                    <option key={conversation.conversation_id} value={conversation.conversation_id}>
+                      {botConversationLabel(conversation, conversationNames)}
+                      {conversation.status !== "open" ? "（已封存）" : ""}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="tiny">{convLoading ? "正在讀取對話…" : "尚未建立對話"}</span>
+              )}
             <button
               type="button"
               className="btn btn-sm"
@@ -609,6 +915,7 @@ export function BotChatRail() {
             >
               {creating ? "建立中…" : "新對話"}
             </button>
+            </div>
           </div>
           {selectedConversation && (
             <div className="bot-conv-actions">
@@ -698,6 +1005,18 @@ export function BotChatRail() {
           )}
         </div>
 
+        {showJumpLatest && (
+          <div className="row" style={{ justifyContent: "center", padding: "4px 0" }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              data-bot-jump-latest="true"
+              onClick={jumpToLatest}
+            >
+              跳至最新
+            </button>
+          </div>
+        )}
         <div className="chat-messages" ref={boxRef} aria-live="polite" aria-relevant="additions text">
           <div className="sr-only" aria-live="polite">{busy ? "Bot 正在回覆…" : ""}</div>
           {!messagesLoading && activeConversationId && hasOlder && (

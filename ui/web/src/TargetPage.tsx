@@ -293,7 +293,7 @@ export function TargetPage() {
           <div className="banner banner-exec">
             <span>
               <strong>{roleLabel(selectedRole)}</strong> 在目前專案負責 <strong>{stage}</strong>：
-              {selectedRole.description || "依上游契約交付"}
+              {selectedRole.description || "依上一關內容繼續"}
             </span>
           </div>
           <div className="row">
@@ -351,12 +351,12 @@ export function TargetPage() {
         products: nextProducts,
         ...(brandDetail?.sha256 ? { expected_sha256: brandDetail.sha256 } : {}),
       });
-      setSubjectNotice(`已儲存行銷目標（brand sha256 ${res.sha256.slice(0, 10)}…）`);
+      setSubjectNotice("已儲存行銷目標");
       await refreshBrand();
       await refreshAll();
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 409) {
-        setSubjectError("行銷目標設定已被其他操作修改（409 Conflict），請重新載入後再儲存。");
+        setSubjectError("行銷目標設定已在其他頁面被修改，請重新載入後再儲存。");
         await refreshBrand();
       } else {
         setSubjectError(caught instanceof Error ? caught.message : String(caught));
@@ -386,8 +386,8 @@ export function TargetPage() {
       setProbeResult(res as unknown as Record<string, unknown>);
       setSubjectNotice(
         res.ok
-          ? `P0 探針完成：${String((res as unknown as { title?: string }).title ?? "已讀取網站")}`
-          : `P0 探針失敗：${String((res as unknown as { error?: string }).error ?? "請檢查網址")}`,
+          ? `網站掃描完成：${String((res as unknown as { title?: string }).title ?? "已讀取網站")}`
+          : `網站掃描失敗：${String((res as unknown as { error?: string }).error ?? "請檢查網址")}`,
       );
     } catch (caught) {
       setSubjectError(caught instanceof Error ? caught.message : String(caught));
@@ -445,7 +445,7 @@ export function TargetPage() {
       await refreshAll();
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 409) {
-        setRedlineError("行銷目標紅線已被其他操作修改（409 Conflict），請重新載入。");
+        setRedlineError("行銷目標紅線已在其他頁面被修改，請重新載入。");
       } else {
         setRedlineError(caught instanceof Error ? caught.message : String(caught));
       }
@@ -489,7 +489,7 @@ export function TargetPage() {
       await refreshAll();
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 409) {
-        setProjectError("此專案仍有執行中的 Run，請先到 Verify 中止後再刪除（409 Conflict）。");
+        setProjectError("此專案仍在執行中，請先到 Verify 停止後再刪除。");
       } else {
         setProjectError(caught instanceof Error ? caught.message : String(caught));
       }
@@ -809,9 +809,9 @@ export function TargetPage() {
       <div className="card card-hl-exec stack">
         <div className="between">
           <div className="row">
-            <span className="pill pill-exec">行銷目標（市場總監建立）</span>
+            <span className="pill pill-exec">行銷目標</span>
             <h2>{brandDetail?.name || selectedBrandId}</h2>
-            {brandDetail?.sha256 && <span className="tiny inline-code">sha {brandDetail.sha256.slice(0, 8)}</span>}
+            
           </div>
           <button type="button" className="btn btn-sm" onClick={() => setMode((m) => (m === "url" ? "product" : "url"))}>
             切換：目前 {mode === "url" ? "網址模式" : "單品模式"}
@@ -820,7 +820,7 @@ export function TargetPage() {
 
         <div className="grid-2">
           <div className="field">
-            <label>業主年度目標規模（公司治理輸入・非市場總監決定預算）</label>
+            <label>年度目標規模</label>
             <select value={scale} onChange={(e) => setScale(e.target.value)}>
               {SCALE_OPTIONS.map((option) => (
                 <option key={option.id} value={option.id}>{option.label}</option>
@@ -829,7 +829,7 @@ export function TargetPage() {
             <span className="tiny">{currentScale.note}</span>
           </div>
           <div className="field">
-            <label>P0 網站探針（先拆解產品清單，再選定主打）</label>
+            <label>網站掃描（先列出產品，再選主打）</label>
             <div className="row" style={{ flexWrap: "nowrap" }}>
               <input
                 type="text"
@@ -842,7 +842,7 @@ export function TargetPage() {
                 {probing ? "掃描中…" : "掃描拆品"}
               </button>
             </div>
-            <span className="tiny">模式：{mode} ｜ 官網：{baseUrl || "尚未設定"}</span>
+            <span className="tiny">模式：{mode === "url" ? "網址" : "單品"} ｜ 官網：{baseUrl || "尚未設定"}</span>
           </div>
         </div>
 
@@ -869,7 +869,7 @@ export function TargetPage() {
         {probeResult && (
           <div className="card card-sm stack" style={{ gap: 6 }}>
             <div className="between">
-              <strong>P0 探針結果</strong>
+              <strong>網站掃描結果</strong>
               <span className="pill">{String(probeResult.status ?? "—")}</span>
             </div>
             <div className="sub">{String(probeResult.title ?? "未讀取到標題")}</div>
@@ -1021,15 +1021,15 @@ export function TargetPage() {
           <div className="modal stack modal-stack">
             <div>
               <h2>編輯行銷目標固定規範</h2>
-              <p className="sub">儲存後即時連動 Verify 與 Harness 後置安檢。</p>
+              <p className="sub">儲存後會立即套用到後續內容檢查。</p>
             </div>
             <div className="grid-2">
               <div className="field">
-                <label>L1 法定／行銷目標硬死線（命中擋稿 BLOCK）</label>
+                <label>不可出現的內容（命中會阻擋）</label>
                 <textarea rows={3} value={redlineWords} onChange={(e) => setRedlineWords(e.target.value)} />
               </div>
               <div className="field">
-                <label>L3 語氣軟提醒（僅黃燈提醒，不擋稿）</label>
+                <label>語氣提醒（只提醒，不阻擋）</label>
                 <textarea rows={3} value={redlineSoftTerms} onChange={(e) => setRedlineSoftTerms(e.target.value)} />
               </div>
             </div>
@@ -1307,7 +1307,7 @@ export function TargetPage() {
                 </details>
                 <div className="card card-sm stack">
                   <div className="between">
-                    <strong>角色模型、技能與 Pi 底座</strong>
+                    <strong>角色模型、技能與 AI 引擎</strong>
                     <span className={`pill ${configHasOverrides ? "pill-amber" : "pill-green"}`}>
                       {configHasOverrides ? "含分享覆寫" : "跟隨 Team／平台目前設定"}
                     </span>
@@ -1318,7 +1318,7 @@ export function TargetPage() {
                       : "Team 修改角色模型或技能後，會直接套用到此專案；既有文案與圖片等資產不會遺失。"}
                   </div>
                   <div className="tiny">
-                    Pi 底座：{configData.effective.harness.preset_name} ｜ 角色 {Object.keys(configData.effective.roles).length} ｜ 關卡模型覆寫 {Object.keys(configData.effective.stage_models).length + Object.keys(configData.effective.checker_stage_models).length}
+                    AI 引擎：{configData.effective.harness.preset_name} ｜ 角色 {Object.keys(configData.effective.roles).length} ｜ 關卡模型覆寫 {Object.keys(configData.effective.stage_models).length + Object.keys(configData.effective.checker_stage_models).length}
                   </div>
                   {configHasOverrides && (
                     <div>

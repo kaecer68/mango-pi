@@ -5,38 +5,10 @@ import type {
 } from "../../../../shared/types";
 import { proposalKindLabel } from "../harnessRail";
 
-const MODULE_LABELS: Record<string, string> = {
-  "model-settings": "模型設定",
-  "role-config": "角色設定",
-  "existing-proposals": "既有提案",
-  "harness-context": "工作區脈絡",
-  "safe-advisory": "安全顧問",
-  "asset-context": "資產脈絡",
-  "image-generation": "影像生成",
-  "visual-qa": "視覺品檢",
-  "version-history": "版本歷史",
-  lineage: "版本血緣",
-};
-
-const TOOL_LABELS: Record<string, string> = {
-  inspect_asset: "檢視資產",
-  compare_asset: "比較資產",
-  analyze_visual: "視覺分析",
-};
-
 const MODE_LABELS: Record<string, string> = {
-  intel: "情報消化回填",
+  intel: "整理資訊",
   collab: "協作修訂",
 };
-
-function labelList(
-  values: string[],
-  labels: Record<string, string>,
-  empty = "無",
-): string {
-  if (values.length === 0) return empty;
-  return values.map((value) => labels[value] ?? value).join("、");
-}
 
 export function AssistantRouteBar(props: {
   route: AssistantRouteView | null;
@@ -70,7 +42,7 @@ export function AssistantRouteBar(props: {
           AI 工作模式
         </span>
         <span className="assistant-route-name" data-testid="assistant-route-name">
-          {route ? route.profile_name : "尚未解析"}
+          {route ? route.profile_name : "正在確認"}
         </span>
         {route && (
           <span
@@ -115,14 +87,6 @@ export function AssistantRouteBar(props: {
             <span>角色：{roleName || "未指定"}</span>
             <span>模式：{MODE_LABELS[mode] ?? mode}</span>
           </div>
-          <div className="assistant-route-line">
-            <span className="assistant-route-label">模組</span>
-            <span className="assistant-route-values">{labelList(route.modules, MODULE_LABELS)}</span>
-          </div>
-          <div className="assistant-route-line">
-            <span className="assistant-route-label">工具</span>
-            <span className="assistant-route-values">{labelList(route.tools, TOOL_LABELS)}</span>
-          </div>
           {warnings.length > 0 && (
             <div className="assistant-route-warnings" role="status">
               {warnings.map((warning, index) => (
@@ -138,10 +102,10 @@ export function AssistantRouteBar(props: {
           {detailsOpen && (
             <div className="assistant-route-details" id={`${labelId}-details`}>
               <div>
-                <span className="assistant-route-label">提案</span>
+                <span className="assistant-route-label">可做的修改</span>
                 <span className="assistant-route-values">
                   {route.proposal_kinds.length === 0
-                    ? "唯讀（不產生 mutation）"
+                    ? "只能查看，不會直接修改"
                     : route.proposal_kinds.map((kind) => proposalKindLabel(kind)).join("、")}
                 </span>
               </div>
@@ -153,15 +117,12 @@ export function AssistantRouteBar(props: {
               </div>
               {denied.length > 0 && (
                 <div>
-                  <span className="assistant-route-label">已限制</span>
+                  <span className="assistant-route-label">不允許</span>
                   <span className="assistant-route-values">
                     {denied.map((item) => `${item.capability}（${item.reason}）`).join("、")}
                   </span>
                 </div>
               )}
-              <div className="tiny">
-                版本 rev {route.profile_revision} ｜ 路由 {route.route_id}
-              </div>
             </div>
           )}
         </>

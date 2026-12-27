@@ -1463,6 +1463,8 @@ export interface ProviderCenterSnapshot {
   providers: ProviderSnapshotItem[];
   llm_slots: ModelSlotBinding[];
   assistant_model: AssistantModelBindingView;
+  /** Phase 2C：cutover 後 assistant_model 現值在 workspace-assistant bot store；legacy snapshot 僅唯讀投影。 */
+  assistant_model_authority?: "bot_store" | "legacy_config";
   image_slot: ImageSlotBinding;
   enabled_llm_models: EnabledModelOption[];
   enabled_image_models: EnabledModelOption[];

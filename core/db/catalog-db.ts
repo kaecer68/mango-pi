@@ -340,6 +340,20 @@ export interface AssetJobRecord {
   usage_recorded: boolean;
   /** Phase 2C：cutover drain 前的最後非終態狀態（needs_reconcile 時才能人工重驗恢復）。 */
   reconcile_from_status: AssetJobStatus | null;
+  // §7.6：付費 job 的 actor / bot / model / role context 綁定（executor job 的 bot 欄為 null）。
+  bot_id: string | null;
+  bot_revision: number | null;
+  effective_bot_digest: string | null;
+  resolved_model_digest: string | null;
+  project_config_digest: string | null;
+  role_execution_context_digest: string | null;
+  policy_digest: string | null;
+  conversation_id: string | null;
+  a2a_task_id: string | null;
+  purpose: string | null;
+  model_source: string | null;
+  attempt_id: string | null;
+  fence_token: number;
   created_at: string;
   updated_at: string;
   started_at: string | null;
@@ -376,6 +390,19 @@ export interface CreateAssetJobInput {
   costLimitUsd?: number | null;
   currency?: string;
   estimatedCostUsd?: number | null;
+  /** §7.6：付費 job 的 actor / bot / model / role context 綁定（executor job 可全部留空）。 */
+  botId?: string | null;
+  botRevision?: number | null;
+  effectiveBotDigest?: string | null;
+  resolvedModelDigest?: string | null;
+  projectConfigDigest?: string | null;
+  roleExecutionContextDigest?: string | null;
+  policyDigest?: string | null;
+  conversationId?: string | null;
+  a2aTaskId?: string | null;
+  purpose?: string | null;
+  modelSource?: string | null;
+  attemptId?: string | null;
   createdAt?: string;
 }
 
@@ -422,6 +449,18 @@ const ASSET_JOB_UPDATE_COLUMNS = [
   "error_message",
   "reconcile_from_status",
   "usage_recorded",
+  "bot_id",
+  "bot_revision",
+  "effective_bot_digest",
+  "resolved_model_digest",
+  "project_config_digest",
+  "role_execution_context_digest",
+  "policy_digest",
+  "conversation_id",
+  "a2a_task_id",
+  "purpose",
+  "model_source",
+  "attempt_id",
   "updated_at",
   "started_at",
   "finished_at",
@@ -634,6 +673,37 @@ export function mapAssetJobRow(row: Record<string, unknown>): AssetJobRecord {
         ? null
         : String(raw.error_message),
     usage_recorded: Boolean(Number(raw.usage_recorded ?? 0)),
+    bot_id: raw.bot_id === null || raw.bot_id === undefined ? null : String(raw.bot_id),
+    bot_revision: toNumberOrNull(raw.bot_revision),
+    effective_bot_digest:
+      raw.effective_bot_digest === null || raw.effective_bot_digest === undefined
+        ? null
+        : String(raw.effective_bot_digest),
+    resolved_model_digest:
+      raw.resolved_model_digest === null || raw.resolved_model_digest === undefined
+        ? null
+        : String(raw.resolved_model_digest),
+    project_config_digest:
+      raw.project_config_digest === null || raw.project_config_digest === undefined
+        ? null
+        : String(raw.project_config_digest),
+    role_execution_context_digest:
+      raw.role_execution_context_digest === null || raw.role_execution_context_digest === undefined
+        ? null
+        : String(raw.role_execution_context_digest),
+    policy_digest:
+      raw.policy_digest === null || raw.policy_digest === undefined ? null : String(raw.policy_digest),
+    conversation_id:
+      raw.conversation_id === null || raw.conversation_id === undefined
+        ? null
+        : String(raw.conversation_id),
+    a2a_task_id:
+      raw.a2a_task_id === null || raw.a2a_task_id === undefined ? null : String(raw.a2a_task_id),
+    purpose: raw.purpose === null || raw.purpose === undefined ? null : String(raw.purpose),
+    model_source:
+      raw.model_source === null || raw.model_source === undefined ? null : String(raw.model_source),
+    attempt_id: raw.attempt_id === null || raw.attempt_id === undefined ? null : String(raw.attempt_id),
+    fence_token: toNumberOrNull(raw.fence_token) ?? 0,
     created_at: String(raw.created_at),
     updated_at: String(raw.updated_at),
     started_at:
@@ -744,6 +814,70 @@ function buildAssetJobUpdate(
   assignments.push("updated_at = ?");
   values.push(now);
   return { assignments, values };
+}
+
+/**
+ * §7.6／§10.2：asset job 付費呼叫的 actor 歸屬。
+ * - job 有 bot_id → bot actor（orchestrator bot → orchestrator），兩個 digest 必填（不得造假）。
+ * - 無 bot_id → executor actor（bot 欄全 NULL；role/policy context 有值才填）。
+ */
+const ASSET_JOB_EXECUTOR_ACTOR_ID = "image-adapter";
+
+function roleIdProjectionForBotId(botId: string): string {
+  if (botId === "orchestrator") return "orchestrator";
+  if (botId === "workspace-assistant") return "workspace-assistant";
+  if (botId.startsWith("role:")) return botId.slice("role:".length);
+  return botId;
+}
+
+interface AssetJobCallAttribution {
+  actorType: "bot" | "executor" | "orchestrator";
+  actorId: string;
+  botId: string | null;
+  botRevision: number | null;
+  effectiveBotDigest: string | null;
+  roleId: string;
+  roleExecutionContextDigest: string | null;
+  policyDigest: string | null;
+  purpose: string;
+  modelSource: string;
+}
+
+function resolveAssetJobCallAttribution(job: AssetJobRecord): AssetJobCallAttribution {
+  const botId = job.bot_id && job.bot_id.trim().length > 0 ? job.bot_id : null;
+  if (botId) {
+    const actorType = botId === "orchestrator" ? "orchestrator" : "bot";
+    if (!job.role_execution_context_digest || !job.policy_digest) {
+      throw new Error(
+        `asset_job id=${job.id} actor=${actorType} 必須同時寫入 role_execution_context_digest 與 policy_digest（§7.5、§10.2）`,
+      );
+    }
+    return {
+      actorType,
+      actorId: botId,
+      botId,
+      botRevision: job.bot_revision ?? null,
+      effectiveBotDigest: job.effective_bot_digest ?? null,
+      roleId: roleIdProjectionForBotId(botId),
+      roleExecutionContextDigest: job.role_execution_context_digest,
+      policyDigest: job.policy_digest,
+      purpose: job.purpose ?? "asset_generation",
+      modelSource: job.model_source ?? "bot_primary",
+    };
+  }
+  return {
+    actorType: "executor",
+    actorId: ASSET_JOB_EXECUTOR_ACTOR_ID,
+    botId: null,
+    botRevision: null,
+    effectiveBotDigest: null,
+    // 既有 asset job usage 的相容 role_id 保留原值（§10.2）。
+    roleId: "image-adapter",
+    roleExecutionContextDigest: job.role_execution_context_digest ?? null,
+    policyDigest: job.policy_digest ?? null,
+    purpose: job.purpose ?? "asset_generation",
+    modelSource: job.model_source ?? "executor_alias",
+  };
 }
 
 export class CatalogDb {
@@ -1614,8 +1748,11 @@ export class CatalogDb {
             route_fingerprint, source_scope_json, write_target_json, adapter_name, adapter_operations_json,
             adapter_supports_abort_signal, adapter_supports_idempotency, prompt, width, height,
             aspect_ratio, variant_count, max_generations, max_qa_checks, cost_limit_usd, currency,
-            estimated_cost_usd, actual_cost_usd, actual_cost_unknown, media_units, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'planned', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?)`,
+            estimated_cost_usd, actual_cost_usd, actual_cost_unknown, media_units,
+            bot_id, bot_revision, effective_bot_digest, resolved_model_digest, project_config_digest,
+            role_execution_context_digest, policy_digest, conversation_id, a2a_task_id, purpose,
+            model_source, attempt_id, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'planned', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -1647,6 +1784,18 @@ export class CatalogDb {
           input.costLimitUsd ?? null,
           input.currency ?? "USD",
           input.estimatedCostUsd ?? null,
+          input.botId ?? null,
+          input.botRevision ?? null,
+          input.effectiveBotDigest ?? null,
+          input.resolvedModelDigest ?? null,
+          input.projectConfigDigest ?? null,
+          input.roleExecutionContextDigest ?? null,
+          input.policyDigest ?? null,
+          input.conversationId ?? null,
+          input.a2aTaskId ?? null,
+          input.purpose ?? null,
+          input.modelSource ?? null,
+          input.attemptId ?? null,
           now,
           now,
         );
@@ -1809,7 +1958,11 @@ export class CatalogDb {
     return this.getAssetJob(jobId);
   }
 
-  /** 每個 job/variant 的付費呼叫只記一次 usage/成本；與 asset_job_usage PK 同交易。 */
+  /**
+   * 每個 job/variant 的付費呼叫只記一次 usage/成本。
+   * 同一交易寫齊：asset_job_usage + bot_call_journal（finished）+ usage_ledger（journal_id 對齊）
+   * + job 成本欄位（§7.5、§7.6、§10.2）。任一寫入失敗整筆 rollback 並 throw（fail closed）。
+   */
   recordAssetJobCall(
     jobId: string,
     variantIndex: number,
@@ -1825,6 +1978,7 @@ export class CatalogDb {
   ): boolean {
     const job = this.getAssetJob(jobId);
     if (!job) throw new Error(`找不到 asset job id=${jobId}`);
+    const attribution = resolveAssetJobCallAttribution(job);
     const now = entry.timestamp ?? new Date().toISOString();
     const costKnown = entry.costKnown !== false && typeof entry.estimatedUsd === "number" && Number.isFinite(entry.estimatedUsd);
     const knownCost = costKnown ? Math.max(0, entry.estimatedUsd ?? 0) : 0;
@@ -1832,6 +1986,49 @@ export class CatalogDb {
       typeof entry.mediaUnits === "number" && Number.isFinite(entry.mediaUnits)
         ? Math.max(0, entry.mediaUnits)
         : 0;
+    const journalId = `jrn_${crypto.randomUUID()}`;
+    const callIndex = variantIndex;
+    const ownerAttemptId = job.attempt_id ?? "attempt-default";
+    const providerIdempotencyKey = crypto
+      .createHash("sha256")
+      .update(`${job.tenant_id}|asset_job|${job.id}|${job.id}:${variantIndex}`)
+      .digest("hex");
+    const resolvedModelDigest = job.resolved_model_digest ?? null;
+    const projectConfigDigest = job.project_config_digest ?? null;
+    const sourceScopeJson = job.source_scope ? JSON.stringify(job.source_scope) : null;
+    const writeTargetJson = job.write_target ? JSON.stringify(job.write_target) : null;
+    const usageEntry: UsageLedgerEntryInput = {
+      timestamp: now,
+      campaign_id: job.campaign_id,
+      task_id: job.id,
+      role_id: attribution.roleId,
+      provider: entry.provider,
+      model: entry.model,
+      input_tokens: 0,
+      cached_tokens: 0,
+      output_tokens: 0,
+      media_units: mediaUnits,
+      estimated_usd: costKnown ? knownCost : null,
+      cost_unknown: !costKnown,
+      actor_type: attribution.actorType,
+      actor_id: attribution.actorId,
+      bot_id: attribution.botId,
+      bot_revision: attribution.botRevision,
+      effective_bot_digest: attribution.effectiveBotDigest,
+      resolved_model_digest: resolvedModelDigest,
+      project_config_digest: projectConfigDigest,
+      role_execution_context_digest: attribution.roleExecutionContextDigest,
+      policy_digest: attribution.policyDigest,
+      purpose: attribution.purpose,
+      model_source: attribution.modelSource,
+      conversation_id: job.conversation_id ?? null,
+      proposal_id: job.proposal_id ?? null,
+      a2a_task_id: job.a2a_task_id ?? null,
+      attempt_id: job.attempt_id ?? null,
+      call_index: callIndex,
+      journal_id: journalId,
+    };
+    this.assertUsageActorInvariant(usageEntry);
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const exists = this.db
@@ -1849,10 +2046,56 @@ export class CatalogDb {
         .run(jobId, variantIndex, entry.provider, entry.model, mediaUnits, costKnown ? knownCost : null, costKnown ? 1 : 0, now);
       this.db
         .prepare(
-          `INSERT INTO usage_ledger (timestamp, campaign_id, task_id, role_id, provider, model, input_tokens, cached_tokens, output_tokens, media_units, estimated_usd)
-           VALUES (?, ?, ?, 'image-adapter', ?, ?, 0, 0, 0, ?, ?)`,
+          `INSERT INTO bot_call_journal (
+            journal_id, tenant_id, owner_type, owner_id, owner_attempt_id, purpose, call_index,
+            actor_type, actor_id, bot_id, effective_bot_digest, resolved_model_digest,
+            project_config_digest, role_execution_context_digest, policy_digest, route_fingerprint,
+            source_scope_json, write_target_json, task_id, proposal_id, conversation_id,
+            request_id, asset_job_id, provider, model, thinking, max_tokens, model_source,
+            fence_token, status, input_tokens, cached_tokens, output_tokens, media_units,
+            estimated_usd, cost_unknown, provider_idempotency_key, error_code, started_at, finished_at
+          ) VALUES (?, ?, 'asset_job', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, NULL, NULL, ?, ?, 'finished', ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
         )
-        .run(now, job.campaign_id, job.id, entry.provider, entry.model, mediaUnits, costKnown ? knownCost : null);
+        .run(
+          journalId,
+          job.tenant_id,
+          job.id,
+          ownerAttemptId,
+          attribution.purpose,
+          callIndex,
+          attribution.actorType,
+          attribution.actorId,
+          attribution.botId,
+          attribution.effectiveBotDigest,
+          resolvedModelDigest,
+          projectConfigDigest,
+          attribution.roleExecutionContextDigest,
+          attribution.policyDigest,
+          job.route_fingerprint ?? null,
+          sourceScopeJson,
+          writeTargetJson,
+          job.a2a_task_id ?? null,
+          job.proposal_id ?? null,
+          job.conversation_id ?? null,
+          job.id,
+          entry.provider,
+          entry.model,
+          attribution.modelSource,
+          job.fence_token ?? 0,
+          0,
+          0,
+          0,
+          mediaUnits,
+          costKnown ? knownCost : null,
+          costKnown ? 0 : 1,
+          providerIdempotencyKey,
+          now,
+          now,
+        );
+      const usageId = this.recordUsage(usageEntry);
+      this.db
+        .prepare("UPDATE bot_call_journal SET usage_ledger_id = ? WHERE journal_id = ?")
+        .run(usageId, journalId);
       const extra = buildAssetJobUpdate(patch, now);
       this.db
         .prepare(

@@ -11,6 +11,7 @@ import type {
   BotConversationDto,
   BotMessageDto,
   BotModelResolutionView,
+  BotProposalDto,
   BotSnapshotView,
 } from "../../../shared/bot-types";
 import { PROPOSAL_KIND_LABELS, safeDisplayText } from "./harnessRail";
@@ -236,7 +237,15 @@ function railGroupOf(bot: BotSnapshotView): "exec" | "review" | "core" {
   return (bot.role_ref ?? "").startsWith("reviewers/") ? "review" : "exec";
 }
 
-export function buildBotRosterCard(bot: BotSnapshotView): BotRosterCard {
+export function buildBotRosterCard(
+  bot: BotSnapshotView,
+  options: {
+    finalRoute?: {
+      allowed_tools: string[] | null;
+      allowed_proposal_kinds: string[] | null;
+    } | null;
+  } = {},
+): BotRosterCard {
   const kindLabel = BOT_KIND_LABELS[bot.kind] ?? "Bot";
   const offlineOnly = bot.responder_mode !== "model";
   const chat =
@@ -245,8 +254,17 @@ export function buildBotRosterCard(bot: BotSnapshotView): BotRosterCard {
   const execute = buildBotModelDisplay(bot.models?.execute ?? null);
   const review = buildBotModelDisplay(bot.models?.review ?? null);
   const declared = bot.declared_capabilities ?? { tools: [], proposal_kinds: [] };
-  const proposalKinds = Array.isArray(declared.proposal_kinds) ? declared.proposal_kinds : [];
-  const tools = Array.isArray(declared.tools) ? declared.tools : [];
+  const finalRoute = options.finalRoute;
+  const proposalKinds = Array.isArray(finalRoute?.allowed_proposal_kinds)
+    ? finalRoute!.allowed_proposal_kinds
+    : Array.isArray(declared.proposal_kinds)
+      ? declared.proposal_kinds
+      : [];
+  const tools = Array.isArray(finalRoute?.allowed_tools)
+    ? finalRoute!.allowed_tools
+    : Array.isArray(declared.tools)
+      ? declared.tools
+      : [];
 
   const statusLabel = !bot.available
     ? "設定隔離中"
@@ -309,7 +327,11 @@ export function buildBotRosterCard(bot: BotSnapshotView): BotRosterCard {
     notes.push("目前為離線規則回覆，不會呼叫模型。");
   }
   if (bot.available && bot.status === "active") {
-    notes.push("以上是此 bot 的通常能力；目前畫面能做什麼，仍會依專案與關卡範圍縮減。");
+    notes.push(
+      finalRoute
+        ? "以上是此 bot 在目前專案與頁面範圍內可做的事。"
+        : "以上是此 bot 的通常能力；目前畫面能做什麼，仍會依專案與關卡範圍縮減。",
+    );
   }
 
   const modelLines: string[] = [];
@@ -396,7 +418,7 @@ export function buildBotRosterGroups(bots: ReadonlyArray<BotSnapshotView>): BotR
         key,
         label,
         bots: members,
-        cards: members.map(buildBotRosterCard),
+        cards: members.map((bot) => buildBotRosterCard(bot)),
       };
     })
     .filter((group) => group.bots.length > 0);
@@ -593,4 +615,60 @@ export function botActionErrorMessage(error: unknown): string {
   if (rawMessage) return rawMessage;
   const status = typeof err.status === "number" ? err.status : 0;
   return status ? `操作失敗（HTTP ${status}），請稍後再試。` : "操作失敗，請稍後再試。";
+}
+
+export function botProposalStatusLabel(status: string): string {
+  switch (status) {
+    case "pending":
+      return "等待確認";
+    case "confirmed":
+      return "已確認，待套用";
+    case "applying":
+      return "套用中";
+    case "applied":
+      return "已套用";
+    case "rejected":
+      return "已拒絕";
+    case "expired":
+      return "已過期";
+    case "stale":
+      return "已失效";
+    case "needs_reconcile":
+      return "需要人工確認";
+    case "failed":
+      return "套用失敗";
+    default:
+      return "狀態不明";
+  }
+}
+
+export function botProposalKindLabel(kind: string): string {
+  return PROPOSAL_KIND_LABELS[kind as keyof typeof PROPOSAL_KIND_LABELS] ?? "設定提案";
+}
+
+export function botProposalSummary(proposal: BotProposalDto): string {
+  const confirmation = (proposal.confirmation ?? {}) as { targetLabel?: unknown };
+  if (typeof confirmation.targetLabel === "string" && confirmation.targetLabel.trim()) {
+    const raw = safeDisplayText(confirmation.targetLabel.trim());
+    if (!raw.includes("tenant=") && !raw.includes("role=") && !raw.includes("slug=")) return raw;
+    if (raw.includes("角色模型")) return raw.replace(/（tenant=.*?）/, "");
+  }
+  const target = (proposal.target ?? {}) as { kind?: unknown; roleId?: unknown; slug?: unknown; artifact?: unknown };
+  if (target.kind === "assistant_model") return "AI 工作區助理模型";
+  if (target.kind === "tenant_role_model") {
+    return typeof target.roleId === "string" && target.roleId ? `角色模型：${target.roleId}` : "角色模型";
+  }
+  if (target.kind === "tenant_role_skill") {
+    return typeof target.slug === "string" && target.slug ? `角色技能：${target.slug}` : "角色技能";
+  }
+  if (typeof target.artifact === "string" && target.artifact) return "內容檔案更新";
+  return botProposalKindLabel(proposal.kind);
+}
+
+export function botProposalCanConfirm(proposal: Pick<BotProposalDto, "status">): boolean {
+  return proposal.status === "pending";
+}
+
+export function botProposalCanApply(proposal: Pick<BotProposalDto, "status">): boolean {
+  return proposal.status === "confirmed";
 }

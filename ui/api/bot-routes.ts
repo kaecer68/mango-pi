@@ -7,6 +7,7 @@
  *   orchestrator 例外 model-only（無舊執行）。
  * - 全部 API 必須明確 tenant + bot_id；不開任何 A2A endpoint。
  */
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { Context, Hono } from "hono";
@@ -42,12 +43,22 @@ import { CatalogDb } from "../../core/db/catalog-db";
 import {
   createBotConversation,
   getBotConversation,
+  getBotProposalById,
   insertBotAuditLog,
   listBotConversations,
   listBotMessages,
+  listBotProposals,
   listBotRevisions,
   updateBotConversationStatus,
+  type BotProposalRow,
 } from "../../core/db/bot-db";
+import {
+  BotProposalError,
+  BotProposalNeedsReconcileError,
+  applyBotProposal,
+  confirmBotProposal,
+  rejectBotProposal,
+} from "../../core/runtime/bot-proposals";
 import type { ApiDeps } from "./deps";
 import {
   apiError,
@@ -64,9 +75,14 @@ import {
   assertBotStoreWriteAllowed,
   isBotCutoverActive,
   isBotCutoverStateInvalid,
+  isBotCutoverWriteFrozen,
 } from "../../core/runtime/bot-cutover-state";
 import { BotStoreWriteError, writeTenantBotStoreModel } from "../../core/runtime/bot-store-writes";
-import { buildBotAwareCapabilities } from "./harness-v2-routes";
+import {
+  buildBotAwareCapabilities,
+  buildDurableProposalExecutionSnapshot,
+  executeDurableBotProposal,
+} from "./harness-v2-routes";
 import { buildHarnessBotView } from "../../core/runtime/bot-router-context";
 
 function providerOptions(deps: ApiDeps): ProviderCenterOptions {
@@ -826,6 +842,330 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
         deleted: true,
         conversation: conversationView(updated),
       });
+    } finally {
+      db.close();
+    }
+  });
+
+  // ── durable proposals（list / read / confirm / reject；apply 待 handler 接線） ──
+
+  const proposalStatuses = new Set([
+    "pending",
+    "confirmed",
+    "applying",
+    "applied",
+    "rejected",
+    "expired",
+    "stale",
+    "needs_reconcile",
+    "failed",
+  ]);
+
+  const parseProposalId = (raw: string | undefined): string => {
+    const value = raw ?? "";
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value) || value.includes("..") || value.length > 160) {
+      throw apiError(400, "proposal_id 不合法", "INVALID_PARAM");
+    }
+    return value;
+  };
+
+  const parseJsonMaybe = (raw: string | null): unknown => {
+    if (raw === null || raw === "") return null;
+    try {
+      return JSON.parse(raw) as unknown;
+    } catch {
+      return null;
+    }
+  };
+
+  const proposalView = (row: BotProposalRow) => ({
+    proposal_id: row.proposal_id,
+    tenant_id: row.tenant_id,
+    bot_id: row.bot_id,
+    kind: row.kind,
+    status: row.status,
+    scope_key: row.scope_key,
+    profile_id: row.profile_id,
+    profile_revision: row.profile_revision,
+    target: parseJsonMaybe(row.target_json),
+    payload: parseJsonMaybe(row.payload_json),
+    confirmation: parseJsonMaybe(row.confirmation_json),
+    confirmed_by: row.confirmed_by,
+    confirmed_at: row.confirmed_at,
+    confirmation_digest: row.confirmation_digest,
+    execution_digest: row.execution_digest,
+    attempt_no: row.attempt_no,
+    fence_token: row.fence_token,
+    result: parseJsonMaybe(row.result_json),
+    error_code: row.error_code,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+    expires_at: row.expires_at,
+  });
+
+  app.get("/api/bot-proposals", (c) => {
+    const tenant = tenantFromRequest(c);
+    const tenantDir = tenantDirOf(deps, tenant);
+    const statusRaw = pickString(c.req.query("status"));
+    if (statusRaw && !proposalStatuses.has(statusRaw)) {
+      throw apiError(400, "status 不合法", "INVALID_PARAM");
+    }
+    const dbFile = path.join(tenantDir, "assets", "catalog.db");
+    if (!fs.existsSync(dbFile)) {
+      return c.json({ ok: true, botApiVersion: BOT_API_VERSION, tenant, proposals: [] });
+    }
+    const db = CatalogDb.open(tenantDir);
+    try {
+      const rows = listBotProposals(db.db, {
+        tenantId: tenant,
+        ...(statusRaw ? { status: statusRaw as BotProposalRow["status"] } : {}),
+        limit: 100,
+      });
+      return c.json({
+        ok: true,
+        botApiVersion: BOT_API_VERSION,
+        tenant,
+        proposals: rows.map(proposalView),
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  app.get("/api/bots/:botId/proposals", (c) => {
+    let botId: string;
+    try {
+      botId = requireBotId(c);
+    } catch (error) {
+      throw apiError(400, error instanceof Error ? error.message : "bot_id 不合法", "INVALID_BOT_ID");
+    }
+    const tenant = tenantFromRequest(c);
+    const tenantDir = tenantDirOf(deps, tenant);
+    const entry = loadBotEntry({ registryDir: deps.registryDir, tenantDir, botId });
+    if (!entry) throw apiError(404, `找不到 bot：${botId}`, "BOT_NOT_FOUND");
+    const statusRaw = pickString(c.req.query("status"));
+    if (statusRaw && !proposalStatuses.has(statusRaw)) {
+      throw apiError(400, "status 不合法", "INVALID_PARAM");
+    }
+    const dbFile = path.join(tenantDir, "assets", "catalog.db");
+    if (!fs.existsSync(dbFile)) {
+      return c.json({ ok: true, botApiVersion: BOT_API_VERSION, tenant, bot_id: botId, proposals: [] });
+    }
+    const db = CatalogDb.open(tenantDir);
+    try {
+      const rows = listBotProposals(db.db, {
+        tenantId: tenant,
+        botId,
+        ...(statusRaw ? { status: statusRaw as BotProposalRow["status"] } : {}),
+      });
+      return c.json({
+        ok: true,
+        botApiVersion: BOT_API_VERSION,
+        tenant,
+        bot_id: botId,
+        proposals: rows.map(proposalView),
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  app.get("/api/bots/:botId/proposals/:proposalId", (c) => {
+    let botId: string;
+    try {
+      botId = requireBotId(c);
+    } catch (error) {
+      throw apiError(400, error instanceof Error ? error.message : "bot_id 不合法", "INVALID_BOT_ID");
+    }
+    const tenant = tenantFromRequest(c);
+    const tenantDir = tenantDirOf(deps, tenant);
+    const proposalId = parseProposalId(c.req.param("proposalId"));
+    const dbFile = path.join(tenantDir, "assets", "catalog.db");
+    if (!fs.existsSync(dbFile)) throw apiError(404, "找不到 proposal", "PROPOSAL_NOT_FOUND");
+    const db = CatalogDb.open(tenantDir);
+    try {
+      const row = getBotProposalById(db.db, proposalId);
+      if (!row || row.tenant_id !== tenant || row.bot_id !== botId) {
+        throw apiError(404, "找不到 proposal", "PROPOSAL_NOT_FOUND");
+      }
+      return c.json({ ok: true, botApiVersion: BOT_API_VERSION, proposal: proposalView(row) });
+    } finally {
+      db.close();
+    }
+  });
+
+  app.post("/api/bots/:botId/proposals/:proposalId/confirm", async (c) => {
+    let botId: string;
+    try {
+      botId = requireBotId(c);
+    } catch (error) {
+      throw apiError(400, error instanceof Error ? error.message : "bot_id 不合法", "INVALID_BOT_ID");
+    }
+    const body = await readJsonBody(c);
+    const tenant = tenantFromRequest(c, body);
+    const tenantDir = tenantDirOf(deps, tenant);
+    const proposalId = parseProposalId(c.req.param("proposalId"));
+    const confirmedBy = pickString(body.confirmed_by, body.confirmedBy, body.actor);
+    if (!confirmedBy) throw apiError(400, "缺少 confirmed_by", "INVALID_BODY");
+    const dbFile = path.join(tenantDir, "assets", "catalog.db");
+    if (!fs.existsSync(dbFile)) throw apiError(404, "找不到 proposal", "PROPOSAL_NOT_FOUND");
+    const db = CatalogDb.open(tenantDir);
+    try {
+      try {
+        const row = confirmBotProposal(db.db, { proposalId, tenantId: tenant, botId, confirmedBy });
+        insertBotAuditLog(db.db, {
+          tenant_id: tenant,
+          bot_id: botId,
+          effective_bot_digest: row.effective_bot_digest,
+          resolved_model_digest: row.resolved_model_digest,
+          project_config_digest: row.project_config_digest,
+          role_execution_context_digest: row.role_execution_context_digest,
+          policy_digest: row.policy_digest,
+          actor_type: "user",
+          actor_id: confirmedBy,
+          action: "proposal_confirmed",
+          scope_key: row.scope_key,
+          route_fingerprint: row.route_fingerprint,
+          decision: "allow",
+          detail_json: JSON.stringify({ proposal_id: row.proposal_id, kind: row.kind }),
+        });
+        return c.json({ ok: true, botApiVersion: BOT_API_VERSION, proposal: proposalView(row) });
+      } catch (error) {
+        if (error instanceof BotProposalError) throw apiError(error.status, error.message, error.code);
+        throw error;
+      }
+    } finally {
+      db.close();
+    }
+  });
+
+  app.post("/api/bots/:botId/proposals/:proposalId/reject", async (c) => {
+    let botId: string;
+    try {
+      botId = requireBotId(c);
+    } catch (error) {
+      throw apiError(400, error instanceof Error ? error.message : "bot_id 不合法", "INVALID_BOT_ID");
+    }
+    const body = await readJsonBody(c);
+    const tenant = tenantFromRequest(c, body);
+    const tenantDir = tenantDirOf(deps, tenant);
+    const proposalId = parseProposalId(c.req.param("proposalId"));
+    const rejectedBy = pickString(body.rejected_by, body.rejectedBy, body.actor) ?? "owner";
+    const reason = pickString(body.reason);
+    const dbFile = path.join(tenantDir, "assets", "catalog.db");
+    if (!fs.existsSync(dbFile)) throw apiError(404, "找不到 proposal", "PROPOSAL_NOT_FOUND");
+    const db = CatalogDb.open(tenantDir);
+    try {
+      try {
+        const row = rejectBotProposal(db.db, {
+          proposalId,
+          tenantId: tenant,
+          botId,
+          rejectedBy,
+          ...(reason ? { reason } : {}),
+        });
+        insertBotAuditLog(db.db, {
+          tenant_id: tenant,
+          bot_id: botId,
+          effective_bot_digest: row.effective_bot_digest,
+          resolved_model_digest: row.resolved_model_digest,
+          project_config_digest: row.project_config_digest,
+          role_execution_context_digest: row.role_execution_context_digest,
+          policy_digest: row.policy_digest,
+          actor_type: "user",
+          actor_id: rejectedBy,
+          action: "proposal_rejected",
+          scope_key: row.scope_key,
+          route_fingerprint: row.route_fingerprint,
+          decision: "allow",
+          detail_json: JSON.stringify({ proposal_id: row.proposal_id, kind: row.kind }),
+        });
+        return c.json({ ok: true, botApiVersion: BOT_API_VERSION, proposal: proposalView(row) });
+      } catch (error) {
+        if (error instanceof BotProposalError) throw apiError(error.status, error.message, error.code);
+        throw error;
+      }
+    } finally {
+      db.close();
+    }
+  });
+
+  app.post("/api/bots/:botId/proposals/:proposalId/apply", async (c) => {
+    let botId: string;
+    try {
+      botId = requireBotId(c);
+    } catch (error) {
+      throw apiError(400, error instanceof Error ? error.message : "bot_id 不合法", "INVALID_BOT_ID");
+    }
+    const body = await readJsonBody(c);
+    const tenant = tenantFromRequest(c, body);
+    const tenantDir = tenantDirOf(deps, tenant);
+    const proposalId = parseProposalId(c.req.param("proposalId"));
+    const operator = pickString(body.operator, body.confirmed_by, body.confirmedBy);
+    if (!operator) throw apiError(400, "缺少 operator", "INVALID_BODY");
+    if (isBotCutoverWriteFrozen(deps.tenantsRoot)) {
+      throw apiError(
+        409,
+        "bot authority cutover 進行中（preparing／reversing）：全域停寫，暫停套用 proposal。",
+        "CUTOVER_FROZEN",
+      );
+    }
+    const dbFile = path.join(tenantDir, "assets", "catalog.db");
+    if (!fs.existsSync(dbFile)) throw apiError(404, "找不到 proposal", "PROPOSAL_NOT_FOUND");
+    const db = CatalogDb.open(tenantDir);
+    try {
+      const row = getBotProposalById(db.db, proposalId);
+      if (!row || row.tenant_id !== tenant || row.bot_id !== botId) {
+        throw apiError(404, "找不到 proposal", "PROPOSAL_NOT_FOUND");
+      }
+      const snapshot = buildDurableProposalExecutionSnapshot(deps, row);
+      if (!snapshot) {
+        throw apiError(409, "目前 bot 或模型設定已改變，請重新產生提案。", "PROPOSAL_STALE");
+      }
+      try {
+        const result = await applyBotProposal(db.db, {
+          proposalId,
+          tenantId: tenant,
+          botId,
+          operator,
+          execution: snapshot,
+          attemptId: `att_${crypto.randomUUID()}`,
+          leaseOwner: `proposal-api:${process.pid}`,
+          leaseExpiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
+          handler: async (proposal) => executeDurableBotProposal(deps, proposal),
+        });
+        if (result.applied) {
+          insertBotAuditLog(db.db, {
+            tenant_id: tenant,
+            bot_id: botId,
+            effective_bot_digest: result.proposal.effective_bot_digest,
+            resolved_model_digest: result.proposal.resolved_model_digest,
+            project_config_digest: result.proposal.project_config_digest,
+            role_execution_context_digest: result.proposal.role_execution_context_digest,
+            policy_digest: result.proposal.policy_digest,
+            actor_type: "user",
+            actor_id: operator,
+            action: "proposal_applied",
+            scope_key: result.proposal.scope_key,
+            route_fingerprint: result.proposal.route_fingerprint,
+            decision: "allow",
+            detail_json: JSON.stringify({ proposal_id: result.proposal.proposal_id, kind: result.proposal.kind }),
+          });
+        }
+        return c.json({
+          ok: true,
+          botApiVersion: BOT_API_VERSION,
+          applied: result.applied,
+          already_applied: result.already_applied === true,
+          proposal: proposalView(result.proposal),
+        });
+      } catch (error) {
+        if (error instanceof BotProposalError) throw apiError(error.status, error.message, error.code);
+        if (error instanceof BotProposalNeedsReconcileError) {
+          throw apiError(409, error.message, error.code);
+        }
+        throw error;
+      }
     } finally {
       db.close();
     }

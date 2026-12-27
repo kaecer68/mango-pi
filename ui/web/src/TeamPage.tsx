@@ -10,8 +10,6 @@ import { ModelBindingPicker } from "./components/ModelBindingPicker";
 import {
   cleanModelBinding,
   credentialReadyModelOptions,
-  modelBindingDetail,
-  slotBindingToBinding,
   validateModelBindingForSave,
 } from "./modelBindingUi";
 import { stagePlainLabel } from "./stageMeta";
@@ -45,8 +43,6 @@ export function TeamPage() {
   const [displayName, setDisplayName] = useState("");
   const [description, setDescription] = useState("");
   const [modelBinding, setModelBinding] = useState<ModelBinding | undefined>(undefined);
-  const [templateSlot, setTemplateSlot] = useState("");
-  const [refVlmOptional, setRefVlmOptional] = useState(false);
   const [skillDraft, setSkillDraft] = useState<SkillDraftState>({ skills: [] });
   const [maxTurns, setMaxTurns] = useState(10);
   const [maxCost, setMaxCost] = useState("0.08");
@@ -62,9 +58,13 @@ export function TeamPage() {
     const profile = res.profile ?? {};
     setDisplayName(String(res.display_name || res.name || res.id || ""));
     setDescription(String(profile.description || res.description || ""));
-    setModelBinding(normalizeModelBinding(res.model_binding ?? profile.model_binding));
-    setTemplateSlot("");
-    setRefVlmOptional(Boolean(profile.ref_vlm_optional ?? res.ref_vlm_optional));
+    setModelBinding(
+      normalizeModelBinding(
+        res.model_binding_source === "bot_store"
+          ? res.model_binding
+          : (res.model_binding ?? profile.model_binding),
+      ),
+    );
     setSkillDraft({ skills: [...(res.skills ?? [])] });
     setMaxTurns(Number(profile.default_max_turns ?? res.default_max_turns ?? 10));
     const meta = (res.role_meta ?? {}) as Record<string, unknown>;
@@ -132,15 +132,11 @@ export function TeamPage() {
         ? "review"
         : "exec"
       : "exec";
-  const isVisionLocked = (detail?.ref ?? selectedRoleRef ?? "").includes("vlm-visual-qa");
   const roleSuggestion = suggestionForRole(detail?.ref ?? selectedRoleRef ?? "");
   const roleModelValidation = validateModelBindingForSave(
     modelBinding,
     credentialReadyModelOptions(providerSnapshot),
     roleSuggestion.required,
-  );
-  const templateSlots = (providerSnapshot?.llm_slots ?? []).filter(
-    (slot) => Boolean(slot.provider && slot.model),
   );
   const lockedTools = detail?.forbidden_tools_locked ?? [];
   const mountedSkills = skillDraft.skills;
@@ -159,22 +155,6 @@ export function TeamPage() {
         ? prev.skills.filter((x) => x !== name)
         : [...prev.skills, name],
     }));
-  };
-
-  const copyTemplateToRole = () => {
-    if (!templateSlot) return;
-    const slot = providerSnapshot?.llm_slots.find((item) => item.slot === templateSlot);
-    const copied = slotBindingToBinding(slot);
-    if (!copied) {
-      setError("此全域模型範本尚未綁定 provider / model，無法複製。");
-      return;
-    }
-    setModelBinding(copied);
-    setTemplateSlot("");
-    setError(null);
-    setNotice(
-      `已複製全域模型範本「${slot?.label ?? copied.model}」到本角色；只寫入此角色自己的 model_binding，之後與全域模型範本不連動（請按儲存角色設定生效）。`,
-    );
   };
 
   const save = async () => {
@@ -210,7 +190,6 @@ export function TeamPage() {
           description: description.trim(),
           ...(binding ? { model_binding: binding } : {}),
           default_max_turns: Number(maxTurns) || 10,
-          ref_vlm_optional: isVisionLocked ? true : refVlmOptional,
           ...(added.length > 0 ? { skills_add: added } : {}),
           ...(removed.length > 0 ? { skills_remove: removed } : {}),
           role_meta: {
@@ -231,7 +210,7 @@ export function TeamPage() {
       if (res.role?.display_name) setDisplayName(res.role.display_name);
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 409) {
-        setError("此角色已被其他操作修改（409 Conflict）；已重新載入最新版本，請確認後再儲存。");
+        setError("此角色已在其他頁面被修改；已重新載入最新版本，請確認後再儲存。");
         if (selectedTenantId) {
           try {
             const fresh = await api.getRoleDetail(selectedRoleRef, selectedTenantId);
@@ -241,7 +220,7 @@ export function TeamPage() {
           }
         }
       } else if (caught instanceof ApiError && caught.status === 400) {
-        setError(`角色設定被拒絕（400）：${caught.message}`);
+        setError(caught.message);
       } else {
         setError(caught instanceof Error ? caught.message : String(caught));
       }
@@ -324,7 +303,7 @@ export function TeamPage() {
       {detail && (
         <div className="stack">
           <div className="card stack">
-            <h3>1. 身分、職責邊界與核心交接物</h3>
+            <h3>角色定位</h3>
             <div className="grid-2">
               <div className="field">
                 <label>顯示名稱</label>
@@ -337,36 +316,39 @@ export function TeamPage() {
             </div>
             <div className="grid-3">
               <div className="ammo-box">
-                <strong>我管什麼（邊界）</strong>
-                {owns.length ? owns.join("；") : detail.description || "依角色職責與契約執行"}
+                <strong>主要職責</strong>
+                {owns.length ? owns.join("；") : detail.description || "依角色職責執行"}
               </div>
               <div className="ammo-box">
-                <strong>我必須交給下一關</strong>
-                {handoff.length ? handoff.join("；") : "依 pipeline 契約交付"}
+                <strong>交給下一關</strong>
+                {handoff.length ? handoff.join("；") : "依流程交給下一關"}
               </div>
               <div className="ammo-box">
-                <strong>我蒐集的情報視角</strong>
+                <strong>關注的資訊</strong>
                 {intelType || "依上游鎖定事實與品牌紅線"}
               </div>
             </div>
-            <div className="tiny inline-code">ref: {detail.ref} ｜ 檔案 sha256: {detail.sha256?.slice(0, 12) ?? "—"}</div>
+            <details className="tiny">
+              <summary>技術資訊</summary>
+              <div className="inline-code">ref: {detail.ref} ｜ 版本: {detail.sha256?.slice(0, 12) ?? "—"}</div>
+            </details>
           </div>
 
           <div className="card stack">
             <div className="between">
-              <h3>2. 模型設定</h3>
+              <h3>模型</h3>
               <button
                 type="button"
                 className="btn btn-sm"
                 onClick={() => navigate("/setup?tab=models")}
               >
-                前往 Setup 設定供應商與模型
+                前往模型設定
               </button>
             </div>
             {!modelBinding && (
               <div className="banner banner-amber" style={{ margin: 0 }} role="status">
                 <span>
-                  此角色尚未設定明確模型綁定；儲存前必須選擇 provider / model（角色不會自動繼承全域模型範本）。
+                  此角色尚未設定模型；請從已啟用的模型清單選擇要使用的供應商與模型。
                 </span>
               </div>
             )}
@@ -388,59 +370,11 @@ export function TeamPage() {
                 <span>{roleModelValidation}</span>
               </div>
             )}
-            <div className="field">
-              <label htmlFor="team-template-slot">
-                套用全域模型範本（只複製一次，之後不連動）
-              </label>
-              <div className="field-row">
-                <select
-                  id="team-template-slot"
-                  aria-label="選擇要複製的全域模型範本"
-                  value={templateSlot}
-                  onChange={(event) => setTemplateSlot(event.target.value)}
-                >
-                  <option value="">選擇全域模型範本…</option>
-                  {templateSlots.map((slot) => (
-                    <option key={slot.slot} value={slot.slot}>
-                      {slot.label}（{slot.slot}）— {slot.provider} / {slot.model}
-                      {slot.thinking ? `（thinking：${slot.thinking}）` : ""}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={copyTemplateToRole}
-                  disabled={!templateSlot}
-                >
-                  複製到本角色
-                </button>
-              </div>
-              <span className="tiny">
-                只會複製 provider / model / thinking 到本角色自己的 model_binding；複製後與全域模型範本完全分離、不再連動。
-              </span>
-            </div>
-            <div className="check-row">
-              <span>讀參考圖時自動切換 VLM</span>
-              <button
-                type="button"
-                className={`btn btn-sm ${refVlmOptional || isVisionLocked ? "btn-green" : ""}`}
-                disabled={isVisionLocked}
-                onClick={() => setRefVlmOptional((v) => !v)}
-              >
-                {isVisionLocked ? "固定 VLM" : refVlmOptional ? "已開" : "已關"}
-              </button>
-            </div>
-            <div className="tiny">
-              {isVisionLocked
-                ? "成品品檢官須實際看圖，只能選擇具備視覺理解能力的模型。"
-                : "其餘角色可選用文字模型以節省成本；需要看圖時請改選具 vision 能力的模型。"}
-            </div>
           </div>
 
           <div className="card stack">
             <div className="between">
-              <h3>3. 技能組合（{mountedSkills.length}）</h3>
+              <h3>技能（{mountedSkills.length}）</h3>
               <button type="button" className="btn btn-grad btn-sm" onClick={() => { setDrawerOpen(true); setDrawerTab("catalog"); void refreshSkills(); }}>
                 <IPlus width={13} height={13} /> 掛載技能
               </button>
@@ -454,18 +388,18 @@ export function TeamPage() {
                 </span>
               ))}
             </div>
-            <span className="tiny">技能來源為 GET /api/skills 的真實技能庫；也可從右側 Harness 直接建立租戶專屬技能。</span>
+            <span className="tiny">可從右側 AI 工作區新增技能；儲存後套用到這個角色。</span>
           </div>
 
           <div className="card stack">
-            <h3>4. 進階控制與安全硬鎖定</h3>
+            <h3>進階設定</h3>
             <div className="grid-3">
               <div className="field">
-                <label>最大回合數</label>
+                <label>最多執行回合</label>
                 <input type="number" min={1} value={maxTurns} onChange={(e) => setMaxTurns(Number(e.target.value))} />
               </div>
               <div className="field">
-                <label>單步費用上限 (USD)</label>
+                <label>單次費用上限（USD）</label>
                 <input type="number" step="0.01" min={0} value={maxCost} onChange={(e) => setMaxCost(e.target.value)} />
               </div>
               <div className="field">
@@ -475,33 +409,30 @@ export function TeamPage() {
                 </button>
               </div>
               <div className="field">
-                <label>自動退回上限（次）</label>
+                <label>自動重試上限（次）</label>
                 <input type="number" min={0} value={retryCap} onChange={(e) => setRetryCap(Number(e.target.value))} />
               </div>
               <div className="field">
-                <label>VLM 最低合格分數</label>
+                <label>視覺品檢最低分數</label>
                 <input type="number" min={0} max={100} value={vlmMin} onChange={(e) => setVlmMin(Number(e.target.value))} />
-              </div>
-              <div className="field">
-                <label>目前生效模型</label>
-                <div className="pill" style={{ height: "auto", minHeight: 36, justifyContent: "center", whiteSpace: "normal" }}>
-                  {modelBinding ? modelBindingDetail(modelBinding) : "尚未設定"}
-                </div>
               </div>
             </div>
             {kind === "review" ? (
               <div className="banner banner-amber" style={{ margin: 0 }}>
                 <span>
                   <ILock width={14} height={14} style={{ display: "inline", marginRight: 6 }} />
-                  硬鎖定：審查官僅能評論與裁決，禁止直接修改草稿或上游定案。不可覆寫工具：
-                  {(lockedTools.length ? lockedTools : ["write_draft", "bash", "edit"]).map((t) => (
-                    <span className="pill pill-amber" key={t} style={{ marginLeft: 5 }}>{t}</span>
-                  ))}
+                  審查官只能審查與提供意見，不會直接修改草稿。
+                  {lockedTools.length > 0 && (
+                    <details className="tiny" style={{ marginTop: 4 }}>
+                      <summary>技術資訊</summary>
+                      <span>{lockedTools.join("、")}</span>
+                    </details>
+                  )}
                 </span>
               </div>
             ) : (
               <div className="banner banner-exec" style={{ margin: 0 }}>
-                <span>邊界保護：所有輸出嚴格隔離在當前客戶資料夾內；審查官角色不會被授予改稿工具。</span>
+                <span>角色產出只會寫入目前客戶的專案資料。</span>
               </div>
             )}
             <div className="row" style={{ justifyContent: "flex-end" }}>
@@ -517,7 +448,7 @@ export function TeamPage() {
         <div className="backdrop" onClick={(e) => e.target === e.currentTarget && setDrawerOpen(false)}>
           <div className="drawer">
             <div className="drawer-head">
-              <h2>技能策展抽屜</h2>
+              <h2>選擇技能</h2>
               <button type="button" className="icon-only" style={{ width: 28, height: 28 }} onClick={() => setDrawerOpen(false)}>×</button>
             </div>
             <div className="drawer-body">
@@ -537,7 +468,7 @@ export function TeamPage() {
                       <input type="checkbox" checked={on} onChange={() => toggleSkill(skill.name)} />
                       <div>
                         <strong>{skillLabel(skill.name)}</strong>
-                        <div className="tiny">{skill.source} ｜ {skill.description || "技能庫項目"}</div>
+                        <div className="tiny">{skill.source === "registry" ? "內建技能" : "自訂技能"} ｜ {skill.description || "可用技能"}</div>
                       </div>
                     </label>
                   );

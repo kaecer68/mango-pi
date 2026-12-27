@@ -81,7 +81,12 @@ function requireKnownProvider(providerId: string, deps?: ApiDeps): void {
 
 export function registerProviderRoutes(app: Hono, deps: ApiDeps): void {
   app.get("/api/setup/providers", (c) => {
-    const snapshot = buildProviderCenterSnapshot(centerOptions(deps));
+    const snapshot = {
+      ...buildProviderCenterSnapshot(centerOptions(deps)),
+      assistant_model_authority: isBotCutoverActive(deps.tenantsRoot)
+        ? ("bot_store" as const)
+        : ("legacy_config" as const),
+    };
     return c.json({ ok: true, ...snapshot, snapshot });
   });
 

@@ -536,12 +536,6 @@ async function teamRoleOptions(page: Page, base: string, tracker: PageTracker, r
     "Team 取得 provider snapshot",
     8000,
   );
-  // fixture config 有 5 個 model_aliases，snapshot 載入後 #team-template-slot 才會有選項。
-  await page.waitForFunction(
-    () => document.querySelectorAll("#team-template-slot option").length > 1,
-    undefined,
-    { timeout: 8000 },
-  );
   return await page.evaluate(() => {
     const select = document.querySelector("#team-role-model-picker-model") as HTMLSelectElement | null;
     if (!select) return [];

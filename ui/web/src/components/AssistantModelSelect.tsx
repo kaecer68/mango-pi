@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { EnabledModelOption, ProviderCenterSnapshot } from "../../../../shared/types";
 import { api } from "../api";
+import { useWorkspace } from "../WorkspaceContext";
 import {
   THINKING_OPTIONS,
   credentialReadyModelOptions,
   groupModelOptions,
   isAllowedThinking,
   modelOptionKey,
+  resolveAssistantCurrentModel,
 } from "../modelBindingUi";
 
 type MenuPane = "root" | "model" | "effort";
@@ -22,7 +24,11 @@ function effortLabel(value: string | undefined): string {
 }
 
 export function AssistantModelSelect({ warnings = [] }: { warnings?: string[] }) {
+  const { selectedTenantId, tenants } = useWorkspace();
+  const effectiveTenantId = selectedTenantId || tenants[0]?.tenant_id || "";
   const [snapshot, setSnapshot] = useState<ProviderCenterSnapshot | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [botCurrent, setBotCurrent] = useState<{ provider: string; model: string; thinking?: string } | null>(null);
   const [open, setOpen] = useState(false);
   const [pane, setPane] = useState<MenuPane>("root");
   const [query, setQuery] = useState("");
@@ -34,11 +40,25 @@ export function AssistantModelSelect({ warnings = [] }: { warnings?: string[] })
   const load = useCallback(async (): Promise<void> => {
     try {
       const next = await api.getSetupProviders();
+      // cutover 後 assistant model 現值在 workspace-assistant bot store，不在 legacy config snapshot。
+      let bots: Awaited<ReturnType<typeof api.getBots>> | null = null;
+      // legacy（未 cutover）維持不呼叫 /api/bots；cutover 後才讀 workspace-assistant bot store。
+      if (next.assistant_model_authority === "bot_store") {
+        let tenantId = effectiveTenantId;
+        if (!tenantId) {
+          try { tenantId = (await api.getTenants())[0]?.tenant_id ?? ""; } catch { tenantId = ""; }
+        }
+        if (tenantId) {
+          try { bots = await api.getBots(tenantId); } catch { bots = null; }
+        }
+      }
+      setBotCurrent(resolveAssistantCurrentModel(next, bots));
       setSnapshot(next);
+      setLoaded(true);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     }
-  }, []);
+  }, [effectiveTenantId]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -81,12 +101,16 @@ export function AssistantModelSelect({ warnings = [] }: { warnings?: string[] })
   }, [open, pane, snapshot]);
 
   const models = credentialReadyModelOptions(snapshot);
-  const current = snapshot?.assistant_model;
+  const configAssistant = snapshot?.assistant_model;
+  const current = botCurrent ?? (configAssistant?.configured
+    ? { provider: configAssistant.provider, model: configAssistant.model, thinking: configAssistant.thinking }
+    : null);
+  const currentConfigured = Boolean(current?.provider && current?.model);
   const currentOption = models.find(
     (option) => option.provider === current?.provider && option.model === current?.model,
   );
-  const currentModelLabel = current?.configured
-    ? currentOption ? displayModelName(currentOption) : current.model
+  const currentModelLabel = currentConfigured
+    ? (currentOption ? displayModelName(currentOption) : current!.model)
     : null;
   const currentEffort = effortLabel(current?.thinking);
 
@@ -115,6 +139,7 @@ export function AssistantModelSelect({ warnings = [] }: { warnings?: string[] })
         assistant_model: input,
       });
       setSnapshot(res.snapshot);
+      setBotCurrent({ ...input });
       setPane("root");
       setQuery("");
       window.dispatchEvent(new CustomEvent("mango-assistant-model-updated"));
@@ -134,19 +159,21 @@ export function AssistantModelSelect({ warnings = [] }: { warnings?: string[] })
   };
 
   const chooseEffort = (value: string): void => {
-    if (!current?.configured || !isAllowedThinking(value)) return;
+    if (!currentConfigured || !isAllowedThinking(value) || !current) return;
     void save({ provider: current.provider, model: current.model, thinking: value });
   };
 
   const triggerLabel = busy
     ? "儲存中…"
-    : currentModelLabel ?? (models.length > 0 ? "選擇 AI 模型" : "尚未有可用模型");
+    : !loaded
+      ? "讀取中…"
+      : currentModelLabel ?? (models.length > 0 ? "選擇 AI 模型" : "尚未有可用模型");
 
   return (
     <div className="assistant-model-select" ref={rootRef}>
       {open && (
         <div className="assistant-model-popover" role="menu" aria-label="AI 助理模型設定">
-          {warnings.length > 0 && current?.configured && (
+          {warnings.length > 0 && currentConfigured && (
             <div className="assistant-model-popover-warning" data-testid="harness-assistant-model-warnings" role="status">
               {warnings.map((warning, index) => <div key={index}>{warning}</div>)}
             </div>
@@ -169,10 +196,10 @@ export function AssistantModelSelect({ warnings = [] }: { warnings?: string[] })
                 role="menuitem"
                 className="assistant-model-menu-row"
                 onClick={() => setPane("effort")}
-                disabled={busy || !current?.configured}
+                disabled={busy || !currentConfigured}
               >
                 <span className="assistant-model-menu-label">推理等級</span>
-                <span className="assistant-model-menu-value">{current?.configured ? currentEffort : "—"}</span>
+                <span className="assistant-model-menu-value">{currentConfigured ? currentEffort : "—"}</span>
                 <span aria-hidden="true">›</span>
               </button>
               {models.length === 0 && (
@@ -248,7 +275,7 @@ export function AssistantModelSelect({ warnings = [] }: { warnings?: string[] })
                       role="menuitemradio"
                       aria-checked={selected}
                       className={`assistant-model-option ${selected ? "selected" : ""}`}
-                      disabled={busy || !current?.configured}
+                      disabled={busy || !currentConfigured}
                       onClick={() => chooseEffort(option.value)}
                     >
                       <span>{option.label}</span>
@@ -270,7 +297,7 @@ export function AssistantModelSelect({ warnings = [] }: { warnings?: string[] })
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label="AI 助理模型與推理等級"
-        title={warnings.length > 0 && current?.configured ? warnings.join(" ") : undefined}
+        title={warnings.length > 0 && currentConfigured ? warnings.join(" ") : undefined}
         disabled={busy}
         onClick={() => {
           setOpen((value) => !value);
@@ -280,9 +307,9 @@ export function AssistantModelSelect({ warnings = [] }: { warnings?: string[] })
         }}
       >
         <span className="assistant-model-trigger-model">{triggerLabel}</span>
-        {current?.configured && (
+        {currentConfigured && (
           <span className="assistant-model-trigger-effort">
-            {THINKING_OPTIONS.find((option) => option.value === (current.thinking ?? "off"))?.label.replace(/（.*?）/, "")}
+            {THINKING_OPTIONS.find((option) => option.value === (current!.thinking ?? "off"))?.label.replace(/（.*?）/, "")}
           </span>
         )}
         <span className="assistant-model-chevron" aria-hidden="true">⌄</span>

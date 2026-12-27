@@ -1692,6 +1692,165 @@ export function listBotAuditLog(
     .all(params.tenantId, limit) as Array<Record<string, unknown>>;
 }
 
+export type BotProposalStatus =
+  | "pending"
+  | "confirmed"
+  | "applying"
+  | "applied"
+  | "rejected"
+  | "expired"
+  | "stale"
+  | "needs_reconcile"
+  | "failed";
+
+export interface BotProposalRow {
+  proposal_id: string;
+  tenant_id: string;
+  bot_id: string;
+  bot_revision: number;
+  effective_bot_digest: string;
+  resolved_model_digest: string | null;
+  project_config_digest: string | null;
+  role_execution_context_digest: string;
+  policy_digest: string;
+  conversation_id: string | null;
+  a2a_task_id: string | null;
+  kind: string;
+  scope_key: string;
+  source_scope_json: string;
+  write_target_json: string | null;
+  profile_id: string;
+  profile_revision: number;
+  route_fingerprint: string;
+  target_json: string;
+  payload_json: string;
+  confirmation_json: string;
+  idempotency_digest: string;
+  confirmation_digest: string | null;
+  execution_digest: string | null;
+  confirmed_by: string | null;
+  confirmed_at: string | null;
+  grantor_principal: string | null;
+  grantor_scope_json: string | null;
+  grantor_route_fingerprint: string | null;
+  grantor_grant_count: number;
+  to_bot_id: string | null;
+  to_bot_digest: string | null;
+  to_resolved_model_digest: string | null;
+  recipient_route_fingerprint: string | null;
+  recipient_policy_digest: string | null;
+  recipient_role_execution_context_digest: string | null;
+  recipient_profile_id: string | null;
+  recipient_profile_revision: number | null;
+  idempotency_key: string;
+  status: BotProposalStatus;
+  attempt_id: string | null;
+  attempt_no: number;
+  fence_token: number;
+  lease_owner: string | null;
+  lease_expires_at: string | null;
+  result_json: string | null;
+  error_code: string | null;
+  created_at: string;
+  updated_at: string;
+  expires_at: string;
+}
+
+export function mapBotProposalRow(row: Record<string, unknown>): BotProposalRow {
+  return {
+    proposal_id: String(row.proposal_id),
+    tenant_id: String(row.tenant_id),
+    bot_id: String(row.bot_id),
+    bot_revision: Number(row.bot_revision),
+    effective_bot_digest: String(row.effective_bot_digest),
+    resolved_model_digest: strOrNull(row.resolved_model_digest),
+    project_config_digest: strOrNull(row.project_config_digest),
+    role_execution_context_digest: String(row.role_execution_context_digest),
+    policy_digest: String(row.policy_digest),
+    conversation_id: strOrNull(row.conversation_id),
+    a2a_task_id: strOrNull(row.a2a_task_id),
+    kind: String(row.kind),
+    scope_key: String(row.scope_key),
+    source_scope_json: String(row.source_scope_json),
+    write_target_json: strOrNull(row.write_target_json),
+    profile_id: String(row.profile_id),
+    profile_revision: Number(row.profile_revision),
+    route_fingerprint: String(row.route_fingerprint),
+    target_json: String(row.target_json),
+    payload_json: String(row.payload_json),
+    confirmation_json: String(row.confirmation_json),
+    idempotency_digest: String(row.idempotency_digest),
+    confirmation_digest: strOrNull(row.confirmation_digest),
+    execution_digest: strOrNull(row.execution_digest),
+    confirmed_by: strOrNull(row.confirmed_by),
+    confirmed_at: strOrNull(row.confirmed_at),
+    grantor_principal: strOrNull(row.grantor_principal),
+    grantor_scope_json: strOrNull(row.grantor_scope_json),
+    grantor_route_fingerprint: strOrNull(row.grantor_route_fingerprint),
+    grantor_grant_count: Number(row.grantor_grant_count ?? 0),
+    to_bot_id: strOrNull(row.to_bot_id),
+    to_bot_digest: strOrNull(row.to_bot_digest),
+    to_resolved_model_digest: strOrNull(row.to_resolved_model_digest),
+    recipient_route_fingerprint: strOrNull(row.recipient_route_fingerprint),
+    recipient_policy_digest: strOrNull(row.recipient_policy_digest),
+    recipient_role_execution_context_digest: strOrNull(row.recipient_role_execution_context_digest),
+    recipient_profile_id: strOrNull(row.recipient_profile_id),
+    recipient_profile_revision: numOrNull(row.recipient_profile_revision),
+    idempotency_key: String(row.idempotency_key),
+    status: String(row.status) as BotProposalStatus,
+    attempt_id: strOrNull(row.attempt_id),
+    attempt_no: Number(row.attempt_no ?? 0),
+    fence_token: Number(row.fence_token ?? 0),
+    lease_owner: strOrNull(row.lease_owner),
+    lease_expires_at: strOrNull(row.lease_expires_at),
+    result_json: strOrNull(row.result_json),
+    error_code: strOrNull(row.error_code),
+    created_at: String(row.created_at),
+    updated_at: String(row.updated_at),
+    expires_at: String(row.expires_at),
+  };
+}
+
+export function getBotProposalById(db: DatabaseSync, proposalId: string): BotProposalRow | null {
+  const row = db.prepare("SELECT * FROM bot_proposals WHERE proposal_id = ?").get(proposalId) as
+    | Record<string, unknown>
+    | undefined;
+  return row ? mapBotProposalRow(row) : null;
+}
+
+export function getBotProposalByKey(
+  db: DatabaseSync,
+  params: { tenantId: string; idempotencyKey: string },
+): BotProposalRow | null {
+  const row = db
+    .prepare("SELECT * FROM bot_proposals WHERE tenant_id = ? AND idempotency_key = ?")
+    .get(params.tenantId, params.idempotencyKey) as Record<string, unknown> | undefined;
+  return row ? mapBotProposalRow(row) : null;
+}
+
+export function listBotProposals(
+  db: DatabaseSync,
+  params: { tenantId: string; botId?: string; status?: BotProposalStatus; limit?: number },
+): BotProposalRow[] {
+  const limit = Math.max(1, Math.min(200, Math.trunc(params.limit ?? 50)));
+  const where = ["tenant_id = ?"];
+  const values: unknown[] = [params.tenantId];
+  if (params.botId) {
+    where.push("bot_id = ?");
+    values.push(params.botId);
+  }
+  if (params.status) {
+    where.push("status = ?");
+    values.push(params.status);
+  }
+  values.push(limit);
+  return (
+    db
+      .prepare(`SELECT * FROM bot_proposals WHERE ${where.join(" AND ")} ORDER BY created_at DESC, rowid DESC LIMIT ?`)
+      .all(...(values as never[])) as Array<Record<string, unknown>>
+  ).map(mapBotProposalRow);
+}
+
 export interface BotProposalInsertInput {
   proposal_id?: string;
   tenant_id: string;
@@ -1716,6 +1875,7 @@ export interface BotProposalInsertInput {
   conversation_id?: string | null;
   resolved_model_digest?: string | null;
   project_config_digest?: string | null;
+  write_target_json?: string | null;
 }
 
 /** Phase 1：bot_proposals 表已建立並可用（完整 proposal state machine 屬 Phase 2）。 */
@@ -1726,11 +1886,11 @@ export function insertBotProposal(db: DatabaseSync, input: BotProposalInsertInpu
     `INSERT INTO bot_proposals (
       proposal_id, tenant_id, bot_id, bot_revision, effective_bot_digest,
       resolved_model_digest, project_config_digest, role_execution_context_digest,
-      policy_digest, conversation_id, kind, scope_key, source_scope_json,
-      profile_id, profile_revision, route_fingerprint, target_json, payload_json,
+      policy_digest, conversation_id, a2a_task_id, kind, scope_key, source_scope_json,
+      write_target_json, profile_id, profile_revision, route_fingerprint, target_json, payload_json,
       confirmation_json, idempotency_digest, idempotency_key, status, created_at,
       updated_at, expires_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     proposalId,
     input.tenant_id,
@@ -1742,9 +1902,11 @@ export function insertBotProposal(db: DatabaseSync, input: BotProposalInsertInpu
     input.role_execution_context_digest,
     input.policy_digest,
     input.conversation_id ?? null,
+    null,
     input.kind,
     input.scope_key,
     input.source_scope_json,
+    input.write_target_json ?? null,
     input.profile_id,
     input.profile_revision,
     input.route_fingerprint,
@@ -1759,4 +1921,267 @@ export function insertBotProposal(db: DatabaseSync, input: BotProposalInsertInpu
     input.expires_at,
   );
   return proposalId;
+}
+
+export function markBotProposalConfirmed(
+  db: DatabaseSync,
+  params: {
+    proposalId: string;
+    tenantId: string;
+    botId: string;
+    confirmedBy: string;
+    confirmationDigest: string;
+    now?: string;
+  },
+): boolean {
+  const now = params.now ?? new Date().toISOString();
+  const info = db
+    .prepare(
+      `UPDATE bot_proposals
+       SET status = 'confirmed', confirmation_digest = ?, confirmed_by = ?, confirmed_at = ?,
+           error_code = NULL, updated_at = ?
+       WHERE proposal_id = ? AND tenant_id = ? AND bot_id = ?
+         AND status = 'pending' AND expires_at >= ?`,
+    )
+    .run(
+      params.confirmationDigest,
+      params.confirmedBy,
+      now,
+      now,
+      params.proposalId,
+      params.tenantId,
+      params.botId,
+      now,
+    );
+  return Number(info.changes) > 0;
+}
+
+export function markBotProposalRejected(
+  db: DatabaseSync,
+  params: { proposalId: string; tenantId: string; botId: string; rejectedBy: string; reason?: string; now?: string },
+): boolean {
+  const now = params.now ?? new Date().toISOString();
+  const resultJson = JSON.stringify({
+    rejected_by: params.rejectedBy,
+    ...(params.reason ? { reason: params.reason } : {}),
+  });
+  const info = db
+    .prepare(
+      `UPDATE bot_proposals
+       SET status = 'rejected', result_json = ?, lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
+       WHERE proposal_id = ? AND tenant_id = ? AND bot_id = ? AND status = 'pending'`,
+    )
+    .run(resultJson, now, params.proposalId, params.tenantId, params.botId);
+  return Number(info.changes) > 0;
+}
+
+export function markBotProposalExpiredByTimeout(
+  db: DatabaseSync,
+  params: { proposalId: string; now?: string },
+): boolean {
+  const now = params.now ?? new Date().toISOString();
+  const info = db
+    .prepare(
+      `UPDATE bot_proposals
+       SET status = 'expired', error_code = COALESCE(error_code, 'PROPOSAL_EXPIRED'), updated_at = ?
+       WHERE proposal_id = ? AND status = 'pending' AND expires_at < ?`,
+    )
+    .run(now, params.proposalId, now);
+  return Number(info.changes) > 0;
+}
+
+export function markBotProposalStale(
+  db: DatabaseSync,
+  params: { proposalId: string; tenantId?: string; botId?: string; errorCode?: string; now?: string },
+): boolean {
+  const now = params.now ?? new Date().toISOString();
+  const info = db
+    .prepare(
+      `UPDATE bot_proposals
+       SET status = 'stale', error_code = COALESCE(error_code, ?), lease_owner = NULL,
+           lease_expires_at = NULL, updated_at = ?
+       WHERE proposal_id = ?
+         AND status IN ('pending','confirmed')
+         AND (? IS NULL OR tenant_id = ?)
+         AND (? IS NULL OR bot_id = ?)`,
+    )
+    .run(
+      params.errorCode ?? "PROPOSAL_STALE",
+      now,
+      params.proposalId,
+      params.tenantId ?? null,
+      params.tenantId ?? null,
+      params.botId ?? null,
+      params.botId ?? null,
+    );
+  return Number(info.changes) > 0;
+}
+
+export function claimBotProposalForApply(
+  db: DatabaseSync,
+  params: {
+    proposalId: string;
+    tenantId: string;
+    botId: string;
+    operator: string;
+    attemptId: string;
+    leaseOwner: string;
+    leaseExpiresAt: string;
+    confirmationDigest: string;
+    executionDigest: string;
+    now?: string;
+  },
+): boolean {
+  const now = params.now ?? new Date().toISOString();
+  const info = db
+    .prepare(
+      `UPDATE bot_proposals
+       SET status = 'applying', execution_digest = ?, fence_token = fence_token + 1,
+           attempt_id = ?, attempt_no = attempt_no + 1, lease_owner = ?, lease_expires_at = ?,
+           error_code = NULL, updated_at = ?
+       WHERE proposal_id = ? AND tenant_id = ? AND bot_id = ?
+         AND status = 'confirmed' AND confirmed_by = ?
+         AND confirmation_digest = ? AND expires_at >= ?`,
+    )
+    .run(
+      params.executionDigest,
+      params.attemptId,
+      params.leaseOwner,
+      params.leaseExpiresAt,
+      now,
+      params.proposalId,
+      params.tenantId,
+      params.botId,
+      params.operator,
+      params.confirmationDigest,
+      now,
+    );
+  return Number(info.changes) > 0;
+}
+
+export function completeBotProposalApply(
+  db: DatabaseSync,
+  params: {
+    proposalId: string;
+    fenceToken: number;
+    resultJson?: string | null;
+    now?: string;
+  },
+): boolean {
+  const now = params.now ?? new Date().toISOString();
+  const info = db
+    .prepare(
+      `UPDATE bot_proposals
+       SET status = 'applied', result_json = ?, error_code = NULL, lease_owner = NULL,
+           lease_expires_at = NULL, updated_at = ?
+       WHERE proposal_id = ? AND status = 'applying' AND fence_token = ?`,
+    )
+    .run(params.resultJson ?? null, now, params.proposalId, params.fenceToken);
+  return Number(info.changes) > 0;
+}
+
+export function failBotProposalApply(
+  db: DatabaseSync,
+  params: {
+    proposalId: string;
+    fenceToken: number;
+    errorCode: string;
+    resultJson?: string | null;
+    now?: string;
+  },
+): boolean {
+  const now = params.now ?? new Date().toISOString();
+  const info = db
+    .prepare(
+      `UPDATE bot_proposals
+       SET status = 'failed', error_code = ?, result_json = COALESCE(?, result_json),
+           lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
+       WHERE proposal_id = ? AND status = 'applying' AND fence_token = ?`,
+    )
+    .run(params.errorCode, params.resultJson ?? null, now, params.proposalId, params.fenceToken);
+  return Number(info.changes) > 0;
+}
+
+export function markBotProposalNeedsReconcile(
+  db: DatabaseSync,
+  params: { proposalId: string; fenceToken?: number; errorCode?: string; now?: string },
+): boolean {
+  const now = params.now ?? new Date().toISOString();
+  const info = db
+    .prepare(
+      `UPDATE bot_proposals
+       SET status = 'needs_reconcile', error_code = COALESCE(error_code, ?),
+           lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
+       WHERE proposal_id = ?
+         AND ((status = 'applying' AND (? IS NULL OR fence_token = ?)) OR status = 'confirmed')`,
+    )
+    .run(
+      params.errorCode ?? "PROPOSAL_NEEDS_RECONCILE",
+      now,
+      params.proposalId,
+      params.fenceToken ?? null,
+      params.fenceToken ?? null,
+    );
+  return Number(info.changes) > 0;
+}
+
+export function resolveBotProposalReconcile(
+  db: DatabaseSync,
+  params: {
+    proposalId: string;
+    outcome: "applied" | "failed";
+    resultJson?: string | null;
+    errorCode?: string | null;
+    now?: string;
+  },
+): boolean {
+  const now = params.now ?? new Date().toISOString();
+  const info = db
+    .prepare(
+      `UPDATE bot_proposals
+       SET status = ?, result_json = COALESCE(?, result_json), error_code = ?,
+           lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
+       WHERE proposal_id = ? AND status = 'needs_reconcile'`,
+    )
+    .run(params.outcome, params.resultJson ?? null, params.errorCode ?? null, now, params.proposalId);
+  return Number(info.changes) > 0;
+}
+
+export function markExpiredProposalLeasesNeedsReconcile(
+  db: DatabaseSync,
+  now = new Date().toISOString(),
+): string[] {
+  const rows = db
+    .prepare(
+      "SELECT proposal_id FROM bot_proposals WHERE status = 'applying' AND lease_expires_at IS NOT NULL AND lease_expires_at < ?",
+    )
+    .all(now) as Array<Record<string, unknown>>;
+  const ids: string[] = [];
+  for (const row of rows) {
+    const id = String(row.proposal_id);
+    if (markBotProposalNeedsReconcile(db, { proposalId: id, errorCode: "LEASE_EXPIRED", now })) ids.push(id);
+  }
+  return ids;
+}
+
+export function expirePendingBotProposals(db: DatabaseSync, now = new Date().toISOString()): string[] {
+  const rows = db
+    .prepare("SELECT proposal_id FROM bot_proposals WHERE status = 'pending' AND expires_at < ?")
+    .all(now) as Array<Record<string, unknown>>;
+  const ids: string[] = [];
+  for (const row of rows) {
+    const id = String(row.proposal_id);
+    if (markBotProposalExpiredByTimeout(db, { proposalId: id, now })) ids.push(id);
+  }
+  return ids;
+}
+
+export function reconcileBotProposalState(
+  db: DatabaseSync,
+  now = new Date().toISOString(),
+): { expired: string[]; lease_expired: string[] } {
+  return inTransaction(db, () => ({
+    expired: expirePendingBotProposals(db, now),
+    lease_expired: markExpiredProposalLeasesNeedsReconcile(db, now),
+  }));
 }

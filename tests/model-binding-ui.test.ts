@@ -26,6 +26,7 @@ import {
   modelInfoLinks,
   partitionByRequiredCapabilities,
   requiredMissingCapabilities,
+  resolveAssistantCurrentModel,
   slotBindingToBinding,
   validateModelBindingForSave,
 } from "../ui/web/src/modelBindingUi";
@@ -177,10 +178,10 @@ describe("modelBindingUi：必要能力過濾與儲存前檢核（SSOT §9.1/§9
   });
 
   it("validateModelBindingForSave：必填、必要能力不足與未知模型都要阻止並說明原因", () => {
-    expect(validateModelBindingForSave(undefined, OPTIONS, [])).toContain("必填");
+    expect(validateModelBindingForSave(undefined, OPTIONS, [])).toContain("供應商與模型");
     expect(
       validateModelBindingForSave({ provider: "", model: "" }, OPTIONS, []),
-    ).toContain("必填");
+    ).toContain("供應商與模型");
     expect(
       validateModelBindingForSave({ provider: "google", model: "gemini-2.5-pro" }, OPTIONS, []),
     ).toBeNull();
@@ -210,7 +211,7 @@ describe("modelBindingUi：必要能力過濾與儲存前檢核（SSOT §9.1/§9
         OPTIONS,
         ["vision"],
       ),
-    ).toContain("不在已啟用模型清單");
+    ).toContain("請重新選擇模型");
   });
 
   it("validateModelBindingForSave：thinking 與 max_tokens 白名單檢核", () => {
@@ -220,21 +221,21 @@ describe("modelBindingUi：必要能力過濾與儲存前檢核（SSOT §9.1/§9
         OPTIONS,
         [],
       ),
-    ).toContain("thinking");
+    ).toContain("推理程度");
     expect(
       validateModelBindingForSave(
         { provider: "google", model: "gemini-2.5-pro", max_tokens: 0 },
         OPTIONS,
         [],
       ),
-    ).toContain("max_tokens");
+    ).toContain("回覆長度");
     expect(
       validateModelBindingForSave(
         { provider: "google", model: "gemini-2.5-pro", max_tokens: 12.5 },
         OPTIONS,
         [],
       ),
-    ).toContain("max_tokens");
+    ).toContain("回覆長度");
     expect(
       validateModelBindingForSave(
         { provider: "google", model: "gemini-2.5-pro", thinking: "high", max_tokens: 2048 },
@@ -491,5 +492,23 @@ describe("harnessRail：角色執行模型與 AI 助理模型分欄顯示（SSOT
       "google/gemini-2.5-pro（thinking：medium；金鑰就緒；具視覺能力）",
     );
     expect(display.notes).toEqual([]);
+  });
+});
+
+describe("resolveAssistantCurrentModel：cutover 後取 bot store 現值", () => {
+  it("優先讀 workspace-assistant bot chat model，不讀 legacy config snapshot", () => {
+    const snapshot = { assistant_model: { configured: true, provider: "legacy", model: "old" } } as any;
+    const bots = [{ id: "workspace-assistant", models: { chat: { available: true, model: { provider: "minimax-cn", model: "MiniMax-M3.1-Flash", thinking: "medium" } } } }] as any;
+    expect(resolveAssistantCurrentModel(snapshot, bots)).toEqual({
+      provider: "minimax-cn",
+      model: "MiniMax-M3.1-Flash",
+      thinking: "medium",
+    });
+  });
+  it("bot unavailable 時用 nominal_binding；沒有 bot 才 fallback legacy snapshot", () => {
+    const snapshot = { assistant_model: { configured: true, provider: "legacy", model: "old", thinking: "off" } } as any;
+    const unavailable = [{ id: "workspace-assistant", models: { chat: { available: false, nominal_binding: { provider: "minimax-cn", model: "MiniMax-M4", thinking: "high" } } } }] as any;
+    expect(resolveAssistantCurrentModel(snapshot, unavailable)).toEqual({ provider: "minimax-cn", model: "MiniMax-M4", thinking: "high" });
+    expect(resolveAssistantCurrentModel(snapshot, null)).toEqual({ provider: "legacy", model: "old", thinking: "off" });
   });
 });

@@ -57,6 +57,11 @@ import { withDeploymentLock, ProcessLockBusyError } from "../../core/runtime/bot
 import { BotStoreWriteError, writeTenantBotStoreModel, readBotStoreOverrideSha } from "../../core/runtime/bot-store-writes";
 import { validateBotModelBinding } from "../../shared/bot-model-binding";
 import { loadBotEntry } from "../../core/runtime/bot-registry";
+import { resolveBotModel } from "../../core/runtime/bot-model";
+import { computePolicyDigest, computeRoleExecutionContextDigest } from "../../core/runtime/bot-digest";
+import { canonicalJson } from "../../core/runtime/assistant-harness-router";
+import { getBotProposalById, insertBotProposal, markBotProposalStale, type BotProposalRow } from "../../core/db/bot-db";
+import { computeBotProposalConfirmationDigest, type BotProposalExecutionSnapshot } from "../../core/runtime/bot-proposals";
 import { isBotRouterEnabled } from "../../shared/feature-flags";
 import type { BotModelResolution } from "../../shared/bot-types";
 import {
@@ -1991,6 +1996,7 @@ interface PendingProposal {
   target: HarnessProposalTargetV2;
   payload: Record<string, unknown>;
   confirmation: HarnessProposalConfirmationV2;
+  requiresDurable?: boolean;
   result?: Record<string, unknown>;
 }
 
@@ -2818,7 +2824,7 @@ async function runFlagOnHarnessChatRequest(
       const rawProposal =
         responderMode === "model" && isPlainObject(record.proposal) ? record.proposal : undefined;
       if (rawProposal) {
-        const built = tryBuildProposal(deps, routedScope, rawProposal, route);
+        const built = tryBuildProposal(deps, routedScope, rawProposal, route, actor);
         if (built.ok) {
           proposal = built.proposal;
         } else {
@@ -3317,9 +3323,70 @@ async function runFlagOnHarnessChatRequest(
     if (JSON.stringify(body.target) !== JSON.stringify(pending.target)) {
       throw apiError(409, "target 與 server 核發的提案不符（可能被竄改）", "TAMPERED_TARGET");
     }
-    // 冪等重試（double click/retry）：回放同結果，不做 freshness/capability 複檢
-    // （資料指紋可能正是被第一次套用更新，例如 route_s3 會寫 campaign_state）。
+    const durableTenantDir = path.join(deps.tenantsRoot, scope.tenant);
+    const durableDbFile = path.join(durableTenantDir, "assets", "catalog.db");
+    let durableRow: BotProposalRow | null = null;
+    if (fs.existsSync(durableDbFile)) {
+      const durableDb = CatalogDb.open(durableTenantDir);
+      try {
+        const row = getBotProposalById(durableDb.db, proposalId);
+        if (row && row.tenant_id === scope.tenant) durableRow = row;
+      } finally {
+        durableDb.close();
+      }
+    }
+    if (pending.requiresDurable && !durableRow) {
+      throw apiError(409, "提案缺少 durable 狀態，請重新產生提案。", "PROPOSAL_DURABLE_MISSING");
+    }
+    const expectedDurableBotId = botActor?.bot_id ?? "workspace-assistant";
+    const operatorForDurable = (): string => {
+      const operator = pickString(body.operator, body.confirmed_by, body.actor);
+      if (!operator) {
+        throw apiError(403, "只有確認這個提案的人可以套用。", "CONFIRMATION_ACTOR_MISMATCH");
+      }
+      return operator;
+    };
+    const requireDurableOperator = (row: BotProposalRow): void => {
+      if (!row.confirmed_by || row.confirmed_by !== operatorForDurable()) {
+        throw apiError(403, "只有確認這個提案的人可以套用。", "CONFIRMATION_ACTOR_MISMATCH");
+      }
+    };
+    const durableBlocked = (status: string): never => {
+      const blocked: Record<string, { status: number; code: string; message: string }> = {
+        pending: { status: 409, code: "PROPOSAL_NOT_CONFIRMED", message: "提案尚未確認；請先確認提案。" },
+        rejected: { status: 409, code: "PROPOSAL_REJECTED", message: "提案已被拒絕，不可套用。" },
+        expired: { status: 409, code: "PROPOSAL_EXPIRED", message: "提案已過期，請重新產生提案。" },
+        stale: { status: 409, code: "PROPOSAL_STALE", message: "提案確認後設定已改變，請重新產生提案。" },
+        applying: { status: 409, code: "PROPOSAL_IN_PROGRESS", message: "提案正在套用中。" },
+        needs_reconcile: {
+          status: 409,
+          code: "PROPOSAL_NEEDS_RECONCILE",
+          message: "提案需要人工對帳。",
+        },
+        failed: { status: 409, code: "PROPOSAL_FAILED", message: "提案套用失敗，請重新產生提案。" },
+      };
+      const entry = blocked[status] ?? {
+        status: 409,
+        code: "PROPOSAL_NOT_CONFIRMED",
+        message: `proposal 狀態為 ${status}，不可套用。`,
+      };
+      throw apiError(entry.status, entry.message, entry.code);
+    };
+
+    // 冪等重試（double click/retry）：回放同結果，但 durable 提案仍要先驗 actor／狀態。
     if (pending.result) {
+      if (durableRow) {
+        if (durableRow.bot_id !== expectedDurableBotId) {
+          throw apiError(404, "找不到 proposal。", "PROPOSAL_NOT_FOUND");
+        }
+        requireDurableOperator(durableRow);
+        if (durableRow.status !== "applied" && durableRow.status !== "confirmed") {
+          durableBlocked(durableRow.status);
+        }
+      }
+      if (!markDurableProposalLegacyApplied(deps, scope.tenant, proposalId, pending.result)) {
+        throw apiError(503, "無法同步提案狀態，請重試。", "DURABLE_SYNC_FAILED");
+      }
       unregisterLegacyPendingProposal(deps.tenantsRoot, proposalId);
       const replay: HarnessV2ApplyResponse = {
         ok: true,
@@ -3348,6 +3415,67 @@ async function runFlagOnHarnessChatRequest(
     const payload = requirePayload(pending.kind, pending.payload);
     validateKindPayload(pending.kind, payload);
 
+    // Durable 提案（cutover／bot-aware 核發）必須經 durable confirm／operator／TTL／digest 驗證。
+    if (durableRow) {
+      if (durableRow.bot_id !== expectedDurableBotId) {
+        throw apiError(404, "找不到 proposal。", "PROPOSAL_NOT_FOUND");
+      }
+      if (durableRow.status === "applied") {
+        requireDurableOperator(durableRow);
+        let rowResult: Record<string, unknown> = {};
+        try {
+          const parsed = durableRow.result_json ? JSON.parse(durableRow.result_json) : {};
+          if (isPlainObject(parsed)) rowResult = parsed;
+        } catch {
+          rowResult = {};
+        }
+        unregisterLegacyPendingProposal(deps.tenantsRoot, proposalId);
+        earlyResponse = c.json({
+          ok: true,
+          proposalId,
+          kind: pending.kind,
+          applied: false,
+          already_applied: true,
+          result: rowResult,
+        });
+        return;
+      }
+      if (durableRow.status !== "confirmed") {
+        durableBlocked(durableRow.status);
+      }
+      requireDurableOperator(durableRow);
+      if (durableRow.expires_at < new Date().toISOString()) {
+        throw apiError(409, "提案已過期，請重新產生提案。", "PROPOSAL_EXPIRED");
+      }
+      const snapshot = buildDurableProposalExecutionSnapshot(deps, durableRow);
+      const expectedDigest = durableRow.confirmation_digest ?? "";
+      const actualDigest =
+        snapshot && durableRow.confirmed_by
+          ? computeBotProposalConfirmationDigest(durableRow, durableRow.confirmed_by, snapshot)
+          : "";
+      if (!snapshot || !expectedDigest || actualDigest !== expectedDigest) {
+        const staleDb = CatalogDb.open(durableTenantDir);
+        try {
+          markBotProposalStale(staleDb.db, {
+            proposalId: durableRow.proposal_id,
+            tenantId: durableRow.tenant_id,
+            botId: durableRow.bot_id,
+            errorCode: "PROPOSAL_STALE",
+            now: new Date().toISOString(),
+          });
+        } finally {
+          staleDb.close();
+        }
+        throw apiError(409, "提案確認後設定已改變，請重新產生提案。", "PROPOSAL_STALE");
+      }
+    }
+    if (isBotCutoverWriteFrozen(deps.tenantsRoot)) {
+      throw apiError(
+        409,
+        "bot authority cutover 進行中（preparing／reversing）：全域停寫，暫停套用 proposal。",
+        "CUTOVER_FROZEN",
+      );
+    }
     execHolder.promise = executeProposal(deps, { ...pending, target }, scope.tenant);
     };
     try {
@@ -3365,6 +3493,9 @@ async function runFlagOnHarnessChatRequest(
     delete finalResult.already_applied;
     if (!idempotent) {
       pendingRef!.result = finalResult;
+      if (!markDurableProposalLegacyApplied(deps, scope.tenant, proposalId, finalResult)) {
+        throw apiError(503, "無法同步提案狀態，請重試。", "DURABLE_SYNC_FAILED");
+      }
     }
     unregisterLegacyPendingProposal(deps.tenantsRoot, proposalId);
     const response: HarnessV2ApplyResponse = {
@@ -3379,11 +3510,331 @@ async function runFlagOnHarnessChatRequest(
   });
 }
 
+interface DurableProposalContext {
+  botId: string;
+  botRevision: number;
+  effectiveBotDigest: string;
+  resolvedModelDigest: string | null;
+  projectConfigDigest: string | null;
+  roleExecutionContextDigest: string;
+  policyDigest: string;
+}
+
+function resolveDurableProposalContext(
+  deps: ApiDeps,
+  scope: ResolvedHarnessScope,
+  actor?: BotRouterActor | null,
+): DurableProposalContext | null {
+  try {
+    const tenantDir = path.join(deps.tenantsRoot, scope.tenant);
+    const botId = actor?.bot_id ?? (scope.roleId ? `role:${scope.roleId}` : "workspace-assistant");
+    const entry = loadBotEntry({ registryDir: deps.registryDir, tenantDir, botId });
+    if (!entry || !entry.available) return null;
+    const resolution = resolveBotModel({
+      tenant: scope.tenant,
+      botId,
+      purpose: "chat",
+      registryDir: deps.registryDir,
+      tenantDir,
+      providerOptions: providerCenterOptionsFor(deps),
+    });
+    if (!resolution.available) return null;
+    const policyDigest = computePolicyDigest({
+      registryDir: deps.registryDir,
+      tenantDir,
+      ...(scope.brand ? { brand: scope.brand } : {}),
+    });
+    const roleExecutionContextDigest = computeRoleExecutionContextDigest({
+      tenant: scope.tenant,
+      bot_id: botId,
+      role_ref: entry.bot.role_ref,
+      purpose: "chat",
+      scope: {
+        brand: scope.brand,
+        campaign: scope.campaignId,
+        stage: scope.stageId,
+        mode: scope.mode,
+      },
+      prompt_modules: entry.bot.config.prompt_modules,
+      skills: entry.bot.config.skills,
+      tenantDir,
+      registryDir: deps.registryDir,
+    });
+    return {
+      botId,
+      botRevision: entry.bot.bot_revision,
+      effectiveBotDigest: entry.bot.effective_bot_digest,
+      resolvedModelDigest: resolution.model.resolved_model_digest,
+      projectConfigDigest: resolution.model.project_config_digest,
+      roleExecutionContextDigest,
+      policyDigest,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function persistDurableProposal(
+  deps: ApiDeps,
+  scope: ResolvedHarnessScope,
+  route: AssistantResolvedRoute,
+  proposal: HarnessProposalV2,
+  actor?: BotRouterActor | null,
+): boolean {
+  const context = resolveDurableProposalContext(deps, scope, actor);
+  if (!context) return false;
+  const tenantDir = path.join(deps.tenantsRoot, scope.tenant);
+  try {
+    const db = CatalogDb.open(tenantDir);
+    try {
+      const durableSourceScope = {
+        ...scope.sourceScope,
+        page: scope.page,
+        stage_id: scope.stageId,
+        mode: scope.mode,
+        role_id: scope.roleId,
+        workflow_id: scope.workflowId,
+        legacy_workspace: actor?.actor_class === "legacy_workspace",
+      };
+      const idempotencyDigest = sha256Text(
+        canonicalJson({
+          digest_version: "idem-v1",
+          tenant: scope.tenant,
+          kind: proposal.kind,
+          bot_id: context.botId,
+          scope_key: scope.scopeKey,
+          target: proposal.target,
+          payload: proposal.payload,
+          purpose: "chat",
+        }),
+      );
+      const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+      insertBotProposal(db.db, {
+        proposal_id: proposal.proposalId,
+        tenant_id: scope.tenant,
+        bot_id: context.botId,
+        bot_revision: context.botRevision,
+        effective_bot_digest: context.effectiveBotDigest,
+        resolved_model_digest: context.resolvedModelDigest,
+        project_config_digest: context.projectConfigDigest,
+        role_execution_context_digest: context.roleExecutionContextDigest,
+        policy_digest: context.policyDigest,
+        kind: proposal.kind,
+        scope_key: scope.scopeKey,
+        source_scope_json: JSON.stringify(durableSourceScope),
+        write_target_json: scope.writeTarget ? JSON.stringify(scope.writeTarget) : null,
+        profile_id: route.profile_id,
+        profile_revision: route.profile_revision,
+        route_fingerprint: route.fingerprint,
+        target_json: JSON.stringify(proposal.target),
+        payload_json: JSON.stringify(proposal.payload),
+        confirmation_json: JSON.stringify(proposal.confirmation),
+        idempotency_digest: idempotencyDigest,
+        idempotency_key: proposal.proposalId,
+        expires_at: expiresAt,
+      });
+      return true;
+    } finally {
+      db.close();
+    }
+  } catch {
+    return false;
+  }
+}
+
+
+function markDurableProposalLegacyApplied(
+  deps: ApiDeps,
+  tenant: string,
+  proposalId: string,
+  result: Record<string, unknown>,
+): boolean {
+  try {
+    const tenantDir = path.join(deps.tenantsRoot, tenant);
+    const dbFile = path.join(tenantDir, "assets", "catalog.db");
+    if (!fs.existsSync(dbFile)) return true;
+    const db = CatalogDb.open(tenantDir);
+    try {
+      const row = getBotProposalById(db.db, proposalId);
+      if (!row || row.tenant_id !== tenant) return true;
+      if (row.status === "applied") return true;
+      if (row.status !== "pending" && row.status !== "confirmed") return false;
+      const now = new Date().toISOString();
+      const info = db.db
+        .prepare(
+          `UPDATE bot_proposals
+           SET status = 'applied', result_json = ?, confirmed_by = COALESCE(confirmed_by, 'legacy-apply'),
+               confirmed_at = COALESCE(confirmed_at, ?), updated_at = ?
+           WHERE proposal_id = ? AND tenant_id = ? AND status IN ('pending','confirmed')`,
+        )
+        .run(JSON.stringify(result), now, now, proposalId, tenant);
+      return Number(info.changes) > 0;
+    } finally {
+      db.close();
+    }
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 由 durable 列重建 execution snapshot（§7.1）：目前 bot／model／policy／role context 必須與確認時一致。
+ */
+export function buildDurableProposalExecutionSnapshot(
+  deps: ApiDeps,
+  row: BotProposalRow,
+): BotProposalExecutionSnapshot | null {
+  try {
+    const tenantDir = path.join(deps.tenantsRoot, row.tenant_id);
+    const entry = loadBotEntry({ registryDir: deps.registryDir, tenantDir, botId: row.bot_id });
+    if (!entry || !entry.available) return null;
+    const resolution = resolveBotModel({
+      tenant: row.tenant_id,
+      botId: row.bot_id,
+      purpose: "chat",
+      registryDir: deps.registryDir,
+      tenantDir,
+      providerOptions: providerCenterOptionsFor(deps),
+    });
+    if (!resolution.available) return null;
+    const sourceScope = JSON.parse(row.source_scope_json) as Record<string, unknown>;
+    const brand = pickString(sourceScope.brandId, sourceScope.brand_id, sourceScope.brand);
+    const campaign = pickString(sourceScope.campaignId, sourceScope.campaign_id, sourceScope.campaign);
+    const stage = pickString(sourceScope.stage_id, sourceScope.stageId);
+    const mode = pickString(sourceScope.mode);
+    const roleIntent = pickString(sourceScope.role_id, sourceScope.roleId);
+    const assetId = pickString(sourceScope.assetId, sourceScope.asset_id);
+    const workflowId = pickString(sourceScope.workflow_id, sourceScope.workflowId);
+    const pageKey = pickString(sourceScope.page);
+    const pagePathByKey: Record<string, string> = {
+      home: "/",
+      team: "/team",
+      target: "/target",
+      workflow: "/workflow",
+      verify: "/verify",
+      campaign: "/campaigns",
+      assets: "/assets",
+      setup: "/setup",
+    };
+    const pagePath = pageKey ? pagePathByKey[pageKey] : undefined;
+    if (!pagePath) return null;
+    const writeTargetRaw = row.write_target_json
+      ? (JSON.parse(row.write_target_json) as Record<string, unknown>)
+      : null;
+    const wtBrand = writeTargetRaw ? pickString(writeTargetRaw.brandId, writeTargetRaw.brand_id, writeTargetRaw.brand) : null;
+    const wtCampaign = writeTargetRaw
+      ? pickString(writeTargetRaw.campaignId, writeTargetRaw.campaign_id, writeTargetRaw.campaign)
+      : null;
+    const wtTenant = writeTargetRaw
+      ? pickString(writeTargetRaw.tenantId, writeTargetRaw.tenant_id, writeTargetRaw.tenant)
+      : null;
+    const routeQuery = {
+      page: pagePath,
+      ...(brand ? { brand } : {}),
+      ...(campaign ? { campaignId: campaign } : {}),
+      ...(stage ? { stageId: stage } : {}),
+      ...(mode ? { mode } : {}),
+      ...(roleIntent ? { roleIntent } : {}),
+      ...(assetId ? { assetId } : {}),
+      ...(workflowId ? { workflowId } : {}),
+      ...(writeTargetRaw
+        ? {
+            ...(wtTenant ? { writeTargetTenant: wtTenant } : {}),
+            ...(wtBrand ? { writeTargetBrand: wtBrand } : {}),
+            ...(wtCampaign ? { writeTargetCampaignId: wtCampaign } : {}),
+          }
+        : {}),
+    };
+    // legacy v2 的 workspace-assistant 提案可能帶 roleIntent；以相同 legacy 映射重建 route fingerprint。
+    const legacyWorkspace =
+      typeof sourceScope.legacy_workspace === "boolean"
+        ? sourceScope.legacy_workspace
+        : Boolean(roleIntent);
+    const useLegacyMapping = row.bot_id === "workspace-assistant" && legacyWorkspace;
+    const prepared = prepareBotRouterRequest(
+      deps,
+      parseScopeInputFromQuery({ ...routeQuery, tenant: row.tenant_id }),
+      useLegacyMapping ? { present: false, value: undefined } : { present: true, value: row.bot_id },
+    );
+    const currentRoute = resolveRouteForRequest(
+      deps,
+      prepared.scope,
+      prepared.facts,
+      row.profile_id || null,
+      prepared.actor,
+    );
+    const policyDigest = computePolicyDigest({
+      registryDir: deps.registryDir,
+      tenantDir,
+      ...(brand ? { brand } : {}),
+    });
+    const roleExecutionContextDigest = computeRoleExecutionContextDigest({
+      tenant: row.tenant_id,
+      bot_id: row.bot_id,
+      role_ref: entry.bot.role_ref,
+      purpose: "chat",
+      scope: { brand, campaign, stage, mode },
+      prompt_modules: entry.bot.config.prompt_modules,
+      skills: entry.bot.config.skills,
+      tenantDir,
+      registryDir: deps.registryDir,
+    });
+    return {
+      effective_bot_digest: entry.bot.effective_bot_digest,
+      resolved_model_digest: resolution.model.resolved_model_digest,
+      project_config_digest: resolution.model.project_config_digest,
+      role_execution_context_digest: roleExecutionContextDigest,
+      policy_digest: policyDigest,
+      route_fingerprint: currentRoute.fingerprint,
+      scope_key: row.scope_key,
+      source_scope: sourceScope,
+      write_target: row.write_target_json ? JSON.parse(row.write_target_json) : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function executeDurableBotProposal(
+  deps: ApiDeps,
+  row: BotProposalRow,
+): Promise<Record<string, unknown>> {
+  if (isBotCutoverWriteFrozen(deps.tenantsRoot)) {
+    throw apiError(
+      409,
+      "bot authority cutover 進行中（preparing／reversing）：全域停寫，暫停套用 proposal。",
+      "CUTOVER_FROZEN",
+    );
+  }
+  const sourceScope = JSON.parse(row.source_scope_json) as HarnessSourceScope;
+  const writeTarget = row.write_target_json
+    ? (JSON.parse(row.write_target_json) as HarnessWriteTarget)
+    : undefined;
+  const pending: PendingProposal = {
+    proposalId: row.proposal_id,
+    createdAt: Date.now(),
+    cutoverEpoch: readEffectiveCutoverEpoch(deps.tenantsRoot),
+    scopeKey: row.scope_key,
+    profileId: row.profile_id,
+    profileRevision: row.profile_revision,
+    routeFingerprint: row.route_fingerprint,
+    sourceScope,
+    ...(writeTarget ? { writeTarget } : {}),
+    kind: row.kind as HarnessProposalKind,
+    target: JSON.parse(row.target_json) as HarnessProposalTargetV2,
+    payload: JSON.parse(row.payload_json) as Record<string, unknown>,
+    confirmation: JSON.parse(row.confirmation_json) as HarnessProposalConfirmationV2,
+  };
+  const executed = await executeProposal(deps, pending, row.tenant_id);
+  return executed.result;
+}
+
 function tryBuildProposalInner(
   deps: ApiDeps,
   scope: ResolvedHarnessScope,
   raw: Record<string, unknown>,
   route: AssistantResolvedRoute,
+  actor?: BotRouterActor | null,
 ): { ok: true; proposal: HarnessProposalV2 } | { ok: false; reason: string } {
   const kind = pickString(raw.kind) as HarnessProposalKind | undefined;
   if (!kind || !(kind in PAYLOAD_KEYS)) {
@@ -3443,7 +3894,13 @@ function tryBuildProposalInner(
       target,
       payload,
       confirmation,
+      requiresDurable: Boolean(actor),
     }, deps.tenantsRoot);
+    if (actor && !persistDurableProposal(deps, scope, route, proposal, actor)) {
+      pendingProposals.delete(proposalId);
+      unregisterLegacyPendingProposal(deps.tenantsRoot, proposalId);
+      return { ok: false, reason: "durable proposal 寫入失敗，請重試" };
+    }
     return { ok: true, proposal };
   } catch (error) {
     return {
@@ -3458,10 +3915,11 @@ function tryBuildProposal(
   scope: ResolvedHarnessScope,
   raw: Record<string, unknown>,
   route: AssistantResolvedRoute,
+  actor?: BotRouterActor | null,
 ): { ok: true; proposal: HarnessProposalV2 } | { ok: false; reason: string } {
   try {
     // P0-1 v2：提案核發（gate 檢查、effective epoch 快照、pending registry 寫入、store）全在 deployment lock 內。
-    return withDeploymentLock(deps.tenantsRoot, () => tryBuildProposalInner(deps, scope, raw, route), { waitMs: 5_000 });
+    return withDeploymentLock(deps.tenantsRoot, () => tryBuildProposalInner(deps, scope, raw, route, actor), { waitMs: 5_000 });
   } catch (error) {
     if (error instanceof ProcessLockBusyError) {
       return { ok: false, reason: "bot authority cutover 進行中：無法取得 deployment lock，暫停核發提案" };

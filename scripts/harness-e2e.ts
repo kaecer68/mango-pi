@@ -1426,7 +1426,7 @@ async function main(): Promise<void> {
     await page.waitForSelector('[data-testid="asset-plan-preview"]', { timeout: 10000 });
     const planText = await page.locator('[data-testid="asset-plan-preview"]').innerText();
     assert.ok(planText.includes("預估成本"), "plan preview 缺少預估成本");
-    assert.ok(planText.includes("需確認後才呼叫生成"), "plan preview 缺少確認提示");
+    assert.ok(planText.includes("確認後才會開始生成"), "plan preview 缺少確認提示");
     assert.equal(assetImageAdapter.calls, 0, "plan preview 不應呼叫生成 adapter");
     await shot(page, "07-assets-plan-preview");
 
@@ -1442,7 +1442,7 @@ async function main(): Promise<void> {
       8000,
     );
     const panelText = await genPanel.innerText();
-    assert.ok(panelText.includes("版本血緣"), "panel 缺少版本血緣");
+    assert.ok(panelText.includes("版本紀錄"), "panel 缺少版本紀錄");
     assert.ok(panelText.includes("版本比較"), "panel 缺少版本比較");
     assert.ok(await genPanel.locator(".asset-compare-img").count() >= 1, "缺少 compare 影像");
     await shot(page, "08-assets-generated-version");

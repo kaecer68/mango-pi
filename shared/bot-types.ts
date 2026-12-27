@@ -31,6 +31,19 @@ export interface BotCapabilities {
   proposal_kinds: string[];
 }
 
+/** GET /api/bots/:botId/capabilities（Phase 2A flag on 回 final route；flag off 回 declared）。 */
+export interface BotCapabilitiesResponseDto {
+  ok: true;
+  botApiVersion: typeof BOT_API_VERSION;
+  tenant: string;
+  bot_id: string;
+  source: "final_route" | "declared";
+  allowed_tools: string[] | null;
+  allowed_proposal_kinds: string[] | null;
+  advisory_only: boolean | null;
+  warnings: string[];
+}
+
 export interface BotA2AConfig {
   inbox: { allow: string[]; max_hops: number };
   outbox: { allow: string[] };
@@ -270,4 +283,24 @@ export interface BotChatResponseDto {
     content_text?: string | null;
     content_json?: unknown;
   }>;
+}
+
+/** Phase 4 UI：durable bot proposal 的顯示 DTO（不暴露金鑰；digest 留作內部）。 */
+export interface BotProposalDto {
+  proposal_id: string;
+  tenant_id: string;
+  bot_id: string;
+  kind: string;
+  status: string;
+  scope_key: string;
+  target: unknown;
+  payload: unknown;
+  confirmation: unknown;
+  confirmed_by: string | null;
+  confirmed_at: string | null;
+  result: unknown;
+  error_code: string | null;
+  created_at: string;
+  updated_at: string;
+  expires_at: string;
 }

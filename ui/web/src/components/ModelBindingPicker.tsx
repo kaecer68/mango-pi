@@ -59,6 +59,7 @@ export function ModelBindingPicker({
   const suggested = [...new Set(suggestedCapabilities)].filter(Boolean);
   const requiredDetails = capabilityDetails(required);
   const suggestedDetails = capabilityDetails(suggested);
+  const multimodalOnly = required.includes("vision");
   const partitioned = partitionByRequiredCapabilities(options, required);
   const groups = groupModelOptions(partitioned.selectable);
   const currentInList = partitioned.selectable.some(
@@ -70,8 +71,8 @@ export function ModelBindingPicker({
     ? null
     : hasMissingRequired
       ? status.knownOption
-        ? `目前模型缺少必要能力：${describeCapabilities(status.missingRequired)}。`
-        : "目前綁定的模型不在可用清單中，無法確認必要能力。請改用具備此能力的已啟用模型。"
+        ? `目前模型不符合此角色需求（${describeCapabilities(status.missingRequired)}），請改選其他模型。`
+        : "目前選的模型已不可用，請重新選擇。"
       : null;
 
   const maxTokensError =
@@ -119,9 +120,9 @@ export function ModelBindingPicker({
 
   return (
     <div className="model-picker model-picker-compact" data-testid={`${prefix}-picker`}>
-      {(requiredDetails.length > 0 || suggestedDetails.length > 0 || hint) && (
+      {((requiredDetails.length > 0 && !multimodalOnly) || suggestedDetails.length > 0 || hint) && (
         <div className="tiny model-picker-hint" id={hintId}>
-          {requiredDetails.length > 0 && (
+          {requiredDetails.length > 0 && !multimodalOnly && (
             <div><strong>必要能力：</strong>{requiredDetails.map((item) => item.label).join("、")}</div>
           )}
           {suggestedDetails.length > 0 && (
@@ -133,7 +134,12 @@ export function ModelBindingPicker({
 
       <div className="model-picker-fields">
         <label className="field">
-          <span>{label}</span>
+          <span>
+            {label}
+            {multimodalOnly && (
+              <span className="tiny model-picker-filter-note">只列出多模態模型</span>
+            )}
+          </span>
           <select
             id={selectId}
             aria-label={label}
@@ -180,12 +186,6 @@ export function ModelBindingPicker({
         </label>
       </div>
 
-      {partitioned.excluded.length > 0 && (
-        <div className="tiny model-picker-excluded">
-          另有 {partitioned.excluded.length} 個模型缺少必要能力，未列出。
-        </div>
-      )}
-
       {hasSelection && missingReason && (
         <div className="tiny model-picker-error" id={errorId} role="alert">{missingReason}</div>
       )}
@@ -199,7 +199,7 @@ export function ModelBindingPicker({
       <details className="model-picker-more">
         <summary>進階設定</summary>
         <label className="field">
-          <span>最大輸出長度（max_tokens，選填）</span>
+          <span>回覆長度上限（選填）</span>
           <input
             id={maxTokensId}
             type="number"

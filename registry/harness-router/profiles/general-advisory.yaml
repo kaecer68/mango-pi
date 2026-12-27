@@ -2,7 +2,7 @@ schema_version: 1
 profile_revision: 1
 id: general-advisory
 name: 一般顧問
-description: 沒有專屬工作模式時的安全唯讀 fallback；不提供任何 mutation。
+description: 目前沒有專屬工作模式時，提供查看與建議，不會直接修改內容。
 priority: 0
 modules:
   - safe-advisory

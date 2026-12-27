@@ -56,11 +56,11 @@ export function StalePreviewModal({
     >
       <div className="space-y-4">
         {loading ? (
-          <LoadingState label="正在計算 stale 影響範圍…" className="py-8" />
+          <LoadingState label="正在確認需要重做的關卡…" className="py-8" />
         ) : previewError ? (
           <InfoBanner
             tone="danger"
-            title="無法取得 stale 預覽"
+            title="無法確認影響範圍"
             icon={<IconAlert className="h-4 w-4" />}
             action={
               onRetryPreview ? (
@@ -83,11 +83,11 @@ export function StalePreviewModal({
               </div>
             )}
             {affected.length === 0 ? (
-              <InfoBanner tone="ok" title="沒有下游關卡會變成 stale">
+              <InfoBanner tone="ok" title="沒有需要重做的後續關卡">
                 目前沒有已執行或待審的下游關卡；退回後只有本關進入待修訂狀態。
               </InfoBanner>
             ) : (
-              <InfoBanner tone="warn" title={`以下 ${affected.length} 個下游關卡會變成 stale`}>
+              <InfoBanner tone="warn" title={`以下 ${affected.length} 個後續關卡需要重做`}>
                 <div className="mt-2 flex flex-wrap gap-1.5">
                   {affected.map((stageId) => (
                     <span
@@ -99,14 +99,14 @@ export function StalePreviewModal({
                   ))}
                 </div>
                 <p className="mt-2 text-[11px] text-[#d9b96c]">
-                  下游已核准或待審產出將被標記為 stale，需重新執行或由人工 force-keep。
+                  這些關卡已核准或待審的內容會標記為需要重做；可重新執行或由你決定保留。
                 </p>
               </InfoBanner>
             )}
           </>
         )}
 
-        <Field label="退回批註（必填）" hint="批註會寫入 revision_notes，作為 Maker 下一輪修訂依據。">
+        <Field label="退回批註（必填）" hint="批註會交給下一位執行者參考。">
           <Textarea
             value={note}
             onChange={(event) => setNote(event.target.value)}
