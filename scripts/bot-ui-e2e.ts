@@ -492,6 +492,21 @@ async function main(): Promise<void> {
   const olderRequest = botRequests.find((request) => request.url.includes("beforeSeq="));
   assert.ok(olderRequest, "UI 必須以 beforeSeq 載入舊訊息");
   pass("舊訊息分頁：API 既有 beforeSeq；UI 先載最近 20 則，再載入其餘並隱藏按鈕");
+  await page.evaluate(() => {
+    const box = document.querySelector("#harnessRail .chat-messages") as HTMLElement | null;
+    if (box) {
+      box.scrollTop = 0;
+      box.dispatchEvent(new Event("scroll"));
+    }
+  });
+  await page.waitForSelector('[data-bot-jump-latest="true"]');
+  await page.locator('[data-bot-jump-latest="true"]').click();
+  await page.waitForFunction(() => {
+    const box = document.querySelector("#harnessRail .chat-messages") as HTMLElement | null;
+    if (!box) return false;
+    return box.scrollHeight - box.scrollTop - box.clientHeight < 30;
+  });
+  pass("跳至最新：向上捲動出現按鈕，點擊後回到最新訊息");
 
   // ── chat 失敗且 server 已持久化 user message：重抓 server history、不還原草稿 ──
   const messagesBeforeFail = await apiJson(

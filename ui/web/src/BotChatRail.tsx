@@ -85,6 +85,8 @@ export function BotChatRail() {
   const [busy, setBusy] = useState(false);
   const [creating, setCreating] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [convQuery, setConvQuery] = useState("");
+  const [showJumpLatest, setShowJumpLatest] = useState(false);
   const [proposals, setProposals] = useState<BotProposalDto[]>([]);
   const [proposalsLoading, setProposalsLoading] = useState(false);
   const [proposalsError, setProposalsError] = useState<string | null>(null);
@@ -128,7 +130,6 @@ export function BotChatRail() {
 
   const conversationsKey =
     selectedTenantId && effectiveBotId ? `${selectedTenantId}::${effectiveBotId}` : "";
-
   const reloadProposals = useCallback(async (): Promise<void> => {
     if (!selectedTenantId || !effectiveBotId) {
       setProposals([]);
@@ -245,6 +246,22 @@ export function BotChatRail() {
         item.bot_id === effectiveBotId,
     ) ?? null;
   const activeConversationId = selectedConversation?.conversation_id ?? null;
+  const filteredConversations = useMemo(() => {
+    const query = convQuery.trim().toLowerCase();
+    if (!query) return conversations;
+    const matched = conversations.filter((conversation) =>
+      botConversationLabel(conversation, conversationNames).toLowerCase().includes(query),
+    );
+    if (
+      activeConversationId &&
+      !matched.some((conversation) => conversation.conversation_id === activeConversationId)
+    ) {
+      const current = conversations.find((item) => item.conversation_id === activeConversationId);
+      if (current) matched.unshift(current);
+    }
+    return matched;
+  }, [activeConversationId, conversationNames, conversations, convQuery]);
+
   useEffect(() => {
     selectedConversationRef.current = activeConversationId;
   }, [activeConversationId]);
@@ -289,6 +306,25 @@ export function BotChatRail() {
   useEffect(() => {
     if (boxRef.current) boxRef.current.scrollTop = boxRef.current.scrollHeight;
   }, [lastMessageId, busy, activeConversationId]);
+
+  useEffect(() => {
+    const box = boxRef.current;
+    if (!box) return;
+    const onScroll = () => {
+      const distance = box.scrollHeight - box.scrollTop - box.clientHeight;
+      setShowJumpLatest(distance > 80);
+    };
+    onScroll();
+    box.addEventListener("scroll", onScroll, { passive: true });
+    return () => box.removeEventListener("scroll", onScroll);
+  }, [activeConversationId, messages.length, messagesLoading]);
+
+  const jumpToLatest = () => {
+    const box = boxRef.current;
+    if (!box) return;
+    box.scrollTop = box.scrollHeight;
+    setShowJumpLatest(false);
+  };
 
   useEffect(() => {
     if (!isNarrowViewport || !harnessDrawerOpen) return;
@@ -782,27 +818,49 @@ export function BotChatRail() {
             </div>
           )}
 
-          <div className="bot-conv-bar">
-            {conversations.length > 0 ? (
-              <select
-                aria-label="選擇 bot 對話"
-                value={activeConversationId ?? ""}
-                onChange={(event) => {
-                  setSelectedConversationId(event.target.value || null);
-                  setConfirmAction(null);
+          <div className="stack" style={{ gap: 6 }}>
+            {conversations.length > 3 && (
+              <input
+                type="search"
+                value={convQuery}
+                onChange={(event) => setConvQuery(event.target.value)}
+                placeholder="搜尋對話"
+                aria-label="搜尋對話"
+                style={{
+                  width: "100%",
+                  padding: "6px 9px",
+                  borderRadius: 8,
+                  border: "1px solid var(--border)",
+                  background: "transparent",
+                  color: "inherit",
+                  fontSize: 12,
                 }}
-                disabled={convLoading || busy || convActionBusy}
-              >
-                {conversations.map((conversation) => (
-                  <option key={conversation.conversation_id} value={conversation.conversation_id}>
-                    {botConversationLabel(conversation, conversationNames)}
-                    {conversation.status !== "open" ? "（已封存）" : ""}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <span className="tiny">{convLoading ? "正在讀取對話…" : "尚未建立對話"}</span>
+              />
             )}
+            <div className="bot-conv-bar">
+              {conversations.length > 0 ? (
+                <select
+                  aria-label="選擇 bot 對話"
+                  value={activeConversationId ?? ""}
+                  onChange={(event) => {
+                    setSelectedConversationId(event.target.value || null);
+                    setConfirmAction(null);
+                  }}
+                  disabled={convLoading || busy || convActionBusy}
+                >
+                  {filteredConversations.length === 0 && (
+                    <option value="" disabled>找不到符合的對話</option>
+                  )}
+                  {filteredConversations.map((conversation) => (
+                    <option key={conversation.conversation_id} value={conversation.conversation_id}>
+                      {botConversationLabel(conversation, conversationNames)}
+                      {conversation.status !== "open" ? "（已封存）" : ""}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="tiny">{convLoading ? "正在讀取對話…" : "尚未建立對話"}</span>
+              )}
             <button
               type="button"
               className="btn btn-sm"
@@ -818,6 +876,7 @@ export function BotChatRail() {
             >
               {creating ? "建立中…" : "新對話"}
             </button>
+            </div>
           </div>
           {selectedConversation && (
             <div className="bot-conv-actions">
@@ -909,6 +968,18 @@ export function BotChatRail() {
 
         <div className="chat-messages" ref={boxRef} aria-live="polite" aria-relevant="additions text">
           <div className="sr-only" aria-live="polite">{busy ? "Bot 正在回覆…" : ""}</div>
+          {showJumpLatest && (
+            <div className="row" style={{ justifyContent: "center", position: "sticky", top: 0, zIndex: 2 }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                data-bot-jump-latest="true"
+                onClick={jumpToLatest}
+              >
+                跳至最新
+              </button>
+            </div>
+          )}
           {!messagesLoading && activeConversationId && hasOlder && (
             <div className="row" style={{ justifyContent: "center" }}>
               <button
