@@ -7,6 +7,7 @@
  *   orchestrator 例外 model-only（無舊執行）。
  * - 全部 API 必須明確 tenant + bot_id；不開任何 A2A endpoint。
  */
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { Context, Hono } from "hono";
@@ -53,6 +54,8 @@ import {
 } from "../../core/db/bot-db";
 import {
   BotProposalError,
+  BotProposalNeedsReconcileError,
+  applyBotProposal,
   confirmBotProposal,
   rejectBotProposal,
 } from "../../core/runtime/bot-proposals";
@@ -74,7 +77,11 @@ import {
   isBotCutoverStateInvalid,
 } from "../../core/runtime/bot-cutover-state";
 import { BotStoreWriteError, writeTenantBotStoreModel } from "../../core/runtime/bot-store-writes";
-import { buildBotAwareCapabilities } from "./harness-v2-routes";
+import {
+  buildBotAwareCapabilities,
+  buildDurableProposalExecutionSnapshot,
+  executeDurableBotProposal,
+} from "./harness-v2-routes";
 import { buildHarnessBotView } from "../../core/runtime/bot-router-context";
 
 function providerOptions(deps: ApiDeps): ProviderCenterOptions {
@@ -1046,6 +1053,80 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
         return c.json({ ok: true, botApiVersion: BOT_API_VERSION, proposal: proposalView(row) });
       } catch (error) {
         if (error instanceof BotProposalError) throw apiError(error.status, error.message, error.code);
+        throw error;
+      }
+    } finally {
+      db.close();
+    }
+  });
+
+  app.post("/api/bots/:botId/proposals/:proposalId/apply", async (c) => {
+    let botId: string;
+    try {
+      botId = requireBotId(c);
+    } catch (error) {
+      throw apiError(400, error instanceof Error ? error.message : "bot_id 不合法", "INVALID_BOT_ID");
+    }
+    const body = await readJsonBody(c);
+    const tenant = tenantFromRequest(c, body);
+    const tenantDir = tenantDirOf(deps, tenant);
+    const proposalId = parseProposalId(c.req.param("proposalId"));
+    const operator = pickString(body.operator, body.confirmed_by, body.confirmedBy);
+    if (!operator) throw apiError(400, "缺少 operator", "INVALID_BODY");
+    const dbFile = path.join(tenantDir, "assets", "catalog.db");
+    if (!fs.existsSync(dbFile)) throw apiError(404, "找不到 proposal", "PROPOSAL_NOT_FOUND");
+    const db = CatalogDb.open(tenantDir);
+    try {
+      const row = getBotProposalById(db.db, proposalId);
+      if (!row || row.tenant_id !== tenant || row.bot_id !== botId) {
+        throw apiError(404, "找不到 proposal", "PROPOSAL_NOT_FOUND");
+      }
+      const snapshot = buildDurableProposalExecutionSnapshot(deps, row);
+      if (!snapshot) {
+        throw apiError(409, "目前 bot 或模型設定已改變，請重新產生提案。", "PROPOSAL_STALE");
+      }
+      try {
+        const result = await applyBotProposal(db.db, {
+          proposalId,
+          tenantId: tenant,
+          botId,
+          operator,
+          execution: snapshot,
+          attemptId: `att_${crypto.randomUUID()}`,
+          leaseOwner: `proposal-api:${process.pid}`,
+          leaseExpiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
+          handler: async (proposal) => executeDurableBotProposal(deps, proposal),
+        });
+        if (result.applied) {
+          insertBotAuditLog(db.db, {
+            tenant_id: tenant,
+            bot_id: botId,
+            effective_bot_digest: result.proposal.effective_bot_digest,
+            resolved_model_digest: result.proposal.resolved_model_digest,
+            project_config_digest: result.proposal.project_config_digest,
+            role_execution_context_digest: result.proposal.role_execution_context_digest,
+            policy_digest: result.proposal.policy_digest,
+            actor_type: "user",
+            actor_id: operator,
+            action: "proposal_applied",
+            scope_key: result.proposal.scope_key,
+            route_fingerprint: result.proposal.route_fingerprint,
+            decision: "allow",
+            detail_json: JSON.stringify({ proposal_id: result.proposal.proposal_id, kind: result.proposal.kind }),
+          });
+        }
+        return c.json({
+          ok: true,
+          botApiVersion: BOT_API_VERSION,
+          applied: result.applied,
+          already_applied: result.already_applied === true,
+          proposal: proposalView(result.proposal),
+        });
+      } catch (error) {
+        if (error instanceof BotProposalError) throw apiError(error.status, error.message, error.code);
+        if (error instanceof BotProposalNeedsReconcileError) {
+          throw apiError(409, error.message, error.code);
+        }
         throw error;
       }
     } finally {

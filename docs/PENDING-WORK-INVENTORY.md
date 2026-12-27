@@ -19,6 +19,7 @@
 - 2026-12-26 Phase 4 Bot UI 第一／第二切片完成（flag `?botUi=1` 預設關）：per-bot roster、capability/模型來源、per-bot conversation、archived/reopen/delete UI、舊訊息分頁、chat 失敗重對帳；`tests/bot-ui-slice.test.ts` 17 tests；`scripts/bot-ui-e2e.ts` Playwright 11 checks PASS。
 - 2026-12-27 UI 修正：AI 工作區助理模型改讀 workspace-assistant bot store（不再顯示 legacy config 舊值）；Team 角色讀取改由 bot store 投影 `model_binding`（切換後不再顯示「尚未設定模型」）；Team 移除全域模型範本與「讀參考圖時自動切換 VLM」。
 - 2026-12-27 UI/UX 文案清掃：主導覽頁（Home/Team/Target/Workflow/Verify/Assets/Setup/AI 工作區）移除工程師註記、內部代碼、`sha256`／`Gate 1A`／`樂觀鎖`／`mutation`／`fallback`／`VLM` 等字樣；模型過濾改為「只列出多模態模型」；技術細節收進「技術資訊」。
+- 2026-12-27 `bot_proposals` 整合：bot-aware／cutover 路徑核發 proposal 時寫入 durable `bot_proposals`（保留 legacy pending）；新增 `POST /api/bots/:botId/proposals/:proposalId/apply`（execution digest、actor check、CAS/lease/fence、handler 與 replayed apply）；legacy apply 成功後同步 durable row 狀態；新增 Phase 2C durable creation→confirm→apply 測試。
 
 ## 尚未完成／待驗收
 
@@ -36,7 +37,7 @@
 ### Phase 4 Bot UI／Phase 5 退場
 - Phase 4 已完成第一／第二切片；尚未完成：proposal card/apply、orchestrator console、審批佇列、完整 K1–K5 矩陣（offline_rules、無 vision、無 writeTarget、專案覆寫 UI 對照）、跳至最新/搜尋、復原已刪對話 UI、focus trap。
 - D8：`/api/harness/v2/*` 退場需 active-client 證明、用量觀察、in-flight 遷移與 reverse recovery；Phase 5 未做。
-- `bot_proposals`：durable 核心狀態機（pending→confirmed→applying→applied／failed／needs_reconcile、reject／expired／stale、CAS＋fence＋lease、confirmation／execution digest）與 list／get／confirm／reject API 已完成；尚未接 apply handler、chat／legacy 核發寫入與 A2A extension。custom bot tombstone／lifecycle 已完成。
+- `bot_proposals`：durable 核心狀態機、list／get／confirm／reject／apply API、bot-aware／cutover 核發落地與 legacy apply 同步已完成（未 cutover 的 legacy 舊路徑維持不寫 durable）。尚未做 A2A recipient extension、legacy apply 全流程改讀 durable（目前 legacy 仍以 in-process pending 為主），以及 Phase 4 proposal UI。custom bot tombstone／lifecycle 已完成。
 
 ### Assets／成本／測試
 - **已完成（commit `b5820e6`）**：`recordAssetJobCall` actor/journal/bot/usage 整合（`core/db/catalog-db.ts`、`core/runtime/asset-version-jobs.ts`、`tests/asset-job-call-journal.test.ts` 10 tests；相關 24 tests PASS）。限制：目前直接寫 finished journal（無 pre-call started）、executor 使用相容值 `actor_id=image-adapter`、`owner_attempt_id` 空時 fallback `attempt-default`。
@@ -49,7 +50,7 @@
 ## 驗證（2026-12-27）
 
 - `npm run typecheck` PASS；`npm run typecheck:web` PASS；`npm run build:web` PASS。
-- 全量 `npm test`：68 files / 753 tests PASS（含 `asset-job-call-journal` tests）。
+- 全量 `npm test`：69 files / 763 tests PASS。
 - 所有測試使用 temp/mock；未新增真實 provider 付費呼叫。
 
 ## 真實環境現況（2026-12-26）

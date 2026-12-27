@@ -57,6 +57,11 @@ import { withDeploymentLock, ProcessLockBusyError } from "../../core/runtime/bot
 import { BotStoreWriteError, writeTenantBotStoreModel, readBotStoreOverrideSha } from "../../core/runtime/bot-store-writes";
 import { validateBotModelBinding } from "../../shared/bot-model-binding";
 import { loadBotEntry } from "../../core/runtime/bot-registry";
+import { resolveBotModel } from "../../core/runtime/bot-model";
+import { computePolicyDigest, computeRoleExecutionContextDigest } from "../../core/runtime/bot-digest";
+import { canonicalJson } from "../../core/runtime/assistant-harness-router";
+import { getBotProposalById, insertBotProposal, type BotProposalRow } from "../../core/db/bot-db";
+import type { BotProposalExecutionSnapshot } from "../../core/runtime/bot-proposals";
 import { isBotRouterEnabled } from "../../shared/feature-flags";
 import type { BotModelResolution } from "../../shared/bot-types";
 import {
@@ -2818,7 +2823,7 @@ async function runFlagOnHarnessChatRequest(
       const rawProposal =
         responderMode === "model" && isPlainObject(record.proposal) ? record.proposal : undefined;
       if (rawProposal) {
-        const built = tryBuildProposal(deps, routedScope, rawProposal, route);
+        const built = tryBuildProposal(deps, routedScope, rawProposal, route, actor);
         if (built.ok) {
           proposal = built.proposal;
         } else {
@@ -3367,6 +3372,9 @@ async function runFlagOnHarnessChatRequest(
       pendingRef!.result = finalResult;
     }
     unregisterLegacyPendingProposal(deps.tenantsRoot, proposalId);
+    if (!idempotent) {
+      markDurableProposalLegacyApplied(deps, scope.tenant, proposalId, finalResult);
+    }
     const response: HarnessV2ApplyResponse = {
       ok: true,
       proposalId,
@@ -3379,11 +3387,253 @@ async function runFlagOnHarnessChatRequest(
   });
 }
 
+interface DurableProposalContext {
+  botId: string;
+  botRevision: number;
+  effectiveBotDigest: string;
+  resolvedModelDigest: string | null;
+  projectConfigDigest: string | null;
+  roleExecutionContextDigest: string;
+  policyDigest: string;
+}
+
+function resolveDurableProposalContext(
+  deps: ApiDeps,
+  scope: ResolvedHarnessScope,
+  actor?: BotRouterActor | null,
+): DurableProposalContext | null {
+  try {
+    const tenantDir = path.join(deps.tenantsRoot, scope.tenant);
+    const botId = actor?.bot_id ?? (scope.roleId ? `role:${scope.roleId}` : "workspace-assistant");
+    const entry = loadBotEntry({ registryDir: deps.registryDir, tenantDir, botId });
+    if (!entry || !entry.available) return null;
+    const resolution = resolveBotModel({
+      tenant: scope.tenant,
+      botId,
+      purpose: "chat",
+      registryDir: deps.registryDir,
+      tenantDir,
+      providerOptions: providerCenterOptionsFor(deps),
+    });
+    if (!resolution.available) return null;
+    const policyDigest = computePolicyDigest({
+      registryDir: deps.registryDir,
+      tenantDir,
+      ...(scope.brand ? { brand: scope.brand } : {}),
+    });
+    const roleExecutionContextDigest = computeRoleExecutionContextDigest({
+      tenant: scope.tenant,
+      bot_id: botId,
+      role_ref: entry.bot.role_ref,
+      purpose: "chat",
+      scope: {
+        brand: scope.brand,
+        campaign: scope.campaignId,
+        stage: scope.stageId,
+        mode: scope.mode,
+      },
+      prompt_modules: entry.bot.config.prompt_modules,
+      skills: entry.bot.config.skills,
+      tenantDir,
+      registryDir: deps.registryDir,
+    });
+    return {
+      botId,
+      botRevision: entry.bot.bot_revision,
+      effectiveBotDigest: entry.bot.effective_bot_digest,
+      resolvedModelDigest: resolution.model.resolved_model_digest,
+      projectConfigDigest: resolution.model.project_config_digest,
+      roleExecutionContextDigest,
+      policyDigest,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function persistDurableProposal(
+  deps: ApiDeps,
+  scope: ResolvedHarnessScope,
+  route: AssistantResolvedRoute,
+  proposal: HarnessProposalV2,
+  actor?: BotRouterActor | null,
+): void {
+  const context = resolveDurableProposalContext(deps, scope, actor);
+  if (!context) return;
+  const tenantDir = path.join(deps.tenantsRoot, scope.tenant);
+  try {
+    const db = CatalogDb.open(tenantDir);
+    try {
+      const durableSourceScope = {
+        ...scope.sourceScope,
+        page: scope.page,
+        stage_id: scope.stageId,
+        mode: scope.mode,
+        role_id: scope.roleId,
+      };
+      const idempotencyDigest = sha256Text(
+        canonicalJson({
+          digest_version: "idem-v1",
+          tenant: scope.tenant,
+          kind: proposal.kind,
+          bot_id: context.botId,
+          scope_key: scope.scopeKey,
+          target: proposal.target,
+          payload: proposal.payload,
+          purpose: "chat",
+        }),
+      );
+      const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+      insertBotProposal(db.db, {
+        proposal_id: proposal.proposalId,
+        tenant_id: scope.tenant,
+        bot_id: context.botId,
+        bot_revision: context.botRevision,
+        effective_bot_digest: context.effectiveBotDigest,
+        resolved_model_digest: context.resolvedModelDigest,
+        project_config_digest: context.projectConfigDigest,
+        role_execution_context_digest: context.roleExecutionContextDigest,
+        policy_digest: context.policyDigest,
+        kind: proposal.kind,
+        scope_key: scope.scopeKey,
+        source_scope_json: JSON.stringify(durableSourceScope),
+        write_target_json: scope.writeTarget ? JSON.stringify(scope.writeTarget) : null,
+        profile_id: route.profile_id,
+        profile_revision: route.profile_revision,
+        route_fingerprint: route.fingerprint,
+        target_json: JSON.stringify(proposal.target),
+        payload_json: JSON.stringify(proposal.payload),
+        confirmation_json: JSON.stringify(proposal.confirmation),
+        idempotency_digest: idempotencyDigest,
+        idempotency_key: proposal.proposalId,
+        expires_at: expiresAt,
+      });
+    } finally {
+      db.close();
+    }
+  } catch {
+    // durable 寫入失敗不阻斷既有 legacy pending 路徑；此提案仍可用 legacy apply。
+  }
+}
+
+
+function markDurableProposalLegacyApplied(
+  deps: ApiDeps,
+  tenant: string,
+  proposalId: string,
+  result: Record<string, unknown>,
+): void {
+  try {
+    const tenantDir = path.join(deps.tenantsRoot, tenant);
+    const db = CatalogDb.open(tenantDir);
+    try {
+      const now = new Date().toISOString();
+      db.db
+        .prepare(
+          `UPDATE bot_proposals
+           SET status = 'applied', result_json = ?, confirmed_by = COALESCE(confirmed_by, 'legacy-apply'),
+               confirmed_at = COALESCE(confirmed_at, ?), updated_at = ?
+           WHERE proposal_id = ? AND tenant_id = ? AND status IN ('pending','confirmed')`,
+        )
+        .run(JSON.stringify(result), now, now, proposalId, tenant);
+    } finally {
+      db.close();
+    }
+  } catch {
+    // legacy apply 結果已成功；durable 狀態同步失敗不反向破壞已提交結果。
+  }
+}
+
+/**
+ * 由 durable 列重建 execution snapshot（§7.1）：目前 bot／model／policy／role context 必須與確認時一致。
+ */
+export function buildDurableProposalExecutionSnapshot(
+  deps: ApiDeps,
+  row: BotProposalRow,
+): BotProposalExecutionSnapshot | null {
+  try {
+    const tenantDir = path.join(deps.tenantsRoot, row.tenant_id);
+    const entry = loadBotEntry({ registryDir: deps.registryDir, tenantDir, botId: row.bot_id });
+    if (!entry || !entry.available) return null;
+    const resolution = resolveBotModel({
+      tenant: row.tenant_id,
+      botId: row.bot_id,
+      purpose: "chat",
+      registryDir: deps.registryDir,
+      tenantDir,
+      providerOptions: providerCenterOptionsFor(deps),
+    });
+    if (!resolution.available) return null;
+    const sourceScope = JSON.parse(row.source_scope_json) as Record<string, unknown>;
+    const brand = pickString(sourceScope.brandId, sourceScope.brand_id, sourceScope.brand);
+    const campaign = pickString(sourceScope.campaignId, sourceScope.campaign_id, sourceScope.campaign);
+    const stage = pickString(sourceScope.stage_id, sourceScope.stageId);
+    const mode = pickString(sourceScope.mode);
+    const policyDigest = computePolicyDigest({
+      registryDir: deps.registryDir,
+      tenantDir,
+      ...(brand ? { brand } : {}),
+    });
+    const roleExecutionContextDigest = computeRoleExecutionContextDigest({
+      tenant: row.tenant_id,
+      bot_id: row.bot_id,
+      role_ref: entry.bot.role_ref,
+      purpose: "chat",
+      scope: { brand, campaign, stage, mode },
+      prompt_modules: entry.bot.config.prompt_modules,
+      skills: entry.bot.config.skills,
+      tenantDir,
+      registryDir: deps.registryDir,
+    });
+    return {
+      effective_bot_digest: entry.bot.effective_bot_digest,
+      resolved_model_digest: resolution.model.resolved_model_digest,
+      project_config_digest: resolution.model.project_config_digest,
+      role_execution_context_digest: roleExecutionContextDigest,
+      policy_digest: policyDigest,
+      route_fingerprint: row.route_fingerprint,
+      scope_key: row.scope_key,
+      source_scope: sourceScope,
+      write_target: row.write_target_json ? JSON.parse(row.write_target_json) : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function executeDurableBotProposal(
+  deps: ApiDeps,
+  row: BotProposalRow,
+): Promise<Record<string, unknown>> {
+  const sourceScope = JSON.parse(row.source_scope_json) as HarnessSourceScope;
+  const writeTarget = row.write_target_json
+    ? (JSON.parse(row.write_target_json) as HarnessWriteTarget)
+    : undefined;
+  const pending: PendingProposal = {
+    proposalId: row.proposal_id,
+    createdAt: Date.now(),
+    cutoverEpoch: readEffectiveCutoverEpoch(deps.tenantsRoot),
+    scopeKey: row.scope_key,
+    profileId: row.profile_id,
+    profileRevision: row.profile_revision,
+    routeFingerprint: row.route_fingerprint,
+    sourceScope,
+    ...(writeTarget ? { writeTarget } : {}),
+    kind: row.kind as HarnessProposalKind,
+    target: JSON.parse(row.target_json) as HarnessProposalTargetV2,
+    payload: JSON.parse(row.payload_json) as Record<string, unknown>,
+    confirmation: JSON.parse(row.confirmation_json) as HarnessProposalConfirmationV2,
+  };
+  const executed = await executeProposal(deps, pending, row.tenant_id);
+  return executed.result;
+}
+
 function tryBuildProposalInner(
   deps: ApiDeps,
   scope: ResolvedHarnessScope,
   raw: Record<string, unknown>,
   route: AssistantResolvedRoute,
+  actor?: BotRouterActor | null,
 ): { ok: true; proposal: HarnessProposalV2 } | { ok: false; reason: string } {
   const kind = pickString(raw.kind) as HarnessProposalKind | undefined;
   if (!kind || !(kind in PAYLOAD_KEYS)) {
@@ -3444,6 +3694,7 @@ function tryBuildProposalInner(
       payload,
       confirmation,
     }, deps.tenantsRoot);
+    if (actor) persistDurableProposal(deps, scope, route, proposal, actor);
     return { ok: true, proposal };
   } catch (error) {
     return {
@@ -3458,10 +3709,11 @@ function tryBuildProposal(
   scope: ResolvedHarnessScope,
   raw: Record<string, unknown>,
   route: AssistantResolvedRoute,
+  actor?: BotRouterActor | null,
 ): { ok: true; proposal: HarnessProposalV2 } | { ok: false; reason: string } {
   try {
     // P0-1 v2：提案核發（gate 檢查、effective epoch 快照、pending registry 寫入、store）全在 deployment lock 內。
-    return withDeploymentLock(deps.tenantsRoot, () => tryBuildProposalInner(deps, scope, raw, route), { waitMs: 5_000 });
+    return withDeploymentLock(deps.tenantsRoot, () => tryBuildProposalInner(deps, scope, raw, route, actor), { waitMs: 5_000 });
   } catch (error) {
     if (error instanceof ProcessLockBusyError) {
       return { ok: false, reason: "bot authority cutover 進行中：無法取得 deployment lock，暫停核發提案" };

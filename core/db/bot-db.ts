@@ -1875,6 +1875,7 @@ export interface BotProposalInsertInput {
   conversation_id?: string | null;
   resolved_model_digest?: string | null;
   project_config_digest?: string | null;
+  write_target_json?: string | null;
 }
 
 /** Phase 1：bot_proposals 表已建立並可用（完整 proposal state machine 屬 Phase 2）。 */
@@ -1885,11 +1886,11 @@ export function insertBotProposal(db: DatabaseSync, input: BotProposalInsertInpu
     `INSERT INTO bot_proposals (
       proposal_id, tenant_id, bot_id, bot_revision, effective_bot_digest,
       resolved_model_digest, project_config_digest, role_execution_context_digest,
-      policy_digest, conversation_id, kind, scope_key, source_scope_json,
-      profile_id, profile_revision, route_fingerprint, target_json, payload_json,
+      policy_digest, conversation_id, a2a_task_id, kind, scope_key, source_scope_json,
+      write_target_json, profile_id, profile_revision, route_fingerprint, target_json, payload_json,
       confirmation_json, idempotency_digest, idempotency_key, status, created_at,
       updated_at, expires_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     proposalId,
     input.tenant_id,
@@ -1901,9 +1902,11 @@ export function insertBotProposal(db: DatabaseSync, input: BotProposalInsertInpu
     input.role_execution_context_digest,
     input.policy_digest,
     input.conversation_id ?? null,
+    null,
     input.kind,
     input.scope_key,
     input.source_scope_json,
+    input.write_target_json ?? null,
     input.profile_id,
     input.profile_revision,
     input.route_fingerprint,
