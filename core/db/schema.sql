@@ -412,6 +412,102 @@ CREATE TABLE IF NOT EXISTS bot_proposals (
 CREATE INDEX IF NOT EXISTS idx_bot_proposals_bot ON bot_proposals(tenant_id, bot_id, status, created_at);
 CREATE INDEX IF NOT EXISTS idx_bot_proposals_task ON bot_proposals(tenant_id, a2a_task_id, status);
 
+CREATE TABLE IF NOT EXISTS a2a_tasks (
+  task_id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  from_bot_id TEXT NOT NULL,
+  from_bot_digest TEXT NOT NULL,
+  from_resolved_model_digest TEXT NOT NULL,
+  to_bot_id TEXT NOT NULL,
+  to_bot_digest TEXT NOT NULL,
+  to_resolved_model_digest TEXT NOT NULL,
+  grantor_principal TEXT NOT NULL,
+  grantor_scope_json TEXT NOT NULL,
+  grantor_route_fingerprint TEXT,
+  grantor_grant_count INTEGER NOT NULL DEFAULT 0,
+  sender_policy_digest TEXT NOT NULL,
+  recipient_policy_digest TEXT NOT NULL,
+  sender_role_execution_context_digest TEXT NOT NULL,
+  recipient_role_execution_context_digest TEXT NOT NULL,
+  parent_task_id TEXT,
+  hop INTEGER NOT NULL DEFAULT 0,
+  visited_bots_json TEXT NOT NULL,
+  origin_conversation_id TEXT,
+  recipient_conversation_id TEXT,
+  source_scope_json TEXT NOT NULL,
+  write_target_json TEXT,
+  handoff_brief TEXT NOT NULL,
+  requested_tools_json TEXT NOT NULL,
+  requested_proposal_kinds_json TEXT NOT NULL,
+  output_contract_json TEXT NOT NULL,
+  artifact_grants_json TEXT NOT NULL,
+  purpose TEXT NOT NULL,
+  budget_json TEXT NOT NULL,
+  max_calls INTEGER NOT NULL CHECK (max_calls >= 1),
+  idempotency_digest TEXT NOT NULL,
+  confirmation_digest TEXT NOT NULL,
+  execution_digest TEXT NOT NULL,
+  confirmed_by TEXT NOT NULL,
+  confirmed_at TEXT NOT NULL,
+  requires_human_confirm INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL DEFAULT 'awaiting_confirmation',
+  attempt_id TEXT,
+  attempt_no INTEGER NOT NULL DEFAULT 0,
+  fence_token INTEGER NOT NULL DEFAULT 0,
+  lease_owner TEXT,
+  lease_expires_at TEXT,
+  calls_started INTEGER NOT NULL DEFAULT 0,
+  pending_proposal_id TEXT,
+  pending_job_id TEXT,
+  idempotency_key TEXT NOT NULL,
+  sender_route_fingerprint TEXT NOT NULL,
+  recipient_route_fingerprint TEXT NOT NULL,
+  recipient_profile_id TEXT NOT NULL,
+  recipient_profile_revision INTEGER NOT NULL,
+  error_code TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  CHECK (grantor_grant_count = 0 OR grantor_route_fingerprint IS NOT NULL),
+  UNIQUE (tenant_id, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idx_a2a_tasks_inbox ON a2a_tasks(tenant_id, to_bot_id, status, created_at);
+CREATE INDEX IF NOT EXISTS idx_a2a_tasks_outbox ON a2a_tasks(tenant_id, from_bot_id, created_at);
+
+CREATE TABLE IF NOT EXISTS a2a_messages (
+  message_id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  sender_bot_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  content_text TEXT,
+  content_json TEXT,
+  reply_to TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE (task_id, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_a2a_messages_task ON a2a_messages(task_id, seq);
+
+CREATE TABLE IF NOT EXISTS a2a_artifacts (
+  artifact_id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL,
+  direction TEXT NOT NULL CHECK (direction IN ('input','output')),
+  kind TEXT NOT NULL,
+  tenant_id TEXT NOT NULL,
+  brand_id TEXT,
+  campaign_id TEXT,
+  ref_id TEXT NOT NULL,
+  version_id TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  grant_source TEXT NOT NULL CHECK (grant_source IN ('human_confirmed','recipient_scope')),
+  created_at TEXT NOT NULL,
+  CHECK (
+    (direction = 'input' AND grant_source = 'human_confirmed') OR
+    (direction = 'output' AND grant_source = 'recipient_scope')
+  )
+);
+CREATE INDEX IF NOT EXISTS idx_a2a_artifacts_task ON a2a_artifacts(task_id, direction);
+
 CREATE TABLE IF NOT EXISTS bot_call_journal (
   journal_id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL,
