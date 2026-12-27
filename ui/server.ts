@@ -136,6 +136,16 @@ export interface UiServerOptions {
 interface StartUiServerOptions extends UiServerOptions {
   port?: number;
   hostname?: string;
+  /** 非 loopback 監聽需明確 opt-in；單機 owner 信任邊界，不提供多使用者認證。 */
+  allowRemote?: boolean;
+}
+
+export function isLoopbackHostname(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (host === "localhost" || host === "::1" || host === "0:0:0:0:0:0:0:1") return true;
+  if (/^127(?:\.\d{1,3}){3}$/.test(host)) return true;
+  if (/^::ffff:127(?:\.\d{1,3}){3}$/.test(host)) return true;
+  return false;
 }
 
 export interface UiServerHandle {
@@ -1370,8 +1380,13 @@ export function createUiApp(options: UiServerOptions = {}): Hono {
 }
 
 export async function startUiServer(options: StartUiServerOptions = {}): Promise<UiServerHandle> {
-  const app = createUiApp(options);
   const hostname = options.hostname ?? "127.0.0.1";
+  if (!isLoopbackHostname(hostname) && options.allowRemote !== true) {
+    throw new Error(
+      `mango-pi UI 預設只允許 loopback（127.0.0.1／localhost）；非 loopback 監聽（${hostname}）必須明確加 --allow-remote，且此模式仍是單機 owner 信任邊界，不提供多使用者認證。`,
+    );
+  }
+  const app = createUiApp(options);
   const port = options.port ?? 4310;
   const server = await new Promise<ReturnType<typeof serve>>((resolve, reject) => {
     const s = serve({ fetch: app.fetch, port, hostname }, (info) => {

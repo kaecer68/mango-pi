@@ -464,6 +464,7 @@ MANGO-PI 的右側 AI 欄不同於一般無邊界對話框：
 - Chat／proposal／A2A task／asset job 具 request／confirmation／execution digest、CAS、lease/fence、attempt、call journal、對帳與 crash reconcile；未知成本必須 NULL，不得寫 0；預算 cap 為 best-effort 呼叫前檢查，`max_turns`／task `max_calls` 為 CAS hard 上限；D11。
 - 失敗路徑不得留下未授權資料、半寫 projection、重複扣費或重複 mutation；non-terminal job 先標 needs_reconcile，恢復前不得自動重呼叫 provider。
 - 所有 route、proposal、job、usage、audit 需帶 `bot_id`／actor 歸屬與可追溯 digest；角色 bot 的模型／技能／project overrides 變更不得默默讓既有 proposal/task/job 用新權限完成。
+- **本機 UI 信任邊界（2026-12-27 定案 A）**：MANGO-PI UI 預設只允許 loopback（127.0.0.1／localhost／::1）；tenant／actor 是單一 owner 的 scope 標籤，不是多使用者授權邊界；confirm／apply operator 只防誤操作與維持審計一致性。非 loopback 監聽必須 `--allow-remote` 明確 opt-in，且仍不提供登入／tenant membership；若需多人或遠端隔離，必須先另案實作 authenticated principal（方案 B）。
 
 ### 12.5 Phase Gate 與決策
 - Phase 0：D1–D12 正式拍板、SSOT／架構文件同步（本節）；不修改程式。
