@@ -12,16 +12,15 @@
 - 2026-12-26 業主修正：setup 的「刪除設定」採 logout／卸載語義（移除 provider 設定、模型選擇與已存 API Key；保留底座定義；不因角色引用阻擋）。`reset` 同時移除該供應商 live model cache。
 - pi-ai 內建目錄只作能力 metadata；不再自動 visible／enabled；使用者輸入憑證並 live fetch 後才出現/勾選模型；UI 新增憑證驗證取得模型流程。
 - 真實 tenant 的 derived projection role default bindings 清理；未授權的 OpenAI／DeepSeek provider 設定已還原（保留原 assistant 使用的 minimax-cn 設定）。
+- 2026-12-26 業主定案：credential policy 改為 manual-only；process.env／mmx／pi-ai env fallback 不再自動採用（呼叫端明確注入或 `allowEnv:true` 才可用）；Setup 只接受 UI 手動儲存的憑證。
+- 2026-12-26 業主定案：未綁定角色可先儲存其他欄位；Team UI 與 API 皆允許，執行時缺 binding 仍 fail closed。
 
 ## 尚未完成／待驗收
 
-- 2026-12-26 業主定案：credential policy 改為 manual-only；env／mmx／pi-ai env fallback 不再自動採用（需 `allowEnv:true` opt-in）。
-
 ### Setup、Provider Center、角色 UI
-- Setup 前端實際瀏覽器 UAT：以真實（或隔離 mock）憑證驗證「輸入 API Key → 取得最新模型 → 勾選儲存 → 立即出現在 Team／助理選擇器」；目前只有後端與型別／單元測試，尚未做完整 Playwright 對話框 UAT。
-- Provider snapshot 仍保留 pi-ai 內建模型 metadata（source=builtin，預設 visible=false）；若產品要連 metadata 都不回傳，需再做 API/快照契約調整。
-- 角色未綁定時的 Team 編輯 UX：目前儲存仍要求選模型（`validateModelBindingForSave`）；是否需要允許先儲存其他欄位／明確「未設定」狀態需產品確認。
-- Provider「刪除設定」只在單元/整合測試覆蓋；UI 仍需實機確認確認視窗、角色引用警告與 API key 清除行為。
+- Setup 瀏覽器 smoke 已完成（實際開啟 Setup → 模型與供應商，card 顯示未設定 API Key，編輯對話框顯示「驗證憑證並取得模型」）；完整「輸入有效 API Key → 取得最新模型 → 勾選儲存 → Team 選擇器出現」Playwright UAT 尚未做（需要使用者憑證）。
+- 決定：Provider snapshot 保留 pi-ai 內建模型 metadata（source=builtin，預設 visible=false）供能力推斷；不作為可選清單，不再列為 blocker。
+- Provider「刪除設定」已於單元/整合測試與 UI 對話框實作；仍待完整 Playwright 操作確認（不呼叫真實 provider）。
 - 多供應商並存、真實 provider `/models` 實測（不呼叫付費 completion）與 provider 憑證失效後的重新驗證流程未做完整 UAT。
 
 ### Phase 3 A2A／Orchestrator
@@ -43,7 +42,7 @@
 ## 驗證（2026-12-26）
 
 - `npm run typecheck` PASS；`npm run typecheck:web` PASS；`npm run build:web` PASS。
-- 全量 `npm test`：65 files / 719 tests PASS。
+- 全量 `npm test`：65 files / 720 tests PASS。
 - 所有測試使用 temp/mock；未新增真實 provider 付費呼叫。
 
 ## 真實環境現況（2026-12-26）
