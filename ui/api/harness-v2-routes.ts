@@ -3470,6 +3470,7 @@ function persistDurableProposal(
         stage_id: scope.stageId,
         mode: scope.mode,
         role_id: scope.roleId,
+        workflow_id: scope.workflowId,
       };
       const idempotencyDigest = sha256Text(
         canonicalJson({
@@ -3569,6 +3570,57 @@ export function buildDurableProposalExecutionSnapshot(
     const campaign = pickString(sourceScope.campaignId, sourceScope.campaign_id, sourceScope.campaign);
     const stage = pickString(sourceScope.stage_id, sourceScope.stageId);
     const mode = pickString(sourceScope.mode);
+    const roleIntent = pickString(sourceScope.role_id, sourceScope.roleId);
+    const assetId = pickString(sourceScope.assetId, sourceScope.asset_id);
+    const workflowId = pickString(sourceScope.workflow_id, sourceScope.workflowId);
+    const pageKey = pickString(sourceScope.page);
+    const pagePathByKey: Record<string, string> = {
+      home: "/",
+      team: "/team",
+      target: "/target",
+      workflow: "/workflow",
+      verify: "/verify",
+      campaign: "/campaigns",
+      assets: "/assets",
+      setup: "/setup",
+    };
+    const pagePath = pageKey ? pagePathByKey[pageKey] : undefined;
+    if (!pagePath) return null;
+    const writeTargetRaw = row.write_target_json
+      ? (JSON.parse(row.write_target_json) as Record<string, unknown>)
+      : null;
+    const wtBrand = writeTargetRaw ? pickString(writeTargetRaw.brandId, writeTargetRaw.brand_id, writeTargetRaw.brand) : null;
+    const wtCampaign = writeTargetRaw
+      ? pickString(writeTargetRaw.campaignId, writeTargetRaw.campaign_id, writeTargetRaw.campaign)
+      : null;
+    const wtTenant = writeTargetRaw
+      ? pickString(writeTargetRaw.tenantId, writeTargetRaw.tenant_id, writeTargetRaw.tenant)
+      : null;
+    const routeQuery = {
+      page: pagePath,
+      ...(brand ? { brand } : {}),
+      ...(campaign ? { campaignId: campaign } : {}),
+      ...(stage ? { stageId: stage } : {}),
+      ...(mode ? { mode } : {}),
+      ...(roleIntent ? { roleIntent } : {}),
+      ...(assetId ? { assetId } : {}),
+      ...(workflowId ? { workflowId } : {}),
+      ...(writeTargetRaw
+        ? {
+            ...(wtTenant ? { writeTargetTenant: wtTenant } : {}),
+            ...(wtBrand ? { writeTargetBrand: wtBrand } : {}),
+            ...(wtCampaign ? { writeTargetCampaignId: wtCampaign } : {}),
+          }
+        : {}),
+    };
+    // legacy v2 的 workspace-assistant 提案可能帶 roleIntent；以相同 legacy 映射重建 route fingerprint。
+    const useLegacyMapping = row.bot_id === "workspace-assistant" && Boolean(roleIntent);
+    const prepared = prepareBotRouterRequest(
+      deps,
+      parseScopeInputFromQuery({ ...routeQuery, tenant: row.tenant_id }),
+      useLegacyMapping ? { present: false, value: undefined } : { present: true, value: row.bot_id },
+    );
+    const currentRoute = resolveRouteForRequest(deps, prepared.scope, prepared.facts, null, prepared.actor);
     const policyDigest = computePolicyDigest({
       registryDir: deps.registryDir,
       tenantDir,
@@ -3591,7 +3643,7 @@ export function buildDurableProposalExecutionSnapshot(
       project_config_digest: resolution.model.project_config_digest,
       role_execution_context_digest: roleExecutionContextDigest,
       policy_digest: policyDigest,
-      route_fingerprint: row.route_fingerprint,
+      route_fingerprint: currentRoute.fingerprint,
       scope_key: row.scope_key,
       source_scope: sourceScope,
       write_target: row.write_target_json ? JSON.parse(row.write_target_json) : null,

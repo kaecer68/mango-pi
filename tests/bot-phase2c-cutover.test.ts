@@ -1331,4 +1331,56 @@ describe("durable bot_proposals API：cutover 後 creation → confirm → apply
     expect(replay.applied).toBe(false);
     expect(replay.already_applied).toBe(true);
   });
+
+  it("apply 重算 current route/state：confirm 後 bot 設定改變 → PROPOSAL_STALE", async () => {
+    const f = setup();
+    applyCutover(f);
+    const responder = async () => ({
+      reply: "已提案",
+      proposal: {
+        kind: "update_role_model_binding",
+        title: "更新角色模型",
+        payload: { provider: "custom-openai", model: "m-exec", thinking: "off" },
+      },
+    });
+    const app = makeApp(f, { flag: false, responder });
+    const ctx = await getContext(app, TEAM_COPY_QUERY);
+    expect(ctx.status).toBe(200);
+    const chat = await postChat(app, {
+      scopeVersion: 2,
+      tenant: "demo-tenant",
+      brand: "nordic-roast",
+      page: "/team",
+      roleIntent: "copywriter",
+      campaignId: "camp-1",
+      stageId: "S3_COPY",
+      mode: "intel",
+      message: "請把角色模型改一下",
+      history: [],
+      sourceScope: ctx.body.scope,
+      contextKey: ctx.body.contextKey,
+    });
+    expect(chat.status).toBe(200);
+    const proposalId = chat.body.proposal.proposalId as string;
+    const botPath = `/api/bots/${encodeURIComponent("workspace-assistant")}/proposals/${encodeURIComponent(proposalId)}`;
+    const confirmRes = await app.request(`${botPath}/confirm`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", confirmed_by: "owner-1" }),
+    });
+    expect(confirmRes.status).toBe(200);
+    writeTenantBotStoreModel({
+      registryDir: f.registryDir,
+      tenantDir: f.tenantDir,
+      botId: "workspace-assistant",
+      patch: { model_binding: { provider: "custom-openai", model: "m-review", thinking: "off" } },
+    });
+    const applyRes = await app.request(`${botPath}/apply`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", operator: "owner-1" }),
+    });
+    expect(applyRes.status).toBe(409);
+    expect((await json(applyRes)).code).toBe("PROPOSAL_STALE");
+  });
 });
