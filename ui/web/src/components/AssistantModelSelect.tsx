@@ -3,6 +3,7 @@ import type { EnabledModelOption, ProviderCenterSnapshot } from "../../../../sha
 import { api } from "../api";
 import {
   THINKING_OPTIONS,
+  credentialReadyModelOptions,
   groupModelOptions,
   isAllowedThinking,
   modelOptionKey,
@@ -74,12 +75,12 @@ export function AssistantModelSelect({ warnings = [] }: { warnings?: string[] })
   }, [open]);
 
   useEffect(() => {
-    if (open && pane === "model" && (snapshot?.enabled_llm_models.length ?? 0) > 4) {
+    if (open && pane === "model" && credentialReadyModelOptions(snapshot).length > 4) {
       searchRef.current?.focus();
     }
-  }, [open, pane, snapshot?.enabled_llm_models.length]);
+  }, [open, pane, snapshot]);
 
-  const models = snapshot?.enabled_llm_models ?? [];
+  const models = credentialReadyModelOptions(snapshot);
   const current = snapshot?.assistant_model;
   const currentOption = models.find(
     (option) => option.provider === current?.provider && option.model === current?.model,

@@ -9,6 +9,7 @@ import { roleKind, roleLabel, skillLabel } from "./roleMeta";
 import { ModelBindingPicker } from "./components/ModelBindingPicker";
 import {
   cleanModelBinding,
+  credentialReadyModelOptions,
   modelBindingDetail,
   slotBindingToBinding,
   validateModelBindingForSave,
@@ -135,7 +136,7 @@ export function TeamPage() {
   const roleSuggestion = suggestionForRole(detail?.ref ?? selectedRoleRef ?? "");
   const roleModelValidation = validateModelBindingForSave(
     modelBinding,
-    providerSnapshot?.enabled_llm_models ?? [],
+    credentialReadyModelOptions(providerSnapshot),
     roleSuggestion.required,
   );
   const templateSlots = (providerSnapshot?.llm_slots ?? []).filter(
@@ -179,17 +180,19 @@ export function TeamPage() {
   const save = async () => {
     if (!selectedRoleRef || !selectedTenantId || !detail || saving) return;
     const suggestion = suggestionForRole(detail.ref ?? selectedRoleRef);
-    const validationError = validateModelBindingForSave(
-      modelBinding,
-      providerSnapshot?.enabled_llm_models ?? [],
-      suggestion.required,
-    );
-    if (validationError) {
-      setNotice(null);
-      setError(validationError);
-      return;
+    // 2026-12-26 UX 決策：角色未綁定模型時允許先儲存其他欄位；只有已選 binding 才驗證能力。
+    if (modelBinding) {
+      const validationError = validateModelBindingForSave(
+        modelBinding,
+        credentialReadyModelOptions(providerSnapshot),
+        suggestion.required,
+      );
+      if (validationError) {
+        setNotice(null);
+        setError(validationError);
+        return;
+      }
     }
-    if (!modelBinding) return;
     setSaving(true);
     setError(null);
     setNotice(null);
@@ -198,14 +201,14 @@ export function TeamPage() {
       const added = mountedSkills.filter((s) => !original.includes(s));
       const removed = original.filter((s) => !mountedSkills.includes(s));
       const baseMeta = (detail.role_meta ?? {}) as Record<string, unknown>;
-      const binding = cleanModelBinding(modelBinding);
+      const binding = modelBinding ? cleanModelBinding(modelBinding) : undefined;
       const res = await api.updateRole(
         selectedRoleRef,
         selectedTenantId,
         {
           display_name: displayName.trim(),
           description: description.trim(),
-          model_binding: binding,
+          ...(binding ? { model_binding: binding } : {}),
           default_max_turns: Number(maxTurns) || 10,
           ref_vlm_optional: isVisionLocked ? true : refVlmOptional,
           ...(added.length > 0 ? { skills_add: added } : {}),
@@ -370,7 +373,7 @@ export function TeamPage() {
             <ModelBindingPicker
               id="team-role-model-picker"
               label="角色模型（供應商 / 模型）"
-              options={providerSnapshot?.enabled_llm_models ?? []}
+              options={credentialReadyModelOptions(providerSnapshot)}
               value={modelBinding}
               onChange={(next) => {
                 setModelBinding(next);

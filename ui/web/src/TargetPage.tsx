@@ -4,6 +4,7 @@ import { ApiError, api } from "./api";
 import { useWorkspace } from "./WorkspaceContext";
 import { useRouter } from "./router";
 import { roleLabel, roleStageId } from "./roleMeta";
+import { credentialReadyModelOptions } from "./modelBindingUi";
 import { formatDate } from "./stageMeta";
 import { IPlus, IRefresh, ISearch, ITarget } from "./icons3";
 
@@ -1268,7 +1269,7 @@ export function TargetPage() {
                             }
                           >
                             <option value="">跟隨角色 Team 設定</option>
-                            {(providerSnapshot?.enabled_llm_models ?? []).map((option) => {
+                            {(credentialReadyModelOptions(providerSnapshot)).map((option) => {
                               const value = `${option.provider}::${option.model}`;
                               return (
                                 <option key={value} value={value}>
@@ -1288,7 +1289,7 @@ export function TargetPage() {
                               }
                             >
                               <option value="">跟隨 Checker Team 設定</option>
-                              {(providerSnapshot?.enabled_llm_models ?? []).map((option) => {
+                              {(credentialReadyModelOptions(providerSnapshot)).map((option) => {
                                 const value = `${option.provider}::${option.model}`;
                                 return (
                                   <option key={value} value={value}>

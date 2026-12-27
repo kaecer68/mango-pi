@@ -21,6 +21,7 @@ import { ModelProviderCenter } from "./components/ModelProviderCenter";
 import {
   assistantViewToBinding,
   cleanModelBinding,
+  credentialReadyModelOptions,
   modelBindingDetail,
   validateModelBindingForSave,
 } from "./modelBindingUi";
@@ -531,7 +532,7 @@ export function SetupPage() {
     try {
       const validation = validateModelBindingForSave(
         assistantDraft,
-        providerSnapshot.enabled_llm_models,
+        credentialReadyModelOptions(providerSnapshot),
         [],
       );
       if (validation) {

@@ -8,12 +8,14 @@
 - Phase 2C 真實 cutover：`self-portfolio` 已執行（cutover_id `cutover_2026-12-26t16-42-04-787z_bfbe69c5`；reverse 未執行）。
 - H1 全頁 legacy v2 DTO fixture、H9 多 process／多 app cutoff→drain、`scripts/bot-cutover.ts` 正式 typecheck、runbook 已補。
 - Cutover readiness 新增 `WORKSPACE_ASSISTANT_MODEL_DISABLED`／`PROVIDER_CENTER_UNAVAILABLE` gate。
-- 2026-12-26 業主修正：角色 registry 不再硬寫預設 `model_binding`（初始未綁定）；角色選單只能從 setup 已啟用模型人工選擇。
+- 2026-12-26 業主修正：角色 registry 不再硬寫預設 `model_binding`（初始未綁定）；角色選單只能從 setup 已啟用模型人工選擇；未綁定角色允許先儲存其他欄位（執行時 fail closed）。
 - 2026-12-26 業主修正：setup 的「刪除設定」採 logout／卸載語義（移除 provider 設定、模型選擇與已存 API Key；保留底座定義；不因角色引用阻擋）。`reset` 同時移除該供應商 live model cache。
 - pi-ai 內建目錄只作能力 metadata；不再自動 visible／enabled；使用者輸入憑證並 live fetch 後才出現/勾選模型；UI 新增憑證驗證取得模型流程。
 - 真實 tenant 的 derived projection role default bindings 清理；未授權的 OpenAI／DeepSeek provider 設定已還原（保留原 assistant 使用的 minimax-cn 設定）。
 
 ## 尚未完成／待驗收
+
+- 2026-12-26 業主定案：credential policy 改為 manual-only；env／mmx／pi-ai env fallback 不再自動採用（需 `allowEnv:true` opt-in）。
 
 ### Setup、Provider Center、角色 UI
 - Setup 前端實際瀏覽器 UAT：以真實（或隔離 mock）憑證驗證「輸入 API Key → 取得最新模型 → 勾選儲存 → 立即出現在 Team／助理選擇器」；目前只有後端與型別／單元測試，尚未做完整 Playwright 對話框 UAT。

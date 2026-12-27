@@ -9,6 +9,7 @@ import type {
   EnabledModelOption,
   ModelBinding,
   ModelSlotBinding,
+  ProviderCenterSnapshot,
 } from "../../../shared/types";
 import {
   MODEL_INFO_LINKS,
@@ -327,4 +328,11 @@ export function validateModelBindingForSave(
     return `目前模型缺少必要能力：${describeCapabilities(missing)}。請改用具備此能力的模型。`;
   }
   return null;
+}
+
+/** 角色／助理選擇器只看到已由 UI 驗證憑證就緒的已選模型（manual-only credential policy）。 */
+export function credentialReadyModelOptions(
+  snapshot: ProviderCenterSnapshot | null | undefined,
+): EnabledModelOption[] {
+  return (snapshot?.enabled_llm_models ?? []).filter((option) => option.credential_ready);
 }

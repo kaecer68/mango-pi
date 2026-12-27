@@ -33,6 +33,8 @@ export interface ResolveProviderApiKeyOptions {
   env?: Record<string, string | undefined>;
   skipMmxConfig?: boolean;
   region?: "cn" | "global" | string;
+  /** 預設 false（manual-only）：只接受 UI／credentials store 的憑證；true 才允許 env／mmx fallback。 */
+  allowEnv?: boolean;
 }
 
 function defaultMangoPiDir(): string {
@@ -185,6 +187,12 @@ export function resolveProviderApiKey(
     if (stored?.api_key) {
       return { apiKey: stored.api_key, source: "credentials" };
     }
+  }
+
+  // 2026-12-26 業主 credential policy：production 只接受 UI 手動輸入（credentials store）；
+  // process.env 不自動採用。呼叫端若明確注入 options.env（測試／sandbox），才讀該注入表。
+  if (options.allowEnv !== true && options.env === undefined) {
+    return { source: "none" };
   }
 
   for (const envVar of keyEnvVarsForProvider(id, options.region)) {

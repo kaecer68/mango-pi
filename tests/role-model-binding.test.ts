@@ -292,3 +292,29 @@ describe("Team API：角色 model_binding 持久化（SSOT §9.1/§9.2）", () =
     expect(created.role.model_binding).toEqual({ provider: "custom-openai", model: "local-llm" });
   });
 });
+
+describe("Team API：角色未綁定時仍可儲存其他欄位（2026-12-26 UX 決策）", () => {
+  async function json(res: Response): Promise<any> {
+    return (await res.json()) as any;
+  }
+  it("未綁定 model_binding 的 PATCH 只更新其他欄位，不強迫選模型", async () => {
+    const temp = makeTempTenantsCopy();
+    cleanups.push(temp.cleanup);
+    const app = createUiApp({ tenantsRoot: temp.tenantsRoot, registryDir, serveSpa: false });
+    const before = await json(await app.request("/api/roles/detail?tenant=demo-tenant&ref=copywriter"));
+    expect(before.role.model_binding ?? null).toBeNull();
+    const res = await app.request("/api/roles/copywriter", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        tenant: "demo-tenant",
+        expected_sha256: before.role.sha256,
+        patch: { description: "先改描述，模型稍後再選" },
+      }),
+    });
+    expect(res.status).toBe(200);
+    const after = await json(await app.request("/api/roles/detail?tenant=demo-tenant&ref=copywriter"));
+    expect(after.role.profile.description).toBe("先改描述，模型稍後再選");
+    expect(after.role.model_binding ?? null).toBeNull();
+  });
+});

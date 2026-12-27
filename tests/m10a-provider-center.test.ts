@@ -480,8 +480,13 @@ describe("M10A 模組 2：Runtime 接線", () => {
       credentialsPath,
       env: { KIMI_CODE_API_KEY: "kimi-code-key" },
     });
+    // 明確注入 options.env（測試／sandbox）可用；未注入時不會自動讀 process.env
     expect(kimi.source).toBe("env");
     expect(kimi.envVar).toBe("KIMI_CODE_API_KEY");
+    const kimiNoInjection = resolveProviderApiKey("kimi-coding", {
+      credentialsPath,
+    });
+    expect(kimiNoInjection.source).toBe("none");
 
     const adapter = resolveImageAdapter({
       credentialsPath,
