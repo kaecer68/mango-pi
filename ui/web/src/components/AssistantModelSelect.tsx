@@ -41,13 +41,16 @@ export function AssistantModelSelect({ warnings = [] }: { warnings?: string[] })
     try {
       const next = await api.getSetupProviders();
       // cutover 後 assistant model 現值在 workspace-assistant bot store，不在 legacy config snapshot。
-      let tenantId = effectiveTenantId;
-      if (!tenantId) {
-        try { tenantId = (await api.getTenants())[0]?.tenant_id ?? ""; } catch { tenantId = ""; }
-      }
       let bots: Awaited<ReturnType<typeof api.getBots>> | null = null;
-      if (tenantId) {
-        try { bots = await api.getBots(tenantId); } catch { bots = null; }
+      // legacy（未 cutover）維持不呼叫 /api/bots；cutover 後才讀 workspace-assistant bot store。
+      if (next.assistant_model_authority === "bot_store") {
+        let tenantId = effectiveTenantId;
+        if (!tenantId) {
+          try { tenantId = (await api.getTenants())[0]?.tenant_id ?? ""; } catch { tenantId = ""; }
+        }
+        if (tenantId) {
+          try { bots = await api.getBots(tenantId); } catch { bots = null; }
+        }
       }
       setBotCurrent(resolveAssistantCurrentModel(next, bots));
       setSnapshot(next);

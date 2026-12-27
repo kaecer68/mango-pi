@@ -271,3 +271,23 @@ export interface BotChatResponseDto {
     content_json?: unknown;
   }>;
 }
+
+/** Phase 4 UI：durable bot proposal 的顯示 DTO（不暴露金鑰；digest 留作內部）。 */
+export interface BotProposalDto {
+  proposal_id: string;
+  tenant_id: string;
+  bot_id: string;
+  kind: string;
+  status: string;
+  scope_key: string;
+  target: unknown;
+  payload: unknown;
+  confirmation: unknown;
+  confirmed_by: string | null;
+  confirmed_at: string | null;
+  result: unknown;
+  error_code: string | null;
+  created_at: string;
+  updated_at: string;
+  expires_at: string;
+}

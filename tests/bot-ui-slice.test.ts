@@ -7,6 +7,7 @@ import type {
   BotConversationDto,
   BotMessageDto,
   BotModelResolutionView,
+  BotProposalDto,
   BotSnapshotView,
 } from "../shared/bot-types";
 import {
@@ -15,6 +16,11 @@ import {
   botConversationLabel,
   botConversationScopeLabel,
   botConversationStatusLabel,
+  botProposalCanApply,
+  botProposalCanConfirm,
+  botProposalKindLabel,
+  botProposalStatusLabel,
+  botProposalSummary,
   botUiFlagPreferenceFromSearch,
   buildBotChatTurnScope,
   buildBotConversationScope,
@@ -459,5 +465,50 @@ describe("botUi：舊訊息分頁與 chat 失敗後 server history 重對帳", (
     expect(botConversationStatusLabel("open")).toBe("可對話");
     expect(botConversationStatusLabel("archived")).toBe("已封存（唯讀）");
     expect(botConversationStatusLabel("deleted")).toBe("已刪除（僅保留歷史）");
+  });
+});
+
+describe("Phase 4 Bot UI：durable proposal card helpers", () => {
+  function proposal(overrides: Partial<BotProposalDto> = {}): BotProposalDto {
+    return {
+      proposal_id: "prop-1",
+      tenant_id: "demo-tenant",
+      bot_id: "workspace-assistant",
+      kind: "update_role_model_binding",
+      status: "pending",
+      scope_key: "scope-1",
+      target: { kind: "tenant_role_model", roleId: "copywriter" },
+      payload: {},
+      confirmation: { targetLabel: "角色模型：文案設計（tenant=demo-tenant / role=copywriter）" },
+      confirmed_by: null,
+      confirmed_at: null,
+      result: null,
+      error_code: null,
+      created_at: "2026-12-27T00:00:00.000Z",
+      updated_at: "2026-12-27T00:00:00.000Z",
+      expires_at: "2026-12-28T00:00:00.000Z",
+      ...overrides,
+    };
+  }
+
+  it("kind/status 使用白話；targetLabel 去掉 tenant/role 工程字樣", () => {
+    expect(botProposalKindLabel("update_role_model_binding")).toContain("角色");
+    expect(botProposalStatusLabel("pending")).toBe("等待確認");
+    expect(botProposalStatusLabel("confirmed")).toBe("已確認，待套用");
+    expect(botProposalStatusLabel("needs_reconcile")).toBe("需要人工確認");
+    expect(botProposalSummary(proposal())).toBe("角色模型：文案設計");
+    expect(botProposalSummary(proposal({
+      confirmation: {},
+      target: { kind: "assistant_model" },
+    }))).toBe("AI 工作區助理模型");
+  });
+
+  it("只有 pending 可確認／拒絕，只有 confirmed 可套用；不把 digest 欄位放進摘要", () => {
+    expect(botProposalCanConfirm(proposal({ status: "pending" }))).toBe(true);
+    expect(botProposalCanApply(proposal({ status: "pending" }))).toBe(false);
+    expect(botProposalCanConfirm(proposal({ status: "confirmed" }))).toBe(false);
+    expect(botProposalCanApply(proposal({ status: "confirmed" }))).toBe(true);
+    expect(botProposalSummary(proposal())).not.toContain("tenant=");
+    expect(botProposalSummary(proposal())).not.toContain("digest");
   });
 });

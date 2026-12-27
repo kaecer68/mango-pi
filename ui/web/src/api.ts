@@ -81,6 +81,7 @@ import type {
 import type {
   BotChatResponseDto,
   BotConversationDto,
+  BotProposalDto,
   BotMessageDto,
   BotSnapshotView,
 } from "../../../shared/bot-types";
@@ -508,6 +509,52 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     });
+  },
+
+  async listBotProposals(
+    botId: string,
+    tenant: string,
+    options: { status?: string } = {},
+  ): Promise<BotProposalDto[]> {
+    const data = await request<{ proposals: BotProposalDto[] }>(
+      `/api/bots/${seg(botId)}/proposals${qs({ tenant, status: options.status })}`,
+    );
+    return data.proposals ?? [];
+  },
+
+  async confirmBotProposal(
+    botId: string,
+    proposalId: string,
+    payload: { tenant: string; confirmed_by: string },
+  ): Promise<BotProposalDto> {
+    const data = await request<{ proposal: BotProposalDto }>(
+      `/api/bots/${seg(botId)}/proposals/${seg(proposalId)}/confirm`,
+      { method: "POST", body: JSON.stringify(payload) },
+    );
+    return data.proposal;
+  },
+
+  async rejectBotProposal(
+    botId: string,
+    proposalId: string,
+    payload: { tenant: string; rejected_by: string; reason?: string },
+  ): Promise<BotProposalDto> {
+    const data = await request<{ proposal: BotProposalDto }>(
+      `/api/bots/${seg(botId)}/proposals/${seg(proposalId)}/reject`,
+      { method: "POST", body: JSON.stringify(payload) },
+    );
+    return data.proposal;
+  },
+
+  async applyBotProposal(
+    botId: string,
+    proposalId: string,
+    payload: { tenant: string; operator: string },
+  ): Promise<{ applied: boolean; already_applied: boolean; proposal: BotProposalDto }> {
+    return request<{ applied: boolean; already_applied: boolean; proposal: BotProposalDto }>(
+      `/api/bots/${seg(botId)}/proposals/${seg(proposalId)}/apply`,
+      { method: "POST", body: JSON.stringify(payload) },
+    );
   },
 
   async getSkill(name: string, tenant?: string): Promise<SkillDetail> {

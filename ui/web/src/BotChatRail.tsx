@@ -9,7 +9,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
-import type { BotConversationDto, BotSnapshotView } from "../../../shared/bot-types";
+import type { BotConversationDto, BotProposalDto, BotSnapshotView } from "../../../shared/bot-types";
 import { api } from "./api";
 import { useWorkspace } from "./WorkspaceContext";
 import { usePathname } from "./router";
@@ -21,6 +21,11 @@ import {
   botChatReplyNote,
   botConversationLabel,
   botConversationStatusLabel,
+  botProposalCanApply,
+  botProposalCanConfirm,
+  botProposalKindLabel,
+  botProposalStatusLabel,
+  botProposalSummary,
   buildBotChatTurnScope,
   buildBotConversationScope,
   buildBotRosterCard,
@@ -42,6 +47,8 @@ function newIdempotencyKey(): string {
   }
   return `ui-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
+
+const LOCAL_ACTOR = "local-owner";
 
 export function BotChatRail() {
   const pathname = usePathname();
@@ -78,6 +85,11 @@ export function BotChatRail() {
   const [busy, setBusy] = useState(false);
   const [creating, setCreating] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [proposals, setProposals] = useState<BotProposalDto[]>([]);
+  const [proposalsLoading, setProposalsLoading] = useState(false);
+  const [proposalsError, setProposalsError] = useState<string | null>(null);
+  const [proposalBusyId, setProposalBusyId] = useState<string | null>(null);
+  const [proposalNotice, setProposalNotice] = useState<string | null>(null);
 
   const boxRef = useRef<HTMLDivElement | null>(null);
   const selectedConversationRef = useRef<string | null>(null);
@@ -115,6 +127,74 @@ export function BotChatRail() {
 
   const conversationsKey =
     selectedTenantId && effectiveBotId ? `${selectedTenantId}::${effectiveBotId}` : "";
+
+  const reloadProposals = useCallback(async (): Promise<void> => {
+    if (!selectedTenantId || !effectiveBotId) {
+      setProposals([]);
+      return;
+    }
+    setProposalsLoading(true);
+    setProposalsError(null);
+    try {
+      const list = await api.listBotProposals(effectiveBotId, selectedTenantId);
+      setProposals(list);
+    } catch (error) {
+      setProposalsError(botActionErrorMessage(error));
+    } finally {
+      setProposalsLoading(false);
+    }
+  }, [selectedTenantId, effectiveBotId]);
+
+  useEffect(() => {
+    setProposalNotice(null);
+    void reloadProposals();
+  }, [reloadProposals]);
+
+  const actOnProposal = async (
+    proposal: BotProposalDto,
+    action: "confirm" | "reject" | "apply",
+  ): Promise<void> => {
+    if (!selectedTenantId || !effectiveBotId || proposalBusyId) return;
+    if (action === "reject") {
+      const ok = typeof window !== "undefined" ? window.confirm("確定拒絕這個提案？") : true;
+      if (!ok) return;
+    }
+    setProposalBusyId(proposal.proposal_id);
+    setProposalsError(null);
+    setProposalNotice(null);
+    try {
+      if (action === "confirm") {
+        const next = await api.confirmBotProposal(effectiveBotId, proposal.proposal_id, {
+          tenant: selectedTenantId,
+          confirmed_by: LOCAL_ACTOR,
+        });
+        setProposals((prev) => prev.map((item) => (item.proposal_id === next.proposal_id ? next : item)));
+        setProposalNotice("提案已確認，請按「套用」執行。");
+      } else if (action === "reject") {
+        const next = await api.rejectBotProposal(effectiveBotId, proposal.proposal_id, {
+          tenant: selectedTenantId,
+          rejected_by: LOCAL_ACTOR,
+        });
+        setProposals((prev) => prev.map((item) => (item.proposal_id === next.proposal_id ? next : item)));
+        setProposalNotice("已拒絕這個提案。");
+      } else {
+        const result = await api.applyBotProposal(effectiveBotId, proposal.proposal_id, {
+          tenant: selectedTenantId,
+          operator: LOCAL_ACTOR,
+        });
+        setProposals((prev) =>
+          prev.map((item) => (item.proposal_id === result.proposal.proposal_id ? result.proposal : item)),
+        );
+        setProposalNotice(result.already_applied ? "此提案先前已套用。" : "提案已套用。");
+        await refreshBots();
+      }
+    } catch (error) {
+      setProposalsError(botActionErrorMessage(error));
+      void reloadProposals();
+    } finally {
+      setProposalBusyId(null);
+    }
+  };
 
   const reloadConversations = useCallback(
     async (preferId?: string | null) => {
@@ -570,6 +650,103 @@ export function BotChatRail() {
                   <div className="tiny">能力代碼：{card.advanced.capabilities.join("、")}</div>
                 )}
               </details>
+            </div>
+          )}
+
+          {selectedTenantId && effectiveBotId && (
+            <div className="harness-card stack" data-bot-proposals="true" style={{ gap: 8 }}>
+              <div className="between">
+                <strong style={{ fontSize: 13 }}>提案</strong>
+                <span className="row" style={{ gap: 6 }}>
+                  <span className="pill">{proposals.length}</span>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => void reloadProposals()}
+                    disabled={proposalsLoading}
+                  >
+                    {proposalsLoading ? "更新中…" : "重新整理"}
+                  </button>
+                </span>
+              </div>
+              {proposalsError && (
+                <div className="banner banner-red" role="alert"><span>{proposalsError}</span></div>
+              )}
+              {proposalNotice && (
+                <div className="banner banner-green" role="status"><span>{proposalNotice}</span></div>
+              )}
+              {proposalsLoading && proposals.length === 0 && (
+                <div className="tiny">正在讀取提案…</div>
+              )}
+              {!proposalsLoading && proposals.length === 0 && !proposalsError && (
+                <div className="tiny">目前沒有提案。</div>
+              )}
+              {proposals.map((proposal) => {
+                const busy = proposalBusyId === proposal.proposal_id;
+                const hint =
+                  proposal.status === "stale"
+                    ? "設定已改變，請重新產生提案。"
+                    : proposal.status === "expired"
+                      ? "提案已過期，請重新產生。"
+                      : proposal.status === "needs_reconcile"
+                        ? "這筆提案需要人工確認，不會自動重跑。"
+                        : proposal.status === "failed"
+                          ? "套用失敗，請查看目前設定後再決定是否重新提案。"
+                          : null;
+                return (
+                  <div
+                    className="stack"
+                    key={proposal.proposal_id}
+                    data-bot-proposal={proposal.proposal_id}
+                    data-proposal-status={proposal.status}
+                    style={{ gap: 5, padding: "8px 0", borderTop: "1px solid var(--border)" }}
+                  >
+                    <div className="between">
+                      <strong style={{ fontSize: 12.5 }}>{botProposalKindLabel(proposal.kind)}</strong>
+                      <span className="pill">{botProposalStatusLabel(proposal.status)}</span>
+                    </div>
+                    <div className="tiny">{botProposalSummary(proposal)}</div>
+                    {hint && <div className="tiny" style={{ color: "var(--amber)" }}>{hint}</div>}
+                    {(botProposalCanConfirm(proposal) || botProposalCanApply(proposal)) && (
+                      <div className="row" style={{ gap: 5 }}>
+                        {botProposalCanConfirm(proposal) && (
+                          <>
+                            <button
+                              type="button"
+                              className="btn btn-grad btn-sm"
+                              data-bot-proposal-action="confirm"
+                              disabled={busy}
+                              onClick={() => void actOnProposal(proposal, "confirm")}
+                            >
+                              {busy ? "處理中…" : "確認"}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-red btn-sm"
+                              data-bot-proposal-action="reject"
+                              disabled={busy}
+                              onClick={() => void actOnProposal(proposal, "reject")}
+                            >
+                              拒絕
+                            </button>
+                          </>
+                        )}
+                        {botProposalCanApply(proposal) && (
+                          <button
+                            type="button"
+                            className="btn btn-green btn-sm"
+                            data-bot-proposal-action="apply"
+                            disabled={busy}
+                            onClick={() => void actOnProposal(proposal, "apply")}
+                          >
+                            {busy ? "套用中…" : "套用"}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
 

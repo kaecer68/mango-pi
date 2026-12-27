@@ -11,6 +11,7 @@ import type {
   BotConversationDto,
   BotMessageDto,
   BotModelResolutionView,
+  BotProposalDto,
   BotSnapshotView,
 } from "../../../shared/bot-types";
 import { PROPOSAL_KIND_LABELS, safeDisplayText } from "./harnessRail";
@@ -593,4 +594,60 @@ export function botActionErrorMessage(error: unknown): string {
   if (rawMessage) return rawMessage;
   const status = typeof err.status === "number" ? err.status : 0;
   return status ? `操作失敗（HTTP ${status}），請稍後再試。` : "操作失敗，請稍後再試。";
+}
+
+export function botProposalStatusLabel(status: string): string {
+  switch (status) {
+    case "pending":
+      return "等待確認";
+    case "confirmed":
+      return "已確認，待套用";
+    case "applying":
+      return "套用中";
+    case "applied":
+      return "已套用";
+    case "rejected":
+      return "已拒絕";
+    case "expired":
+      return "已過期";
+    case "stale":
+      return "已失效";
+    case "needs_reconcile":
+      return "需要人工確認";
+    case "failed":
+      return "套用失敗";
+    default:
+      return "狀態不明";
+  }
+}
+
+export function botProposalKindLabel(kind: string): string {
+  return PROPOSAL_KIND_LABELS[kind as keyof typeof PROPOSAL_KIND_LABELS] ?? "設定提案";
+}
+
+export function botProposalSummary(proposal: BotProposalDto): string {
+  const confirmation = (proposal.confirmation ?? {}) as { targetLabel?: unknown };
+  if (typeof confirmation.targetLabel === "string" && confirmation.targetLabel.trim()) {
+    const raw = safeDisplayText(confirmation.targetLabel.trim());
+    if (!raw.includes("tenant=") && !raw.includes("role=") && !raw.includes("slug=")) return raw;
+    if (raw.includes("角色模型")) return raw.replace(/（tenant=.*?）/, "");
+  }
+  const target = (proposal.target ?? {}) as { kind?: unknown; roleId?: unknown; slug?: unknown; artifact?: unknown };
+  if (target.kind === "assistant_model") return "AI 工作區助理模型";
+  if (target.kind === "tenant_role_model") {
+    return typeof target.roleId === "string" && target.roleId ? `角色模型：${target.roleId}` : "角色模型";
+  }
+  if (target.kind === "tenant_role_skill") {
+    return typeof target.slug === "string" && target.slug ? `角色技能：${target.slug}` : "角色技能";
+  }
+  if (typeof target.artifact === "string" && target.artifact) return "內容檔案更新";
+  return botProposalKindLabel(proposal.kind);
+}
+
+export function botProposalCanConfirm(proposal: Pick<BotProposalDto, "status">): boolean {
+  return proposal.status === "pending";
+}
+
+export function botProposalCanApply(proposal: Pick<BotProposalDto, "status">): boolean {
+  return proposal.status === "confirmed";
 }
