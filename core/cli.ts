@@ -308,8 +308,9 @@ async function main(): Promise<void> {
     .description("啟動本地輕量審批工作台")
     .option("--port <port>", "監聽埠", "4310")
     .option("--host <host>", "監聽主機", "127.0.0.1")
+    .option("--allow-remote", "允許非 loopback 監聽（單機 owner 信任邊界，不提供多使用者認證）", false)
     .option("--root <tenantsDir>", "租戶資料根目錄")
-    .action(async (opts: { port: string; host: string; root?: string }) => {
+    .action(async (opts: { port: string; host: string; root?: string; allowRemote?: boolean }) => {
       const rootDir = tenantsRoot(opts);
       const registryDir = defaultRegistryDir();
       const runManager = new RunManager({ tenantsRoot: rootDir, registryDir });
@@ -333,6 +334,7 @@ async function main(): Promise<void> {
         registryDir,
         port: Number(opts.port),
         hostname: opts.host,
+        ...(opts.allowRemote ? { allowRemote: true } : {}),
         runManager,
         harnessResponder,
       });
