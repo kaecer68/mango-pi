@@ -14,7 +14,8 @@ prompt_modules:
 skills: []
 capabilities:
   tools: []
-  proposal_kinds: []
+  proposal_kinds:
+    - dispatch_a2a_task
 a2a:
   inbox:
     allow: &a1

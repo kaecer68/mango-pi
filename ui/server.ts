@@ -131,6 +131,8 @@ export interface UiServerOptions {
   botProjectionFault?: ApiDeps["botProjectionFault"];
   /** Phase 2A feature flag `MANGO_BOT_ROUTER`（預設關閉；見 shared/feature-flags.ts）。 */
   botRouterEnabled?: boolean;
+  /** Phase 3 A2A feature flag `MANGO_A2A`（預設關閉）。 */
+  a2aEnabled?: boolean;
 }
 
 interface StartUiServerOptions extends UiServerOptions {
@@ -360,6 +362,7 @@ export function createUiApp(options: UiServerOptions = {}): Hono {
     botChatResponder: options.botChatResponder,
     botProjectionFault: options.botProjectionFault,
     botRouterEnabled: options.botRouterEnabled,
+    a2aEnabled: options.a2aEnabled,
     configPath: options.configPath,
     credentialsPath: options.credentialsPath,
     modelCatalogCachePath: options.modelCatalogCachePath,

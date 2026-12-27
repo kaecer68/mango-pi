@@ -55,6 +55,7 @@ export type HarnessProposalKind =
   | "install_skill"
   | "update_assistant_model"
   | "update_role_model_binding"
+  | "dispatch_a2a_task"
   | "revise_asset"
   | "regenerate_asset"
   | "create_asset_variant"
@@ -70,6 +71,7 @@ export const HARNESS_PROPOSAL_KINDS: readonly HarnessProposalKind[] = [
   "install_skill",
   "update_assistant_model",
   "update_role_model_binding",
+  "dispatch_a2a_task",
   "revise_asset",
   "regenerate_asset",
   "create_asset_variant",
@@ -291,10 +293,21 @@ export function resolveAllowedProposalKinds(input: {
   campaignId?: string | null;
   assetResolved?: boolean;
   writeTargetResolved?: boolean;
+  actorClass?: "orchestrator" | "role" | "workspace" | "workspace-assistant" | "legacy_workspace";
+  a2aEnabled?: boolean;
 }): HarnessProposalKind[] {
   const { page, stageId, roleId, mode, roleIsChecker } = input;
   const campaignId = input.campaignId ?? null;
   const configKinds: HarnessProposalKind[] = [];
+  if (input.actorClass === "orchestrator") {
+    return input.a2aEnabled === true &&
+      (page === "home" || page === "workflow") &&
+      mode === "collab" &&
+      roleId === null &&
+      !roleIsChecker
+      ? ["dispatch_a2a_task"]
+      : [];
+  }
   if (page === "setup") configKinds.push("update_assistant_model");
   if (page === "team" && roleId) configKinds.push("update_role_model_binding");
   if (roleIsChecker) return configKinds;
@@ -361,6 +374,8 @@ export interface ResolveScopeOptions {
   roleIsChecker?: boolean;
   /** config 預設 model alias（mkt.config defaults.model_alias）。 */
   configDefaultModelAlias?: string | null;
+  actorClass?: "orchestrator" | "role" | "workspace" | "workspace-assistant" | "legacy_workspace";
+  a2aEnabled?: boolean;
 }
 
 /**
@@ -557,6 +572,8 @@ export function resolveHarnessScope(
     campaignId,
     assetResolved: assetFact !== null,
     writeTargetResolved: Boolean(writeTarget),
+    ...(options.actorClass ? { actorClass: options.actorClass } : {}),
+    ...(options.a2aEnabled !== undefined ? { a2aEnabled: options.a2aEnabled } : {}),
   });
   const advisoryOnly = allowedProposalKinds.length === 0;
 

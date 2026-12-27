@@ -150,6 +150,9 @@ export function confirmBotProposal(
     params.tenantId,
     params.botId,
   );
+  if (row.kind === "dispatch_a2a_task" && params.a2aExtension === undefined) {
+    throw new BotProposalError(409, "A2A_CONFIRM_REQUIRED", "A2A 提案需要完整的 extension digest 才能確認。");
+  }
   if (row.status === "pending") {
     if (row.expires_at < now) {
       markBotProposalExpiredByTimeout(db, { proposalId: row.proposal_id, now });

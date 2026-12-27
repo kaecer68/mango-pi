@@ -55,4 +55,5 @@ export interface ApiDeps {
    * responder read path；未設定時讀環境變數 MANGO_BOT_ROUTER=1。
    */
   botRouterEnabled?: boolean;
+  a2aEnabled?: boolean;
 }

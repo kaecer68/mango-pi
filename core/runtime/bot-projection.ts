@@ -515,7 +515,10 @@ export function deriveSingletonBase(kind: "orchestrator" | "workspace-assistant"
     profiles: ["general-advisory"],
     prompt_modules: ["base-assistant", "scope-boundary"],
     skills: [],
-    capabilities: { tools: [], proposal_kinds: [] },
+    capabilities: {
+      tools: [],
+      proposal_kinds: kind === "orchestrator" ? ["dispatch_a2a_task"] : [],
+    },
     a2a: {
       inbox: { allow: kind === "orchestrator" ? roleIds : [ORCHESTRATOR_BOT_ID], max_hops: 2 },
       outbox: { allow: kind === "orchestrator" ? roleIds : [ORCHESTRATOR_BOT_ID] },
