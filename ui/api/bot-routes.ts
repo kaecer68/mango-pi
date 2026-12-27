@@ -70,7 +70,8 @@ import {
   requireTenantDir,
 } from "./utils";
 import { requireBotId } from "../../core/runtime/bot-id";
-import { isBotRouterEnabled } from "../../shared/feature-flags";
+import { isBotRouterEnabled, isA2AEnabled } from "../../shared/feature-flags";
+import { buildA2AExtensionFromProposalRow } from "../../core/runtime/a2a-digest";
 import {
   assertBotStoreWriteAllowed,
   isBotCutoverActive,
@@ -81,6 +82,7 @@ import { BotStoreWriteError, writeTenantBotStoreModel } from "../../core/runtime
 import { withDeploymentLockAsync, ProcessLockBusyError } from "../../core/runtime/bot-cutover-lock";
 import {
   buildBotAwareCapabilities,
+  buildDurableDispatchExtension,
   buildDurableProposalExecutionSnapshot,
   executeDurableBotProposal,
 } from "./harness-v2-routes";
@@ -1013,7 +1015,37 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
     const db = CatalogDb.open(tenantDir);
     try {
       try {
-        const row = confirmBotProposal(db.db, { proposalId, tenantId: tenant, botId, confirmedBy });
+        const existing = getBotProposalById(db.db, proposalId);
+        if (!existing || existing.tenant_id !== tenant || existing.bot_id !== botId) {
+          throw apiError(404, "找不到 proposal", "PROPOSAL_NOT_FOUND");
+        }
+        let a2aExtension: unknown = undefined;
+        let grantor:
+          | { scopeJson: string; routeFingerprint?: string | null; grantCount: number }
+          | undefined;
+        if (existing.kind === "dispatch_a2a_task") {
+          if (!isA2AEnabled(deps)) {
+            throw apiError(409, "A2A 尚未啟用", "A2A_DISABLED");
+          }
+          const extension = buildA2AExtensionFromProposalRow(existing);
+          if (!extension.ok) {
+            throw apiError(409, extension.issue.message, extension.issue.code);
+          }
+          a2aExtension = extension.value;
+          grantor = {
+            scopeJson: existing.source_scope_json,
+            routeFingerprint: existing.route_fingerprint,
+            grantCount: 1,
+          };
+        }
+        const row = confirmBotProposal(db.db, {
+          proposalId,
+          tenantId: tenant,
+          botId,
+          confirmedBy,
+          ...(a2aExtension !== undefined ? { a2aExtension } : {}),
+          ...(grantor ? { grantor } : {}),
+        });
         insertBotAuditLog(db.db, {
           tenant_id: tenant,
           bot_id: botId,
@@ -1131,10 +1163,15 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
           if (!row || row.tenant_id !== tenant || row.bot_id !== botId) {
             throw apiError(404, "找不到 proposal", "PROPOSAL_NOT_FOUND");
           }
+          if (row.kind === "dispatch_a2a_task" && !isA2AEnabled(deps)) {
+            throw apiError(409, "A2A 尚未啟用", "A2A_DISABLED");
+          }
           const snapshot = buildDurableProposalExecutionSnapshot(deps, row);
           if (!snapshot) {
             throw apiError(409, "目前 bot 或模型設定已改變，請重新產生提案。", "PROPOSAL_STALE");
           }
+          const a2aExtension =
+            row.kind === "dispatch_a2a_task" ? buildDurableDispatchExtension(deps, row) : undefined;
           try {
             const result = await applyBotProposal(db.db, {
               proposalId,
@@ -1145,6 +1182,7 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
               attemptId: `att_${crypto.randomUUID()}`,
               leaseOwner: `proposal-api:${process.pid}`,
               leaseExpiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
+              ...(a2aExtension !== undefined ? { a2aExtension } : {}),
               handler: async (proposal) => executeDurableBotProposal(deps, proposal),
             });
             if (result.applied) {

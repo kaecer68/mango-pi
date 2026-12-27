@@ -6,7 +6,14 @@
  */
 import { canonicalJson } from "./assistant-harness-router";
 import { sha256Text } from "./yaml-guard";
-import type { A2AArtifactGrant, A2ADispatchPayload } from "../../shared/a2a-types";
+import { validateA2ADispatchPayload } from "./a2a-contracts";
+import type { BotProposalRow } from "../db/bot-db";
+import type {
+  A2AArtifactGrant,
+  A2AContractResult,
+  A2ADispatchPayload,
+  A2ARecipientSnapshot,
+} from "../../shared/a2a-types";
 
 function canonicalGrants(grants: A2AArtifactGrant[]): A2AArtifactGrant[] {
   const normalized = grants
@@ -113,5 +120,98 @@ export function buildA2AExtensionMaterial(input: A2AExtensionMaterialInput): A2A
     artifact_grants: canonicalGrants([...input.artifact_grants]),
     write_target: input.write_target ?? null,
     parent_task_id: input.parent_task_id ?? null,
+  };
+}
+
+
+export interface A2AExtensionRowOverrides {
+  /** Apply 時以當下 recipient 狀態重建，用於偵測 recipient snapshot 漂移。 */
+  recipient?: A2ARecipientSnapshot;
+  hop?: number;
+}
+
+/** 由 durable dispatch proposal row 重建 A2A extension material；缺任何 snapshot 欄位一律 fail closed。 */
+export function buildA2AExtensionFromProposalRow(
+  row: BotProposalRow,
+  overrides: A2AExtensionRowOverrides = {},
+): A2AContractResult<A2AExtensionMaterial> {
+  if (row.kind !== "dispatch_a2a_task") {
+    return { ok: false, issue: { code: "A2A_INVALID_PROPOSAL", message: "proposal 不是 dispatch_a2a_task" } };
+  }
+  let payloadRaw: unknown;
+  try {
+    payloadRaw = JSON.parse(row.payload_json) as unknown;
+  } catch {
+    return { ok: false, issue: { code: "A2A_INVALID_BODY", message: "dispatch payload 不是合法 JSON" } };
+  }
+  const parsed = validateA2ADispatchPayload(payloadRaw);
+  if (!parsed.ok) return parsed;
+  const payload = parsed.value;
+  const recipient = overrides.recipient ?? {
+    to_bot_id: row.to_bot_id ?? "",
+    to_bot_digest: row.to_bot_digest ?? "",
+    to_resolved_model_digest: row.to_resolved_model_digest ?? "",
+    recipient_route_fingerprint: row.recipient_route_fingerprint ?? "",
+    recipient_policy_digest: row.recipient_policy_digest ?? "",
+    recipient_role_execution_context_digest: row.recipient_role_execution_context_digest ?? "",
+    recipient_profile_id: row.recipient_profile_id ?? "",
+    recipient_profile_revision: row.recipient_profile_revision ?? 0,
+  };
+  if (
+    !row.bot_id ||
+    !row.effective_bot_digest ||
+    !row.resolved_model_digest ||
+    !row.route_fingerprint ||
+    !row.policy_digest ||
+    !row.role_execution_context_digest
+  ) {
+    return { ok: false, issue: { code: "A2A_SNAPSHOT_MISSING", message: "proposal 缺少 sender snapshot" } };
+  }
+  if (
+    !recipient.to_bot_id ||
+    !recipient.to_bot_digest ||
+    !recipient.to_resolved_model_digest ||
+    !recipient.recipient_route_fingerprint ||
+    !recipient.recipient_policy_digest ||
+    !recipient.recipient_role_execution_context_digest ||
+    !recipient.recipient_profile_id ||
+    !Number.isInteger(recipient.recipient_profile_revision) ||
+    recipient.recipient_profile_revision < 1
+  ) {
+    return { ok: false, issue: { code: "A2A_RECIPIENT_SNAPSHOT_MISSING", message: "proposal 缺少 recipient snapshot" } };
+  }
+  if (recipient.to_bot_id !== payload.to_bot_id) {
+    return { ok: false, issue: { code: "A2A_RECIPIENT_MISMATCH", message: "recipient snapshot 與 payload 不一致" } };
+  }
+  return {
+    ok: true,
+    value: buildA2AExtensionMaterial({
+      from_bot_id: row.bot_id,
+      from_bot_digest: row.effective_bot_digest,
+      from_resolved_model_digest: row.resolved_model_digest,
+      sender_route_fingerprint: row.route_fingerprint,
+      sender_policy_digest: row.policy_digest,
+      sender_role_execution_context_digest: row.role_execution_context_digest,
+      to_bot_id: recipient.to_bot_id,
+      to_bot_digest: recipient.to_bot_digest,
+      to_resolved_model_digest: recipient.to_resolved_model_digest,
+      recipient_route_fingerprint: recipient.recipient_route_fingerprint,
+      recipient_policy_digest: recipient.recipient_policy_digest,
+      recipient_role_execution_context_digest: recipient.recipient_role_execution_context_digest,
+      recipient_profile_id: recipient.recipient_profile_id,
+      recipient_profile_revision: recipient.recipient_profile_revision,
+      source_scope: payload.source_scope,
+      write_target: payload.write_target ?? null,
+      handoff_brief: payload.handoff_brief,
+      requested_tools: payload.requested_tools,
+      requested_proposal_kinds: payload.requested_proposal_kinds,
+      output_contract: payload.output_contract,
+      artifact_grants: payload.artifact_grants,
+      purpose: payload.purpose,
+      budget: payload.budget,
+      ttl_sec: payload.ttl_sec,
+      parent_task_id: payload.parent_task_id ?? null,
+      hop: overrides.hop ?? 1,
+    }),
   };
 }

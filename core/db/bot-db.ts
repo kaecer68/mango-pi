@@ -2115,6 +2115,27 @@ export function completeBotProposalApply(
   return Number(info.changes) > 0;
 }
 
+export function linkBotProposalA2ATask(
+  db: DatabaseSync,
+  params: {
+    proposalId: string;
+    tenantId: string;
+    taskId: string;
+    now?: string;
+  },
+): boolean {
+  const now = params.now ?? new Date().toISOString();
+  const info = db
+    .prepare(
+      `UPDATE bot_proposals
+       SET a2a_task_id = ?, updated_at = ?
+       WHERE proposal_id = ? AND tenant_id = ? AND status = 'applying'
+         AND (a2a_task_id IS NULL OR a2a_task_id = ?)`,
+    )
+    .run(params.taskId, now, params.proposalId, params.tenantId, params.taskId);
+  return Number(info.changes) > 0;
+}
+
 export function failBotProposalApply(
   db: DatabaseSync,
   params: {
