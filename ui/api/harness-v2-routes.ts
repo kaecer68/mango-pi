@@ -61,7 +61,13 @@ import { resolveBotModel } from "../../core/runtime/bot-model";
 import { computePolicyDigest, computeRoleExecutionContextDigest } from "../../core/runtime/bot-digest";
 import { canonicalJson } from "../../core/runtime/assistant-harness-router";
 import { getBotProposalById, insertBotProposal, markBotProposalStale, type BotProposalRow } from "../../core/db/bot-db";
-import { computeBotProposalConfirmationDigest, type BotProposalExecutionSnapshot } from "../../core/runtime/bot-proposals";
+import {
+  applyBotProposal,
+  BotProposalError,
+  BotProposalNeedsReconcileError,
+  computeBotProposalConfirmationDigest,
+  type BotProposalExecutionSnapshot,
+} from "../../core/runtime/bot-proposals";
 import { isBotRouterEnabled } from "../../shared/feature-flags";
 import type { BotModelResolution } from "../../shared/bot-types";
 import {
@@ -3270,6 +3276,7 @@ async function runFlagOnHarnessChatRequest(
     assertScopeMatchesSource(scope, sourceScope);
     let earlyResponse: ReturnType<typeof c.json> | null = null;
     let pendingRef: PendingProposal | null = null;
+    let durableApply: { row: BotProposalRow; snapshot: BotProposalExecutionSnapshot } | null = null;
     const execHolder: { promise: Promise<{ result: Record<string, unknown> }> | null } = { promise: null };
     const runApplyLocked = (): void => {
     const cutoverRead = readBotCutoverState(deps.tenantsRoot);
@@ -3468,6 +3475,7 @@ async function runFlagOnHarnessChatRequest(
         }
         throw apiError(409, "提案確認後設定已改變，請重新產生提案。", "PROPOSAL_STALE");
       }
+      durableApply = { row: durableRow, snapshot };
     }
     if (isBotCutoverWriteFrozen(deps.tenantsRoot)) {
       throw apiError(
@@ -3476,7 +3484,59 @@ async function runFlagOnHarnessChatRequest(
         "CUTOVER_FROZEN",
       );
     }
-    execHolder.promise = executeProposal(deps, { ...pending, target }, scope.tenant);
+    if (durableApply) {
+      const { row: rowForApply, snapshot } = durableApply;
+      const operator = operatorForDurable();
+      execHolder.promise = (async () => {
+        const db = CatalogDb.open(durableTenantDir);
+        try {
+          const applied = await applyBotProposal(db.db, {
+            proposalId: rowForApply.proposal_id,
+            tenantId: scope.tenant,
+            botId: rowForApply.bot_id,
+            operator,
+            execution: snapshot,
+            attemptId: `att_${crypto.randomUUID()}`,
+            leaseOwner: `legacy-apply:${process.pid}`,
+            leaseExpiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
+            handler: async () => {
+              if (isBotCutoverWriteFrozen(deps.tenantsRoot)) {
+                throw apiError(
+                  409,
+                  "bot authority cutover 進行中（preparing／reversing）：全域停寫，暫停套用 proposal。",
+                  "CUTOVER_FROZEN",
+                );
+              }
+              const executed = await executeProposal(deps, { ...pending, target }, scope.tenant);
+              return executed.result;
+            },
+          });
+          let rowResult: Record<string, unknown> = {};
+          try {
+            const parsed = applied.proposal.result_json ? JSON.parse(applied.proposal.result_json) : {};
+            if (isPlainObject(parsed)) rowResult = parsed;
+          } catch {
+            rowResult = {};
+          }
+          if (!applied.applied && applied.already_applied) {
+            rowResult = { ...rowResult, already_applied: true };
+          }
+          return { result: rowResult };
+        } catch (error) {
+          if (error instanceof BotProposalError) {
+            throw apiError(error.status, error.message, error.code);
+          }
+          if (error instanceof BotProposalNeedsReconcileError) {
+            throw apiError(409, error.message, error.code);
+          }
+          throw error;
+        } finally {
+          db.close();
+        }
+      })();
+    } else {
+      execHolder.promise = executeProposal(deps, { ...pending, target }, scope.tenant);
+    }
     };
     try {
       withDeploymentLock(deps.tenantsRoot, runApplyLocked, { waitMs: 5_000 });
