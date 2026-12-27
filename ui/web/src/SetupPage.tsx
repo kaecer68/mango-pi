@@ -32,9 +32,9 @@ type SetupTab = "storage" | "models" | "harness" | "isolation" | "ledger";
 const TABS: Array<{ id: SetupTab; label: string }> = [
   { id: "storage", label: "儲存與備份" },
   { id: "models", label: "模型與供應商" },
-  { id: "harness", label: "Pi 底座裝配" },
-  { id: "isolation", label: "客戶隔離與熔斷" },
-  { id: "ledger", label: "費用帳本" },
+  { id: "harness", label: "AI 引擎設定" },
+  { id: "isolation", label: "客戶限制" },
+  { id: "ledger", label: "用量與花費" },
 ];
 
 function parseSetupQuery(): { tab: SetupTab; focusAssistant: boolean } {
@@ -68,11 +68,11 @@ const THINKING_OPTIONS = [
 ];
 
 const HARNESS_LAYER_LABELS: Record<string, string> = {
-  core: "Core（不可關閉）",
-  context: "Context（情境與記憶）",
-  gates: "Gates（品檢與閘門）",
-  tools: "Tools（工具鏈）",
-  resilience: "Resilience（韌性）",
+  core: "核心（固定開啟）",
+  context: "情境與記憶",
+  gates: "品檢與檢查",
+  tools: "工具",
+  resilience: "韌性",
 };
 
 function defaultHarnessParams(): HarnessParams {
@@ -269,7 +269,7 @@ export function SetupPage() {
 
   const handleProviderFailure = async (caught: unknown): Promise<void> => {
     if (caught instanceof ApiError && caught.status === 409) {
-      setProviderConflict("設定已被其他操作修改（409 樂觀鎖衝突）；已重新載入最新設定，請再次確認後儲存。");
+      setProviderConflict("設定已在其他頁面被修改，已重新載入；請確認後再儲存。");
       setProviderError(null);
       await loadProviderCenter();
       return;
@@ -513,7 +513,7 @@ export function SetupPage() {
       setSlotsNotice("已儲存全域模型範本與生圖引擎綁定");
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 409) {
-        setProviderConflict("全域模型範本已被其他操作修改（409 樂觀鎖衝突）；已重新載入最新設定。");
+        setProviderConflict("設定已在其他頁面被修改，已重新載入。");
         await loadProviderCenter();
       } else {
         setSlotsError(caught instanceof Error ? caught.message : String(caught));
@@ -558,7 +558,7 @@ export function SetupPage() {
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 409) {
         setAssistantConflict(
-          "AI 工作區助理模型已被其他操作修改（409 樂觀鎖衝突）；已重新載入最新設定。",
+          "AI 工作區助理模型已在其他頁面被修改，已重新載入最新設定。",
         );
         await loadProviderCenter();
       } else {
@@ -662,10 +662,10 @@ export function SetupPage() {
         ...(expected ? { expected_sha256: expected } : {}),
       });
       applyHarnessSnapshot(res.snapshot);
-      setHarnessNotice("已儲存 Pi 底座裝配");
+      setHarnessNotice("已儲存 AI 引擎設定");
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 409) {
-        setHarnessConflict("底座設定已被其他操作修改（409 樂觀鎖衝突）；已重新載入最新設定。");
+        setHarnessConflict("設定已在其他頁面被修改，已重新載入最新設定。");
         await loadHarness();
       } else {
         setHarnessError(caught instanceof Error ? caught.message : String(caught));
@@ -700,7 +700,7 @@ export function SetupPage() {
       setHarnessNotice("已恢復上層預設底座設定");
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 409) {
-        setHarnessConflict("底座設定已被其他操作修改（409 樂觀鎖衝突）；已重新載入最新設定。");
+        setHarnessConflict("設定已在其他頁面被修改，已重新載入最新設定。");
         await loadHarness();
       } else {
         setHarnessError(caught instanceof Error ? caught.message : String(caught));
@@ -790,7 +790,7 @@ export function SetupPage() {
     try {
       const res = await api.createBackup({
         ...(selectedTenantId ? { tenant: selectedTenantId } : {}),
-        note: backupNote.trim() || "手動快照備份",
+        note: backupNote.trim() || "手動備份",
       });
       setBackupNote("");
       setStorageNotice(`已建立備份：${res.backup.id}`);
@@ -847,7 +847,7 @@ export function SetupPage() {
   return (
     <div className="stack">
       <div className="page-bar">
-        <h1>Setup（全域與客戶系統設定）</h1>
+        <h1>系統設定</h1>
         {tab !== "models" && (
           <button
             type="button"
@@ -882,18 +882,18 @@ export function SetupPage() {
       {tab === "storage" && (
         <div className="card stack">
           <div className="between">
-            <h2>客戶資料儲存與快照備份</h2>
+            <h2>資料與備份</h2>
             <span className={`pill ${storageExists ? "pill-green" : "pill-amber"}`}>
               {storageExists ? "目錄存在" : "目錄尚未存在"}
             </span>
           </div>
           <div className="field">
-            <label>客戶資料儲存目錄（tenantsRoot）</label>
+            <label>客戶資料儲存位置</label>
             <div className="field-row">
               <input type="text" value={storageRoot} onChange={(e) => setStorageRoot(e.target.value)} aria-label="客戶資料儲存目錄" />
               <button type="button" className="btn btn-grad btn-sm" onClick={() => void saveStorage()}>儲存路徑</button>
             </div>
-            <span className="tiny">禁止包含 .. 路徑穿越或指向 symlink；儲存後即時套用於 API 與執行器。</span>
+            <span className="tiny">請輸入有效資料夾路徑；儲存後立即生效。</span>
           </div>
           {storageError && <div className="banner banner-red"><span>{storageError}</span></div>}
           {storageNotice && <div className="banner banner-green"><span>{storageNotice}</span></div>}
@@ -901,7 +901,7 @@ export function SetupPage() {
           <div className="field">
             <label>備份備註</label>
             <div className="field-row">
-              <input type="text" value={backupNote} onChange={(e) => setBackupNote(e.target.value)} placeholder="例如：上線前快照" aria-label="備份備註" />
+              <input type="text" value={backupNote} onChange={(e) => setBackupNote(e.target.value)} placeholder="例如：上線前備份" aria-label="備份備註" />
               <button type="button" className="btn btn-grad btn-sm" onClick={() => void createBackup()} disabled={backupBusy}>
                 {backupBusy ? "備份中…" : "立即建立備份"}
               </button>
@@ -909,7 +909,7 @@ export function SetupPage() {
           </div>
 
           <div className="stack-sm">
-            <div className="block-tag">可用快照（{backups.length}）</div>
+            <div className="block-tag">備份紀錄（{backups.length}）</div>
             {backups.map((bk) => (
               <div className="check-row" key={bk.id}>
                 <div>
@@ -923,7 +923,7 @@ export function SetupPage() {
                 </button>
               </div>
             ))}
-            {backups.length === 0 && <div className="sub">尚未建立任何快照。</div>}
+            {backups.length === 0 && <div className="sub">尚未建立備份。</div>}
           </div>
         </div>
       )}
@@ -942,15 +942,15 @@ export function SetupPage() {
           {harnessNotice && <div className="banner banner-green"><span>{harnessNotice}</span></div>}
           {harnessConflict && <div className="banner banner-amber"><span>{harnessConflict}</span></div>}
           {harnessLoading && !harnessSnapshot && (
-            <div className="card sub">正在載入 Pi 底座裝配…</div>
+            <div className="card sub">正在載入 AI 引擎設定…</div>
           )}
-          {!selectedTenantId && <div className="card sub">請先選擇客戶後再裝配 Pi 底座。</div>}
+          {!selectedTenantId && <div className="card sub">請先選擇客戶後再調整 AI 引擎設定。</div>}
           {harnessSnapshot && (
             <>
               <div className="card stack">
                 <div className="between">
                   <div>
-                    <h2>Pi 底座裝配</h2>
+                    <h2>AI 引擎設定</h2>
                     <div className="tiny">
                       目前生效：<strong>{harnessSnapshot.effective.preset_name}</strong>
                       （{harnessSnapshot.effective.preset_id}） ｜ 繼承來源：
@@ -964,7 +964,7 @@ export function SetupPage() {
                   </button>
                 </div>
                 <div className="banner banner-amber">
-                  <span>安全硬邊界：Core 層 4 個能力（pi_agent_core／sandbox_fs／contract_validator／reviewer_tool_lock）為 immutable，禁止關閉；違反或依賴矛盾會被 API 以 400 拒絕。</span>
+                  <span>核心安全能力已固定開啟，無法關閉。</span>
                 </div>
                 <div className="row">
                   <span className="tiny">作用範圍</span>
@@ -990,7 +990,7 @@ export function SetupPage() {
               <div className="card stack">
                 <div className="between">
                   <h3>一鍵底座範本（{harnessSnapshot.presets.length}）</h3>
-                  <span className="tiny">點擊範本只會套入草稿，需按下方「儲存裝配」才會落盤</span>
+                  <span className="tiny">選擇範本後，請按下方「儲存設定」生效。</span>
                 </div>
                 {harnessPresetNotice && (
                   <div className="banner banner-green"><span>{harnessPresetNotice}</span></div>
@@ -1018,7 +1018,12 @@ export function SetupPage() {
                       </div>
                       <div className="tiny">{preset.description}</div>
                       <div className="tiny">
-                        VLM 門檻 {preset.params.vlm_min_score} 分／{preset.params.vlm_mode} ｜ 自動修訂 {preset.params.max_auto_revisions} 次 ｜ 風險 {preset.params.default_risk_appetite}
+                        視覺品檢門檻 {preset.params.vlm_min_score} 分 ｜ 自動修訂 {preset.params.max_auto_revisions} 次 ｜ 風格風險
+                        {preset.params.default_risk_appetite === "safe"
+                          ? "保守"
+                          : preset.params.default_risk_appetite === "wild"
+                            ? "破格"
+                            : "進取"}
                       </div>
                     </button>
                   ))}
@@ -1026,7 +1031,7 @@ export function SetupPage() {
               </div>
 
               <div className="card stack">
-                <h3>5 層可插拔能力裝配矩陣</h3>
+                <h3>能力設定</h3>
                 {(["core", "context", "gates", "tools", "resilience"] as const).map((layer) => (
                   <div className="stack-sm" key={layer}>
                     <div className="block-tag">{HARNESS_LAYER_LABELS[layer] ?? layer}</div>
@@ -1039,14 +1044,10 @@ export function SetupPage() {
                             <div>
                               <div className="row">
                                 <strong>{cap.name}</strong>
-                                <span className="tiny inline-code">{cap.id}</span>
-                                {cap.immutable && <span className="pill">🔒 不可關閉</span>}
+                                {cap.immutable && <span className="pill">🔒 固定開啟</span>}
                               </div>
                               <div className="tiny">{cap.description}</div>
-                              <div className="tiny">
-                                成本影響：{cap.cost_hint}
-                                {cap.depends_on.length > 0 ? ` ｜ 相依：${cap.depends_on.join(" / ")}` : ""}
-                              </div>
+                              {cap.cost_hint && <div className="tiny">成本：{cap.cost_hint}</div>}
                             </div>
                             <button
                               type="button"
@@ -1067,7 +1068,7 @@ export function SetupPage() {
                 <h3>進階參數</h3>
                 <div className="grid-2">
                   <div className="field">
-                    <label>VLM 最低合格分數（0–100）</label>
+                    <label>視覺品檢最低分數（0–100）</label>
                     <input
                       type="number"
                       min={0}
@@ -1077,17 +1078,17 @@ export function SetupPage() {
                     />
                   </div>
                   <div className="field">
-                    <label>VLM 模式</label>
+                    <label>視覺品檢模式</label>
                     <select
                       value={harnessParams.vlm_mode}
                       onChange={(e) => updateHarnessParam("vlm_mode", e.target.value)}
                     >
-                      <option value="blocking">blocking（阻擋型）</option>
-                      <option value="warn_only">warn_only（僅警示）</option>
+                      <option value="blocking">不合格就阻擋</option>
+                      <option value="warn_only">只提醒</option>
                     </select>
                   </div>
                   <div className="field">
-                    <label>自動退回上限（max_auto_revisions）</label>
+                    <label>自動修訂次數上限</label>
                     <input
                       type="number"
                       min={0}
@@ -1096,18 +1097,18 @@ export function SetupPage() {
                     />
                   </div>
                   <div className="field">
-                    <label>預設風險胃納</label>
+                    <label>預設風格風險</label>
                     <select
                       value={harnessParams.default_risk_appetite}
                       onChange={(e) => updateHarnessParam("default_risk_appetite", e.target.value)}
                     >
-                      <option value="safe">safe（保守）</option>
-                      <option value="bold">bold（進取）</option>
-                      <option value="wild">wild（破格）</option>
+                      <option value="safe">保守</option>
+                      <option value="bold">進取</option>
+                      <option value="wild">破格</option>
                     </select>
                   </div>
                   <div className="field">
-                    <label>單步回合上限覆寫（留空使用預設）</label>
+                    <label>最多回合數（選填）</label>
                     <input
                       type="number"
                       min={1}
@@ -1122,7 +1123,7 @@ export function SetupPage() {
                     />
                   </div>
                   <div className="field">
-                    <label>單步費用上限覆寫 USD（留空使用預設）</label>
+                    <label>單次費用上限（USD，選填）</label>
                     <input
                       type="number"
                       min={0}
@@ -1147,7 +1148,7 @@ export function SetupPage() {
                   onClick={() => void saveHarness()}
                   disabled={harnessBusy}
                 >
-                  {harnessBusy ? "儲存中…" : "儲存裝配"}
+                  {harnessBusy ? "儲存中…" : "儲存設定"}
                 </button>
                 <button
                   type="button"
@@ -1187,9 +1188,9 @@ export function SetupPage() {
                   {tenant.compliance_level || "standard"}
                 </div>
                 <div className="ammo-box">
-                  <strong>預算熔斷</strong>
+                  <strong>用量上限</strong>
                   {tenant.default_budget
-                    ? `max_turns ${String(tenant.default_budget.max_turns ?? "—")} ｜ max_cost ${String(tenant.default_budget.max_cost_usd ?? "—")} USD`
+                    ? `最多 ${String(tenant.default_budget.max_turns ?? "—")} 回合 ｜ 最高 $${String(tenant.default_budget.max_cost_usd ?? "—")} USD`
                     : "使用系統預設"}
                 </div>
               </div>
@@ -1210,15 +1211,15 @@ export function SetupPage() {
               <span className="kpi-val">{formatUsd(totalUsage.cost)}</span>
             </div>
             <div className="kpi">
-              <span className="kpi-label">Input tokens</span>
+              <span className="kpi-label">輸入用量</span>
               <span className="kpi-val">{formatNumber(totalUsage.input)}</span>
             </div>
             <div className="kpi">
-              <span className="kpi-label">Output tokens</span>
+              <span className="kpi-label">輸出用量</span>
               <span className="kpi-val">{formatNumber(totalUsage.output)}</span>
             </div>
             <div className="kpi">
-              <span className="kpi-label">Media units</span>
+              <span className="kpi-label">圖片用量</span>
               <span className="kpi-val">{formatNumber(totalUsage.media)}</span>
             </div>
           </div>
@@ -1233,16 +1234,16 @@ export function SetupPage() {
                   <span className="pill">{formatUsd(usage?.estimated_usd ?? 0)}</span>
                 </div>
                 {roleEntries.length === 0 ? (
-                  <div className="sub">尚無 usage_ledger 明細。</div>
+                  <div className="sub">尚無使用紀錄。</div>
                 ) : (
                   <table className="hist-table">
                     <thead>
                       <tr>
                         <th>角色</th>
-                        <th>Calls</th>
-                        <th>Input</th>
-                        <th>Output</th>
-                        <th>Media</th>
+                        <th>次數</th>
+                        <th>輸入</th>
+                        <th>輸出</th>
+                        <th>圖片</th>
                         <th>估算花費</th>
                       </tr>
                     </thead>

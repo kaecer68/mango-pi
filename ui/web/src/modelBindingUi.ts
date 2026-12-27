@@ -32,13 +32,13 @@ export const ALLOWED_THINKING_VALUES = [
 export type ThinkingValue = (typeof ALLOWED_THINKING_VALUES)[number];
 
 export const THINKING_OPTIONS: ReadonlyArray<{ value: ThinkingValue | ""; label: string }> = [
-  { value: "", label: "未指定（供應商預設）" },
-  { value: "off", label: "關閉（off）" },
-  { value: "minimal", label: "最低（minimal）" },
-  { value: "low", label: "低（low）" },
-  { value: "medium", label: "中（medium）" },
-  { value: "high", label: "高（high）" },
-  { value: "xhigh", label: "最高（xhigh）" },
+  { value: "", label: "未指定（使用模型預設）" },
+  { value: "off", label: "關閉" },
+  { value: "minimal", label: "最低" },
+  { value: "low", label: "低" },
+  { value: "medium", label: "中" },
+  { value: "high", label: "高" },
+  { value: "xhigh", label: "最高" },
 ];
 
 export function isAllowedThinking(value: unknown): value is ThinkingValue {
@@ -310,23 +310,23 @@ export function validateModelBindingForSave(
     return "請選擇要使用的供應商與模型。";
   }
   if (binding.thinking !== undefined && !isAllowedThinking(binding.thinking)) {
-    return `thinking 值不合法：${String(binding.thinking)}`;
+    return "推理程度設定不正確。";
   }
   if (
     binding.max_tokens !== undefined &&
     (!Number.isInteger(binding.max_tokens) || binding.max_tokens <= 0)
   ) {
-    return "max_tokens 必須是正整數。";
+    return "回覆長度上限必須是正整數。";
   }
   const required = [...new Set(requiredCapabilities ?? [])].filter(Boolean);
   if (required.length === 0) return null;
   const option = findModelOption(options, binding);
   if (!option) {
-    return `目前綁定的模型（${binding.provider}/${binding.model}）不在已啟用模型清單中，無法確認必要能力：${describeCapabilities(required)}。請改用具備此能力的已啟用模型。`;
+    return "目前選的模型已不在此角色的可用清單中，請重新選擇模型。";
   }
   const missing = requiredMissingCapabilities(option, required);
   if (missing.length > 0) {
-    return `目前模型缺少必要能力：${describeCapabilities(missing)}。請改用具備此能力的模型。`;
+    return `目前模型不符合此角色的需求（${describeCapabilities(missing)}），請改選其他模型。`;
   }
   return null;
 }

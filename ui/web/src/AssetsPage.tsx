@@ -6,7 +6,7 @@ import { api } from "./api";
 import { useWorkspace } from "./WorkspaceContext";
 import { useRouter } from "./router";
 import { roleLabel } from "./roleMeta";
-import { formatDate, formatUsd } from "./stageMeta";
+import { formatDate, formatUsd, stageMeta } from "./stageMeta";
 import { collectUnboundVisualAssets } from "./assetTree";
 import { AssetGenerationPanel } from "./components/AssetGenerationPanel";
 
@@ -40,6 +40,32 @@ const CARRIER_LABELS: Record<string, string> = {
   short_video_script: "短影音口播",
   carousel_script: "輪播腳本",
 };
+
+
+const ASSET_TYPE_LABELS: Record<string, string> = {
+  poster: "海報",
+  social_graphic: "社群圖卡",
+  blog_illustration: "文章配圖",
+  product_mockup: "產品示意",
+  comic_4panel: "四格漫畫",
+  video: "影片",
+};
+
+const ASSET_STATUS_LABELS: Record<string, string> = {
+  approved: "已核准",
+  rejected: "已退回",
+  pending: "待審",
+};
+
+function assetTypeLabel(value: unknown): string {
+  const key = String(value ?? "");
+  return ASSET_TYPE_LABELS[key] ?? (key || "圖片");
+}
+
+function assetStatusLabel(value: unknown): string {
+  const key = String(value ?? "");
+  return ASSET_STATUS_LABELS[key] ?? (key || "待審");
+}
 
 const SPICE_LABELS: Record<string, string> = {
   safe: "穩健 Safe",
@@ -283,7 +309,7 @@ export function AssetsPage() {
         className={`tab-btn ${view === "tree" ? "active" : ""}`}
         onClick={() => setView("tree")}
       >
-        資產血緣樹（Story Master Tree）
+        素材來源
       </button>
     </div>
   );
@@ -295,11 +321,11 @@ export function AssetsPage() {
           <h1>{selectedRole ? `Assets ・ ${roleLabel(selectedRole)}` : "Assets"}</h1>
           <div className="row">
             {viewToggle}
-            <span className="tiny">故事母本 → 派生文案 → 視覺成品</span>
+            <span className="tiny">故事母本 → 文案 → 視覺成品</span>
           </div>
         </div>
         {treeError && <div className="banner banner-red"><span>{treeError}</span></div>}
-        {treeLoading && !tree && <div className="card sub">正在載入資產血緣樹…</div>}
+        {treeLoading && !tree && <div className="card sub">正在載入素材來源…</div>}
         <div className="between">
           <div className="tabs" style={{ margin: 0 }}>
             {CARRIER_OPTIONS.map((kind) => (
@@ -342,7 +368,7 @@ export function AssetsPage() {
                       <span className="pill">{SPICE_LABELS[master.spice_tier] ?? master.spice_tier}</span>
                     )}
                     {master.pillar && (
-                      <span className="pill" title={master.topic_fingerprint ? `去重指紋：${master.topic_fingerprint}` : undefined}>
+                      <span className="pill">
                         支柱：{master.pillar}
                       </span>
                     )}
@@ -359,11 +385,10 @@ export function AssetsPage() {
                   </div>
                   <span className="tiny">{String(master.campaign_id ?? "")} ｜ {String(master.brand_id ?? "")}</span>
                 </div>
-                <div className="tiny" title={master.topic_fingerprint ? `去重指紋：${master.topic_fingerprint}` : undefined}>
+                <div className="tiny">
                   賣法軸：{AXIS_LABELS[String(master.selling_axis ?? "")] ?? String(master.selling_axis ?? "—")} ｜ 觸發情境：{String(master.target_scene_id ?? "—")}
                   {master.variant_group ? ` ｜ 主題組：${String(master.variant_group)}` : ""}
-                  {master.topic_fingerprint ? ` ｜ 指紋：${String(master.topic_fingerprint)}` : ""}
-                </div>
+                                  </div>
                 {master.content && (
                   <div className="sub" style={{ whiteSpace: "pre-wrap", maxHeight: 150, overflowY: "auto" }}>
                     {String(master.content).slice(0, 280)}
@@ -429,13 +454,13 @@ export function AssetsPage() {
             <div className="card stack">
               <div className="between">
                 <div className="row">
-                  <strong>未綁定視覺成品</strong>
-                  <span className="pill pill-amber">pending ・ 未綁定故事母本</span>
+                  <strong>尚未綁定的圖片</strong>
+                  <span className="pill pill-amber">待處理</span>
                 </div>
                 <span className="tiny">共 {unboundVisualAssets.length} 筆</span>
               </div>
               <div className="sub">
-                這些視覺成品尚未連到任何故事母本（lineage 的 master／item 欄位為空），先列在此供檢視。
+                這些圖片尚未對應到故事母本，先暫存在這裡。
               </div>
               <div className="grid-2">
                 {unboundVisualAssets.map((asset, idx) => {
@@ -462,11 +487,11 @@ export function AssetsPage() {
                         <div style={{ minWidth: 0 }}>
                           <strong>{label}</strong>
                           <div className="tiny">
-                            {String(asset.asset_type ?? "asset")} ｜ 分數：{asset.human_score ?? "—"}
+                            類型：{String(asset.asset_type ?? "圖片")} ｜ 分數：{asset.human_score ?? "—"}
                           </div>
-                          <div className="tiny">campaign：{String(asset.campaign_id ?? "—")}</div>
+                          <div className="tiny">專案：{String(asset.campaign_id ?? "—")}</div>
                         </div>
-                        <span className="pill pill-amber">{String(asset.status ?? "pending")}</span>
+                        <span className="pill pill-amber">待處理</span>
                       </div>
                       <button
                         type="button"
@@ -477,8 +502,8 @@ export function AssetsPage() {
                       >
                         {selectedAssetId === String(asset.id) ? "已指定給 AI 助理" : "指定給 AI 助理"}
                       </button>
-                      <div className="tiny inline-code">{filePath}</div>
-                      <div className="tiny">pending／未綁定故事母本（lineage master／item 為空）</div>
+                      <details className="tiny"><summary>技術資訊</summary><div className="inline-code">{filePath}</div></details>
+                      <div className="tiny">尚未綁定故事母本</div>
                     </div>
                   );
                 })}
@@ -488,7 +513,7 @@ export function AssetsPage() {
           {!treeLoading && treeMasters.length === 0 && (
             <div className="card empty-card">
               <div>目前尚無故事母本或符合篩選條件的派生資產。</div>
-              <div className="sub">S3 產出 story_masters 與派生文案後，血緣樹會自動出現在這裡。</div>
+              <div className="sub">文案階段產生故事母本後，對應內容會顯示在這裡。</div>
             </div>
           )}
         </div>
@@ -519,7 +544,7 @@ export function AssetsPage() {
               className={`tab-btn ${typeFilter === type ? "active" : ""}`}
               onClick={() => setTypeFilter(type)}
             >
-              {type === "all" ? "全部" : type}
+              {type === "all" ? "全部" : assetTypeLabel(type)}
             </button>
           ))}
         </div>
@@ -575,10 +600,10 @@ export function AssetsPage() {
                       <button
                         type="button"
                         className="lineage-dot ok"
-                        title={`開啟 Verify ${sid}`}
+                        title={`查看 ${stageMeta(sid).short}`}
                         onClick={() => jumpLineage(asset, sid)}
                       >
-                        {sid.split("_")[0]}✓
+                        {stageMeta(sid).short}✓
                       </button>
                     </span>
                   ))}
@@ -607,13 +632,13 @@ export function AssetsPage() {
                 <div style={{ minWidth: 0 }}>
                   <strong>{asset.brief_id || asset.file_path.split("/").pop()}</strong>
                   <div className="tiny">
-                    {asset.brand_id} ｜ {asset.asset_type || "asset"} ｜ {asset.aspect_ratio || "—"}
+                    {asset.brand_id} ｜ {assetTypeLabel(asset.asset_type)} ｜ {asset.aspect_ratio || "—"}
                   </div>
                   <div className="tiny">
-                    授權：{asset.license_type} ｜ 分數：{asset.human_score ?? "—"} ｜ {formatDate(asset.created_at)}
+                    授權：{asset.license_type === "ofl_font" ? "OFL 字體" : asset.license_type} ｜ 分數：{asset.human_score ?? "—"} ｜ {formatDate(asset.created_at)}
                   </div>
                 </div>
-                <span className="pill">{asset.status}</span>
+                <span className="pill">{assetStatusLabel(asset.status)}</span>
               </div>
 
               <div className="row">
@@ -637,10 +662,10 @@ export function AssetsPage() {
                   退回
                 </button>
                 <button type="button" className="btn btn-sm" onClick={() => jumpLineage(asset, lineageStages[0] ?? "S6_VAULT")}>
-                  回節點
+                  查看來源
                 </button>
               </div>
-              <div className="tiny inline-code">sha256 {asset.sha256.slice(0, 16)}… ｜ {asset.file_path}</div>
+              <details className="tiny"><summary>技術資訊</summary><div className="inline-code">sha256 {asset.sha256.slice(0, 16)}… ｜ {asset.file_path}</div></details>
             </div>
           );
         })}

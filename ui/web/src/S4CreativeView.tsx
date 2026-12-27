@@ -115,7 +115,7 @@ function MiniPosterPreview({ item, edit }: { item: ArtBriefItemDto; edit: CardEd
             )}
           </>
         ) : (
-          <div className="text-[11px] opacity-70">Typography overlay 已停用（純視覺卡）</div>
+          <div className="text-[11px] opacity-70">未使用文字排版</div>
         )}
       </div>
     </div>
@@ -230,7 +230,7 @@ export function S4CreativeView({
         ...prev,
         [item.brief_id]: {
           tone: "ok",
-          message: `已儲存並重跑 Gate 1A（${gateVerdictOf(result.gate1a) ?? "完成"}），artifact hash 已更新。`,
+          message: `已儲存並完成檢查（${gateVerdictOf(result.gate1a) ?? "完成"}）。`,
           detail: result.gate1a,
         },
       }));
@@ -242,7 +242,7 @@ export function S4CreativeView({
             ...prev,
             [item.brief_id]: {
               tone: "warn",
-              message: `409 樂觀鎖衝突：${caught.message}`,
+              message: `內容已在其他頁面被修改：${caught.message}`,
             },
           }));
         } else if (caught.status === 422) {
@@ -285,7 +285,7 @@ export function S4CreativeView({
         ...prev,
         [item.brief_id]: {
           tone: "info",
-          message: `已建立局部修訂 Run ${result.run_id}；其他卡片已鎖定，不會被修改。`,
+          message: "已建立局部修訂；其他卡片不會被修改。",
         },
       }));
       setReviseNotes((prev) => ({ ...prev, [item.brief_id]: "" }));
@@ -297,7 +297,7 @@ export function S4CreativeView({
           ...prev,
           [item.brief_id]: {
             tone: "warn",
-            message: `409 併發衝突：${caught.message}`,
+            message: `這張卡片已在其他頁面被修改：${caught.message}`,
           },
         }));
       } else {
@@ -322,7 +322,7 @@ export function S4CreativeView({
     return (
       <Card>
         <CardContent className="p-6 text-sm text-[#8d9aad]">
-          `artifacts/05_art_brief.json` 尚無 `brief_items[]` 卡片。
+          視覺構想尚無內容。
         </CardContent>
       </Card>
     );
@@ -333,10 +333,7 @@ export function S4CreativeView({
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#223040] bg-[#0a0f16] px-3 py-2 text-[11px] text-[#8d9aad]">
         <span className="inline-flex items-center gap-2">
           <IconImage className="h-4 w-4 text-[#45e6b4]" />
-          Art Brief 共 {items.length} 張卡片 · 儲存會重跑 Gate 1A 並更新 artifact hash
-        </span>
-        <span className="font-mono text-[10px] text-[#64748b]">
-          {artifactSha ? `sha256 ${artifactSha.slice(0, 12)}…` : "artifact hash 未取得"}
+          視覺卡片共 {items.length} 張 · 儲存後會重新檢查
         </span>
       </div>
 
@@ -522,7 +519,7 @@ export function S4CreativeView({
                 <div className="rounded-xl border border-[#1f3b35] bg-[#0a1714] p-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-xs font-bold text-[#9fe9d8]">
-                      <IconPen className="h-4 w-4" /> 可編輯 typography_overlay
+                      <IconPen className="h-4 w-4" /> 文字排版
                     </div>
                     <label className="inline-flex cursor-pointer items-center gap-2 text-[11px] text-[#8d9aad]">
                       <input
@@ -531,11 +528,11 @@ export function S4CreativeView({
                         onChange={(event) => updateEdit(item.brief_id, { enabled: event.target.checked })}
                         className="h-3.5 w-3.5 accent-[#45e6b4]"
                       />
-                      enabled（停用時不檢查 overlay 文字）
+                      使用文字排版
                     </label>
                   </div>
                   <div className="mt-3 grid gap-3 md:grid-cols-3">
-                    <Field label="headline 標題">
+                    <Field label="主標題">
                       <Input
                         value={edit.headline}
                         disabled={!edit.enabled}
@@ -543,7 +540,7 @@ export function S4CreativeView({
                         placeholder="主標題"
                       />
                     </Field>
-                    <Field label="subheadline 副標">
+                    <Field label="副標">
                       <Input
                         value={edit.subheadline}
                         disabled={!edit.enabled}
@@ -551,7 +548,7 @@ export function S4CreativeView({
                         placeholder="副標題"
                       />
                     </Field>
-                    <Field label="cta_badge CTA">
+                    <Field label="CTA 文字">
                       <Input
                         value={edit.ctaBadge}
                         disabled={!edit.enabled}
@@ -579,7 +576,7 @@ export function S4CreativeView({
                       loading={savingId === item.brief_id}
                       disabled={!dirty || savingId !== null}
                     >
-                      <IconShield className="h-3.5 w-3.5" /> 儲存變更（重跑 Gate 1A）
+                      <IconShield className="h-3.5 w-3.5" /> 儲存變更
                     </Button>
                   </div>
                 </div>
@@ -589,7 +586,7 @@ export function S4CreativeView({
                     {fb.tone === "danger" ? (
                       <InfoBanner
                         tone="danger"
-                        title="422 驗證 / Gate 1A 阻擋，未寫入"
+                        title="內容檢查未通過，尚未儲存"
                         icon={<IconAlert className="h-4 w-4" />}
                       >
                         <div className="font-semibold">{fb.message}</div>
@@ -600,26 +597,29 @@ export function S4CreativeView({
                                 key={idx}
                                 className="rounded-lg border border-[#7c3330] bg-[#351513] px-2.5 py-1.5"
                               >
-                                <span className="font-bold">{check.severity ?? "BLOCK"}</span>{" "}
+                                <span className="font-bold">{check.severity === "BLOCK" ? "需修改" : check.severity === "WARN" ? "提醒" : (check.severity ?? "需修改")}</span>{" "}
                                 {String(check.message ?? "")}
                                 {check.evidence ? (
                                   <div className="mt-0.5 font-mono text-[10px] text-[#ffb0aa]">
-                                    證據：{String(check.evidence)}
+                                    位置：{String(check.evidence)}
                                   </div>
                                 ) : null}
                               </li>
                             ))}
                           </ul>
                         ) : (
-                          <pre className="mt-2 overflow-x-auto whitespace-pre-wrap rounded-lg bg-black/30 p-2 font-mono text-[10px]">
-                            {JSON.stringify(fb.detail ?? {}, null, 2)}
-                          </pre>
+                          <details className="mt-2">
+                            <summary className="text-[10px]">技術資訊</summary>
+                            <pre className="mt-1 overflow-x-auto whitespace-pre-wrap rounded-lg bg-black/30 p-2 font-mono text-[10px]">
+                              {JSON.stringify(fb.detail ?? {}, null, 2)}
+                            </pre>
+                          </details>
                         )}
                       </InfoBanner>
                     ) : fb.tone === "warn" ? (
                       <InfoBanner
                         tone="warn"
-                        title="409 樂觀鎖衝突"
+                        title="內容已被其他頁面修改"
                         action={
                           <Button
                             size="xs"
@@ -640,7 +640,7 @@ export function S4CreativeView({
                         <div>{fb.message}</div>
                         {gateVerdictOf(fb.detail) && (
                           <div className="mt-1 flex items-center gap-1.5">
-                            Gate 1A：<VerdictBadge verdict={gateVerdictOf(fb.detail)} />
+                            內容檢查：<VerdictBadge verdict={gateVerdictOf(fb.detail)} />
                           </div>
                         )}
                       </InfoBanner>
@@ -666,8 +666,7 @@ export function S4CreativeView({
                     </Button>
                   </div>
                   <p className="mt-1.5 text-[11px] text-[#7f8fa4]">
-                    Maker 只重寫 brief_id <span className="font-mono text-[#9fe9d8]">{item.brief_id}</span>
-                    ，程式層會把其他 {items.length - 1} 張卡片原封不動合併回 brief_items[]，不會被洗掉。
+                    只會重做這張卡片，其他 {items.length - 1} 張卡片不會變動。
                   </p>
                   {reviseId === item.brief_id && (
                     <div className="mt-3 space-y-2">

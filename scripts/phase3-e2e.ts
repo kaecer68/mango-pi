@@ -579,8 +579,8 @@ async function main(): Promise<void> {
 
     // Assets Story Master Tree
     await page.getByRole("link", { name: "Assets", exact: true }).click();
-    await page.waitForSelector("text=資產血緣樹（Story Master Tree）", { timeout: 10000 });
-    await page.getByRole("button", { name: "資產血緣樹（Story Master Tree）" }).click();
+    await page.waitForSelector("text=素材來源", { timeout: 10000 });
+    await page.getByRole("button", { name: "素材來源" }).click();
     await page.waitForSelector("text=master_hero_safe", { timeout: 10000 });
     const treeText = await page.locator("main").innerText();
     if (!treeText.includes("四格漫畫兼分鏡") || !treeText.includes("視角：實戰派")) {
@@ -590,7 +590,7 @@ async function main(): Promise<void> {
 
     // Setup sidebar dim + real backup
     await page.getByRole("button", { name: "系統設定與備份" }).click();
-    await page.waitForSelector("text=系統設定為全域範圍；點角色會切至 Team");
+    await page.waitForSelector("text=系統設定適用全部客戶；點角色可設定角色");
     const railClass = await page.locator("#leftRail").getAttribute("class");
     if (!railClass?.includes("rail-dimmed")) throw new Error("Setup 左側欄未淡化");
     await page.getByLabel("備份備註").fill("e2e snapshot");
@@ -658,18 +658,18 @@ async function main(): Promise<void> {
       throw new Error("Team 缺少前往 Setup 設定供應商與模型按鈕");
     }
 
-    // M10B Pi 底座裝配
+    // M10B AI 引擎設定
     await page.goto(`${handle.url}/setup?tab=harness`, { waitUntil: "networkidle" });
-    await page.waitForSelector("text=Pi 底座裝配", { timeout: 10000 });
+    await page.waitForSelector("text=AI 引擎設定", { timeout: 10000 });
     await page.waitForSelector("text=一鍵底座範本（4）", { timeout: 10000 });
-    for (const layerLabel of ["Core（不可關閉）", "Context（情境與記憶）", "Gates（品檢與閘門）", "Tools（工具鏈）", "Resilience（韌性）"]) {
+    for (const layerLabel of ["核心（固定開啟）", "情境與記憶", "品檢與檢查", "工具", "韌性"]) {
       if ((await page.getByText(layerLabel, { exact: true }).count()) < 1) {
-        throw new Error(`Pi 底座裝配缺少能力層：${layerLabel}`);
+        throw new Error(`AI 引擎設定缺少能力層：${layerLabel}`);
       }
     }
     await page.getByRole("button", { name: /極速社群貼文模式/ }).click();
     await page.getByRole("button", { name: "儲存裝配", exact: true }).click();
-    await page.waitForSelector("text=已儲存 Pi 底座裝配", { timeout: 5000 });
+    await page.waitForSelector("text=已儲存 AI 引擎設定", { timeout: 5000 });
     const harnessFile = path.join(tenantsRoot, "demo-tenant", "overrides", "harness.yaml");
     if (!fs.existsSync(harnessFile)) throw new Error("M10B 未寫入租戶 harness.yaml");
     const harnessRaw = fs.readFileSync(harnessFile, "utf8");
@@ -677,7 +677,7 @@ async function main(): Promise<void> {
     await page.screenshot({ path: path.join(shotsDir, "09-setup-harness-assembly.png") });
 
     await page.goto(`${handle.url}/workflow`, { waitUntil: "networkidle" });
-    await page.waitForSelector("text=Pi 底座：極速社群貼文模式（工作空間覆寫）", { timeout: 10000 });
+    await page.waitForSelector("text=AI 引擎：極速社群貼文模式（客戶共用設定）", { timeout: 10000 });
     if ((await page.getByRole("button", { name: "調整底座" }).count()) < 1) {
       throw new Error("Workflow 缺少調整底座按鈕");
     }

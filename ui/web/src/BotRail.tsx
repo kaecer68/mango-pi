@@ -95,7 +95,7 @@ function RoleBotRail() {
       </div>
       {isSetup && (
         <div className="rail-dim-note" id="railDimNote">
-          系統設定為全域範圍；點角色會切至 Team
+          系統設定適用全部客戶；點角色可設定角色
         </div>
       )}
       <div className="bot-list">
@@ -220,7 +220,7 @@ function AddRoleModal({ isTeam, onClose }: { isTeam: boolean; onClose: () => voi
       <div className="modal stack">
         <div>
           <h2>新增自訂角色</h2>
-          <p className="sub">審查官會自動硬鎖禁止改稿，並綁定裁決 Schema。</p>
+          <p className="sub">審查官只能審查與提供意見，不能直接修改草稿。</p>
         </div>
         <div className="field">
           <label>角色名稱</label>
@@ -315,7 +315,7 @@ function BotRosterRail() {
   return (
     <aside className={`left-rail ${isSetup ? "rail-dimmed" : ""}`} id="leftRail">
       <div className="rail-head">
-        <span className="rail-title">Bot 名冊</span>
+        <span className="rail-title">AI 成員</span>
         <button
           type="button"
           className={`rail-all-link ${!activeBotId ? "active" : ""}`}
@@ -330,11 +330,11 @@ function BotRosterRail() {
       </div>
       {isSetup && (
         <div className="rail-dim-note" id="railDimNote">
-          系統設定為全域範圍；點角色會切至 Team
+          系統設定適用全部客戶；點角色可設定角色
         </div>
       )}
       <div className="bot-list">
-        {botsLoading && <div className="tiny" style={{ padding: "8px" }}>正在載入 bot 名冊…</div>}
+        {botsLoading && <div className="tiny" style={{ padding: "8px" }}>正在載入成員…</div>}
         {botsError && (
           <div className="banner banner-red" role="alert" style={{ margin: "6px" }}>
             <span>{botsError}</span>
@@ -342,7 +342,7 @@ function BotRosterRail() {
           </div>
         )}
         {!botsLoading && !botsError && groups.length === 0 && (
-          <div className="tiny" style={{ padding: "8px" }}>此客戶尚無可用的 bot。</div>
+          <div className="tiny" style={{ padding: "8px" }}>此客戶尚無可用的 AI 成員。</div>
         )}
         {groups.map((group) => (
           <div key={group.key}>

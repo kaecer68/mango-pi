@@ -153,12 +153,12 @@ export function S0CatalogView({
             <Badge tone="outline">共 {products.length} 個產品</Badge>
           </div>
           <p className="mt-1 text-xs text-[#8d9aad]">
-            點選卡片設定本次目標產品；按右側「核准」時會一併送出 selected_product_id。
+            點選卡片設定本次主打產品；按右側「核准」時會一併套用。
           </p>
         </CardHeader>
         <CardContent>
           {products.length === 0 ? (
-            <EmptyState title="尚未盤點出產品" description="S0 artifact 中沒有 products[] 清單。" />
+            <EmptyState title="尚未盤點出產品" description="尚未取得產品清單。" />
           ) : (
             <div className="grid gap-3 md:grid-cols-2">
               {products.map((product) => {
@@ -334,9 +334,6 @@ export function S1BProductView({ stage }: { stage: StageDetail }) {
           <div className="flex flex-wrap items-center gap-2">
             <Badge tone="ok">主軸 {AXIS_LABELS[primary] ?? primary ?? "—"}</Badge>
             <Badge tone="info">副軸 {AXIS_LABELS[secondary] ?? secondary ?? "—"}</Badge>
-            {typeof artifact.product_id === "string" && (
-              <span className="font-mono text-[10px] text-[#7f8fa4]">{artifact.product_id}</span>
-            )}
           </div>
           <div className="mt-3 text-lg font-extrabold leading-relaxed text-slate-50">
             {typeof artifact.positioning_statement === "string"
@@ -564,7 +561,7 @@ export function ProductionSummaryView({
               <IconImage className="h-4 w-4 text-[#45e6b4]" />
               {kind === "S5_PRODUCTION" ? "渲染與視覺品檢摘要" : "入庫與血緣摘要"}
             </CardTitle>
-            <Badge tone="violet">M4C 收編</Badge>
+            
           </div>
         </CardHeader>
         <CardContent className="space-y-3">
@@ -578,7 +575,7 @@ export function ProductionSummaryView({
           {rows.length === 0 ? (
             <EmptyState
               title="尚無渲染 / 入庫項目"
-              description="完整畫廊與素材評分將於 M4C 收編進控制中心；目前可先開啟既有 SSR 畫廊與素材庫。"
+              description="完整畫廊與素材評分請到素材頁查看。"
             />
           ) : (
             <div className="overflow-x-auto">
@@ -617,7 +614,7 @@ export function ProductionSummaryView({
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-sm">既有檢視入口（M4C 收編前）</CardTitle>
+          <CardTitle className="text-sm">更多查看方式</CardTitle>
         </CardHeader>
         <CardContent className="flex flex-wrap gap-2">
           <a
@@ -626,7 +623,7 @@ export function ProductionSummaryView({
             rel="noreferrer"
             className="inline-flex items-center gap-2 rounded-xl border border-[#2a5575] bg-[#0d2131] px-3 py-2 text-xs font-semibold text-[#8bc9ff] no-underline hover:border-[#62b6ff]"
           >
-            <IconImage className="h-3.5 w-3.5" /> 開啟既有畫廊
+            <IconImage className="h-3.5 w-3.5" /> 開啟畫廊
             <IconExternal className="h-3 w-3" />
           </a>
           <a
@@ -638,9 +635,7 @@ export function ProductionSummaryView({
             <IconFolder className="h-3.5 w-3.5" /> 開啟素材庫
             <IconExternal className="h-3 w-3" />
           </a>
-          <span className="inline-flex items-center gap-1 text-[11px] text-[#718096]">
-            <IconSpark className="h-3.5 w-3.5" /> 完整畫廊、VLM 細節與素材評分將於 M4C 收編進 React 控制中心
-          </span>
+
         </CardContent>
       </Card>
     </div>
@@ -651,7 +646,7 @@ export function GenericStageView({ stage }: { stage: StageDetail }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-sm">Artifact 原始內容</CardTitle>
+        <CardTitle className="text-sm">完整產出內容</CardTitle>
       </CardHeader>
       <CardContent>
         <pre className="max-h-[560px] overflow-auto whitespace-pre-wrap rounded-xl border border-[#223040] bg-[#0a0f16] p-3 font-mono text-[11px] leading-relaxed text-[#b7c7d8]">

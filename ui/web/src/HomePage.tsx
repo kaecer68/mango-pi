@@ -175,7 +175,7 @@ export function HomePage() {
           <div className="kpi">
             <span className="kpi-label">已掛載技能</span>
             <span className="kpi-val">{selectedRole.skills?.length ?? 0}</span>
-            <span className="kpi-sub">{selectedRole.default_model_alias || "balanced"}</span>
+            <span className="kpi-sub">可在 Team 調整</span>
           </div>
         </div>
         <div className="grid-2">
@@ -274,7 +274,7 @@ export function HomePage() {
               navigate("/verify");
             }}
           >
-            查看漏斗歸因診斷 →
+            查看成效診斷 →
           </button>
         </div>
       </div>
@@ -356,7 +356,7 @@ export function HomePage() {
 
         <div className="card stack" id="evoCard">
           <div className="between">
-            <h2>持續進化提案（三層飛輪）</h2>
+            <h2>持續進化建議</h2>
             <span className="pill pill-purple">{pendingEvolutions.length} 待採納</span>
           </div>
           {evoError && <div className="banner banner-red"><span>{evoError}</span></div>}

@@ -71,8 +71,8 @@ export function ModelBindingPicker({
     ? null
     : hasMissingRequired
       ? status.knownOption
-        ? `目前模型缺少必要能力：${describeCapabilities(status.missingRequired)}。`
-        : "目前綁定的模型不在可用清單中，無法確認必要能力。請改用具備此能力的已啟用模型。"
+        ? `目前模型不符合此角色需求（${describeCapabilities(status.missingRequired)}），請改選其他模型。`
+        : "目前選的模型已不可用，請重新選擇。"
       : null;
 
   const maxTokensError =
@@ -199,7 +199,7 @@ export function ModelBindingPicker({
       <details className="model-picker-more">
         <summary>進階設定</summary>
         <label className="field">
-          <span>最大輸出長度（max_tokens，選填）</span>
+          <span>回覆長度上限（選填）</span>
           <input
             id={maxTokensId}
             type="number"

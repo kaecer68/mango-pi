@@ -219,7 +219,7 @@ async function main(): Promise<void> {
   // ── ?botUi=1：roster / API 對照 / K5 進階診斷 ────────────────────────────
   await page.goto(`${base}/?botUi=1`, { waitUntil: "domcontentloaded" });
   await page.waitForSelector("#leftRail .bot-roster-item");
-  assert.equal(await page.locator("#leftRail .rail-title").innerText(), "Bot 名冊");
+  assert.equal(await page.locator("#leftRail .rail-title").innerText(), "AI 成員");
   await page.waitForFunction(
     (expected) => document.querySelectorAll("#leftRail .bot-roster-item").length === expected,
     apiBots.length,

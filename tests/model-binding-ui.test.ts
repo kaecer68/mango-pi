@@ -211,7 +211,7 @@ describe("modelBindingUi：必要能力過濾與儲存前檢核（SSOT §9.1/§9
         OPTIONS,
         ["vision"],
       ),
-    ).toContain("不在已啟用模型清單");
+    ).toContain("請重新選擇模型");
   });
 
   it("validateModelBindingForSave：thinking 與 max_tokens 白名單檢核", () => {
@@ -221,21 +221,21 @@ describe("modelBindingUi：必要能力過濾與儲存前檢核（SSOT §9.1/§9
         OPTIONS,
         [],
       ),
-    ).toContain("thinking");
+    ).toContain("推理程度");
     expect(
       validateModelBindingForSave(
         { provider: "google", model: "gemini-2.5-pro", max_tokens: 0 },
         OPTIONS,
         [],
       ),
-    ).toContain("max_tokens");
+    ).toContain("回覆長度");
     expect(
       validateModelBindingForSave(
         { provider: "google", model: "gemini-2.5-pro", max_tokens: 12.5 },
         OPTIONS,
         [],
       ),
-    ).toContain("max_tokens");
+    ).toContain("回覆長度");
     expect(
       validateModelBindingForSave(
         { provider: "google", model: "gemini-2.5-pro", thinking: "high", max_tokens: 2048 },

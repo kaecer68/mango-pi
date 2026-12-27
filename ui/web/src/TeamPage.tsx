@@ -10,7 +10,6 @@ import { ModelBindingPicker } from "./components/ModelBindingPicker";
 import {
   cleanModelBinding,
   credentialReadyModelOptions,
-  modelBindingDetail,
   validateModelBindingForSave,
 } from "./modelBindingUi";
 import { stagePlainLabel } from "./stageMeta";
@@ -211,7 +210,7 @@ export function TeamPage() {
       if (res.role?.display_name) setDisplayName(res.role.display_name);
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 409) {
-        setError("此角色已被其他操作修改（409 Conflict）；已重新載入最新版本，請確認後再儲存。");
+        setError("此角色已在其他頁面被修改；已重新載入最新版本，請確認後再儲存。");
         if (selectedTenantId) {
           try {
             const fresh = await api.getRoleDetail(selectedRoleRef, selectedTenantId);
@@ -221,7 +220,7 @@ export function TeamPage() {
           }
         }
       } else if (caught instanceof ApiError && caught.status === 400) {
-        setError(`角色設定被拒絕（400）：${caught.message}`);
+        setError(caught.message);
       } else {
         setError(caught instanceof Error ? caught.message : String(caught));
       }
@@ -304,7 +303,7 @@ export function TeamPage() {
       {detail && (
         <div className="stack">
           <div className="card stack">
-            <h3>1. 身分、職責邊界與核心交接物</h3>
+            <h3>角色定位</h3>
             <div className="grid-2">
               <div className="field">
                 <label>顯示名稱</label>
@@ -317,30 +316,33 @@ export function TeamPage() {
             </div>
             <div className="grid-3">
               <div className="ammo-box">
-                <strong>我管什麼（邊界）</strong>
-                {owns.length ? owns.join("；") : detail.description || "依角色職責與契約執行"}
+                <strong>主要職責</strong>
+                {owns.length ? owns.join("；") : detail.description || "依角色職責執行"}
               </div>
               <div className="ammo-box">
-                <strong>我必須交給下一關</strong>
-                {handoff.length ? handoff.join("；") : "依 pipeline 契約交付"}
+                <strong>交給下一關</strong>
+                {handoff.length ? handoff.join("；") : "依流程交給下一關"}
               </div>
               <div className="ammo-box">
-                <strong>我蒐集的情報視角</strong>
+                <strong>關注的資訊</strong>
                 {intelType || "依上游鎖定事實與品牌紅線"}
               </div>
             </div>
-            <div className="tiny inline-code">ref: {detail.ref} ｜ 檔案 sha256: {detail.sha256?.slice(0, 12) ?? "—"}</div>
+            <details className="tiny">
+              <summary>技術資訊</summary>
+              <div className="inline-code">ref: {detail.ref} ｜ 版本: {detail.sha256?.slice(0, 12) ?? "—"}</div>
+            </details>
           </div>
 
           <div className="card stack">
             <div className="between">
-              <h3>2. 模型設定</h3>
+              <h3>模型</h3>
               <button
                 type="button"
                 className="btn btn-sm"
                 onClick={() => navigate("/setup?tab=models")}
               >
-                前往 Setup 設定供應商與模型
+                前往模型設定
               </button>
             </div>
             {!modelBinding && (
@@ -372,7 +374,7 @@ export function TeamPage() {
 
           <div className="card stack">
             <div className="between">
-              <h3>3. 技能組合（{mountedSkills.length}）</h3>
+              <h3>技能（{mountedSkills.length}）</h3>
               <button type="button" className="btn btn-grad btn-sm" onClick={() => { setDrawerOpen(true); setDrawerTab("catalog"); void refreshSkills(); }}>
                 <IPlus width={13} height={13} /> 掛載技能
               </button>
@@ -386,18 +388,18 @@ export function TeamPage() {
                 </span>
               ))}
             </div>
-            <span className="tiny">技能來源為 GET /api/skills 的真實技能庫；也可從右側 Harness 直接建立租戶專屬技能。</span>
+            <span className="tiny">可從右側 AI 工作區新增技能；儲存後套用到這個角色。</span>
           </div>
 
           <div className="card stack">
-            <h3>4. 進階控制與安全硬鎖定</h3>
+            <h3>進階設定</h3>
             <div className="grid-3">
               <div className="field">
-                <label>最大回合數</label>
+                <label>最多執行回合</label>
                 <input type="number" min={1} value={maxTurns} onChange={(e) => setMaxTurns(Number(e.target.value))} />
               </div>
               <div className="field">
-                <label>單步費用上限 (USD)</label>
+                <label>單次費用上限（USD）</label>
                 <input type="number" step="0.01" min={0} value={maxCost} onChange={(e) => setMaxCost(e.target.value)} />
               </div>
               <div className="field">
@@ -407,33 +409,30 @@ export function TeamPage() {
                 </button>
               </div>
               <div className="field">
-                <label>自動退回上限（次）</label>
+                <label>自動重試上限（次）</label>
                 <input type="number" min={0} value={retryCap} onChange={(e) => setRetryCap(Number(e.target.value))} />
               </div>
               <div className="field">
-                <label>VLM 最低合格分數</label>
+                <label>視覺品檢最低分數</label>
                 <input type="number" min={0} max={100} value={vlmMin} onChange={(e) => setVlmMin(Number(e.target.value))} />
-              </div>
-              <div className="field">
-                <label>目前生效模型</label>
-                <div className="pill" style={{ height: "auto", minHeight: 36, justifyContent: "center", whiteSpace: "normal" }}>
-                  {modelBinding ? modelBindingDetail(modelBinding) : "尚未設定"}
-                </div>
               </div>
             </div>
             {kind === "review" ? (
               <div className="banner banner-amber" style={{ margin: 0 }}>
                 <span>
                   <ILock width={14} height={14} style={{ display: "inline", marginRight: 6 }} />
-                  硬鎖定：審查官僅能評論與裁決，禁止直接修改草稿或上游定案。不可覆寫工具：
-                  {(lockedTools.length ? lockedTools : ["write_draft", "bash", "edit"]).map((t) => (
-                    <span className="pill pill-amber" key={t} style={{ marginLeft: 5 }}>{t}</span>
-                  ))}
+                  審查官只能審查與提供意見，不會直接修改草稿。
+                  {lockedTools.length > 0 && (
+                    <details className="tiny" style={{ marginTop: 4 }}>
+                      <summary>技術資訊</summary>
+                      <span>{lockedTools.join("、")}</span>
+                    </details>
+                  )}
                 </span>
               </div>
             ) : (
               <div className="banner banner-exec" style={{ margin: 0 }}>
-                <span>邊界保護：所有輸出嚴格隔離在當前客戶資料夾內；審查官角色不會被授予改稿工具。</span>
+                <span>角色產出只會寫入目前客戶的專案資料。</span>
               </div>
             )}
             <div className="row" style={{ justifyContent: "flex-end" }}>
@@ -449,7 +448,7 @@ export function TeamPage() {
         <div className="backdrop" onClick={(e) => e.target === e.currentTarget && setDrawerOpen(false)}>
           <div className="drawer">
             <div className="drawer-head">
-              <h2>技能策展抽屜</h2>
+              <h2>選擇技能</h2>
               <button type="button" className="icon-only" style={{ width: 28, height: 28 }} onClick={() => setDrawerOpen(false)}>×</button>
             </div>
             <div className="drawer-body">
@@ -469,7 +468,7 @@ export function TeamPage() {
                       <input type="checkbox" checked={on} onChange={() => toggleSkill(skill.name)} />
                       <div>
                         <strong>{skillLabel(skill.name)}</strong>
-                        <div className="tiny">{skill.source} ｜ {skill.description || "技能庫項目"}</div>
+                        <div className="tiny">{skill.source === "registry" ? "內建技能" : "自訂技能"} ｜ {skill.description || "可用技能"}</div>
                       </div>
                     </label>
                   );

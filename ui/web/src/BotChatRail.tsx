@@ -481,7 +481,7 @@ export function BotChatRail() {
       >
         <div className="chat-head">
           <div className="between">
-            <strong style={{ fontSize: 13.5 }}>AI 工作區 · Bot 對話</strong>
+            <strong style={{ fontSize: 13.5 }}>AI 工作區</strong>
             <button
               type="button"
               className="icon-only"
@@ -496,7 +496,7 @@ export function BotChatRail() {
             </button>
           </div>
 
-          {botsLoading && <div className="harness-card harness-loading">正在載入 bot 名冊…</div>}
+          {botsLoading && <div className="harness-card harness-loading">正在載入成員…</div>}
           {botsError && (
             <div className="banner banner-red" role="alert">
               <span>{botsError}</span>
@@ -507,7 +507,7 @@ export function BotChatRail() {
             <div className="harness-card">請先在上方選擇客戶。</div>
           )}
           {!botsLoading && !botsError && selectedTenantId && !bot && (
-            <div className="harness-card">找不到可用的 bot。</div>
+            <div className="harness-card">找不到可用的 AI 成員。</div>
           )}
           {card && (
             <div className="harness-card bot-roster-card" data-bot-roster="true">

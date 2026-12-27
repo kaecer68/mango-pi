@@ -26,7 +26,6 @@ import {
   resolveHarnessScopeReadiness,
   safeDisplayText,
   scopeBucketKey,
-  shortSha,
   type HarnessScopeInputUi,
   type RailHistorySource,
 } from "./harnessRail";
@@ -68,21 +67,21 @@ interface ContextState {
 }
 
 function apiErrorMessage(error: unknown): string {
-  if (error instanceof ApiError) return safeDisplayText(error.message) || `請求失敗（HTTP ${error.status}）`;
+  if (error instanceof ApiError) return safeDisplayText(error.message) || "請求失敗，請稍後再試。";
   if (error instanceof Error) return safeDisplayText(error.message);
   return safeDisplayText(String(error));
 }
 
 function applyErrorMessage(error: unknown): string {
   if (error instanceof ApiError) {
-    if (error.status === 422) return `Gate 1A 紅線攔截：${safeDisplayText(error.message)}`;
+    if (error.status === 422) return `內容檢查未通過：${safeDisplayText(error.message)}`;
     if (error.code === "STALE_CONTEXT") {
-      return `工作範圍已更新（stale context），請重試：${safeDisplayText(error.message)}`;
+      return "目前畫面已更新，請再試一次。";
     }
     if (error.code === "CROSS_SCOPE" || error.code === "SCOPE_MISMATCH") {
-      return `工作範圍不符，已拒絕套用：${safeDisplayText(error.message)}`;
+      return "目前畫面與這個提案的對象不一致，請重新產生提案。";
     }
-    return `套用失敗（HTTP ${error.status}）：${safeDisplayText(error.message)}`;
+    return "無法套用這個提案，請稍後再試。";
   }
   return `套用失敗：${safeDisplayText(error instanceof Error ? error.message : String(error))}`;
 }
@@ -90,22 +89,12 @@ function applyErrorMessage(error: unknown): string {
 function proposalTargetFallback(proposal: HarnessProposalV2): string {
   const target = proposal.target;
   if (target.kind === "tenant_role_skill") {
-    return `tenant=${target.tenant} / role=${target.roleId} / slug=${target.slug} → ${target.skillPath}`;
+    return `角色「${target.roleId}」的技能「${target.slug}」`;
   }
   if (target.kind === "assistant_model") return "AI 工作區助理模型";
-  if (target.kind === "tenant_role_model") {
-    return `tenant=${target.tenant} / role=${target.roleId} / model_binding`;
-  }
-  const parts = [
-    `tenant=${target.tenant}`,
-    `brand=${target.brand}`,
-    `campaign=${target.campaignId}`,
-    `stage=${target.stageId}`,
-    `role=${target.roleId}`,
-    target.artifact,
-  ];
-  if (target.path) parts.push(target.path);
-  return parts.join(" / ");
+  if (target.kind === "tenant_role_model") return `角色「${target.roleId}」的模型設定`;
+  const parts = [target.roleId ? `角色「${target.roleId}」` : "", target.stageId ? `關卡 ${target.stageId}` : ""].filter(Boolean);
+  return parts.join("的") || "目前內容";
 }
 
 function ProposalCard(props: {
@@ -135,9 +124,7 @@ function ProposalCard(props: {
     detail = (
       <>
         <div className="tiny">
-          path：{String(payload.path ?? (target.kind === "campaign_artifact" ? target.path ?? "—" : "—"))}
-          {" ｜ expected sha256："}
-          {shortSha(payload.expected_sha256) || "（未提供）"}
+          檔案：{String(payload.path ?? (target.kind === "campaign_artifact" ? target.path ?? "—" : "—")).split("/").pop()}
         </div>
         <pre className="proposal-pre">{confirmation?.diff || "（沒有 diff）"}</pre>
       </>
@@ -147,11 +134,7 @@ function ProposalCard(props: {
     detail = (
       <>
         <div className="tiny">
-          角色：{target.kind === "tenant_role_skill" ? target.roleId : "—"}
-          {" ｜ slug："}
-          {target.kind === "tenant_role_skill" ? target.slug : "—"}
-          {" ｜ 寫入路徑："}
-          {target.kind === "tenant_role_skill" ? target.skillPath : "—"}
+          技能：{target.kind === "tenant_role_skill" ? `${target.roleId} / ${target.slug}` : "—"}
         </div>
         <pre className="proposal-pre">{skillMd || "（無內容）"}</pre>
       </>
@@ -160,7 +143,7 @@ function ProposalCard(props: {
     const entries = Array.isArray(confirmation?.entries) ? confirmation?.entries : [];
     detail = (
       <>
-        <div className="tiny">新增 entries（{entries.length} 筆）</div>
+        <div className="tiny">新增項目（{entries.length} 筆）</div>
         <pre className="proposal-pre">{formatJsonValue(entries)}</pre>
         {confirmation?.beforeJson !== undefined && (
           <>
@@ -190,21 +173,19 @@ function ProposalCard(props: {
           {proposal.title || proposalKindLabel(proposal.kind)}
         </strong>
         <span className={`pill ${message.guard ? "pill-amber" : "pill-purple"}`}>
-          {message.guard ? "防呆提案" : proposalKindLabel(proposal.kind)}
+          {message.guard ? "安全提醒" : proposalKindLabel(proposal.kind)}
         </span>
       </div>
       {proposal.description && (
         <div className="tiny" style={{ color: "var(--ink-secondary)" }}>{proposal.description}</div>
       )}
       <div className="proposal-target tiny">
-        <strong>精確目標：</strong>
+        <strong>套用位置：</strong>
         {confirmation?.targetLabel || proposalTargetFallback(proposal)}
       </div>
       {proposal.kind === "update_s4_copy" && (
         <div className="tiny">
-          path：{String(payload.path ?? (target.kind === "campaign_artifact" ? target.path ?? "—" : "—"))}
-          {" ｜ expected sha256："}
-          {shortSha(payload.expected_sha256) || "（未提供）"}
+          檔案：{String(payload.path ?? (target.kind === "campaign_artifact" ? target.path ?? "—" : "—")).split("/").pop()}
         </div>
       )}
       <button
@@ -214,7 +195,7 @@ function ProposalCard(props: {
         aria-controls={detailId}
         onClick={onToggle}
       >
-        {expanded ? "收合完整內容／diff" : "展開完整內容／diff"}
+        {expanded ? "收合完整內容" : "展開完整內容"}
       </button>
       <div id={detailId} className="proposal-detail" hidden={!expanded}>
         {detail}
@@ -447,8 +428,8 @@ export function HarnessChatRail() {
     (readiness.status === "ready" &&
       (!ctxState || ctxState.requestKey !== requestKey || ctxState.status === "loading"));
   const loadingMessage = prerequisiteLoading
-    ? readiness.message ?? "正在準備工作範圍…"
-    : "正在解析目前工作範圍…";
+    ? readiness.message ?? "正在準備目前畫面…"
+    : "正在確認目前畫面…";
   const blockedMessage = prerequisiteBlocked
     ? readiness.message ?? "目前無法使用此工作區。"
     : null;
@@ -935,7 +916,7 @@ export function HarnessChatRail() {
               onClick={() => setMode("intel")}
               aria-pressed={mode === "intel"}
             >
-              情報消化回填
+              整理資訊
             </button>
             <button
               type="button"
@@ -943,7 +924,7 @@ export function HarnessChatRail() {
               onClick={() => setMode("collab")}
               aria-pressed={mode === "collab"}
             >
-              協作修訂／建技能
+              修改內容／建立技能
             </button>
           </div>
           <AssistantRouteBar
@@ -967,7 +948,7 @@ export function HarnessChatRail() {
           {contextLoading && (
             <div className="msg ai" aria-busy="true">
               <div className="msg-label">AI 工作區</div>
-              <div>{prerequisiteLoading ? loadingMessage : "正在讀取目前工作範圍與磁碟事證…"}</div>
+              <div>{prerequisiteLoading ? loadingMessage : "正在整理目前畫面資訊…"}</div>
             </div>
           )}
           {prerequisiteBlocked && (
@@ -1062,7 +1043,7 @@ export function HarnessChatRail() {
           {busy && (
             <div className="msg ai" aria-busy="true">
               <div className="msg-label">AI 工作區</div>
-              <div>正在檢查邊界並整理回覆…</div>
+              <div>正在整理回覆…</div>
             </div>
           )}
           {chatError && (

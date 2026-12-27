@@ -6,10 +6,32 @@ import { formatUsd } from "../stageMeta";
 type AssetAction = "revise" | "regenerate" | "variant";
 
 const ACTION_LABELS: Record<AssetAction, string> = {
-  revise: "修改（image edit）",
+  revise: "修改圖片",
   regenerate: "重新生成",
-  variant: "新尺寸／渠道 variant",
+  variant: "新尺寸／渠道版本",
 };
+
+const STATUS_LABELS: Record<string, string> = {
+  committed: "已完成",
+  completed: "已完成",
+  running: "生成中",
+  pending: "等待中",
+  failed: "失敗",
+  qa_passed: "已通過品檢",
+  qa_failed: "品檢未通過",
+  needs_reconcile: "待確認",
+};
+
+const QA_LABELS: Record<string, string> = {
+  PASS: "通過",
+  REVISE: "建議修改",
+  FAIL: "不通過",
+};
+
+function statusText(value: unknown): string {
+  const key = String(value ?? "");
+  return STATUS_LABELS[key] ?? (key || "—");
+}
 
 function errText(error: unknown): string {
   if (error instanceof Error) return error.message;
@@ -198,15 +220,15 @@ export function AssetGenerationPanel(props: {
         <div>
           <strong>AI 影像工作</strong>
           <div className="tiny">
-            asset {asset.id} ｜ 角色：{roleRef ?? "未選取（需美術設計）"} ｜ 版本血緣與生成流程
+            版本紀錄與影像生成
           </div>
         </div>
-        <span className="pill pill-purple">Stage 4B</span>
+        <span className="pill pill-purple">影像生成</span>
       </div>
 
       {roleRef !== "art-director" && (
         <div className="banner banner-amber" role="status">
-          請先在左側選擇「美術設計」；伺服器只允許 art-director + collab + 寫回同一 asset 的視覺工作。
+          請先在左側選擇「美術設計」，才能使用影像生成。
         </div>
       )}
 
@@ -270,7 +292,7 @@ export function AssetGenerationPanel(props: {
           {action === "revise"
             ? "修改指示（必填）"
             : action === "regenerate"
-              ? "生成提示（選填；留空沿用來源版本 generator spec）"
+              ? "生成提示（選填；留空沿用來源版本）"
               : "生成提示（必填）"}
         </span>
         <textarea
@@ -282,7 +304,7 @@ export function AssetGenerationPanel(props: {
             action === "revise"
               ? "例如：保留原圖構圖與品牌色，只把標題改得更清楚、提高手機可讀性"
               : action === "regenerate"
-                ? "留空會沿用來源版本保存的 generator spec prompt；也可輸入新的提示"
+                ? "留空會沿用來源版本的生成提示；也可輸入新的提示"
                 : "描述想生成的畫面、主體、氛圍與不可出現的元素"
           }
         />
@@ -325,16 +347,16 @@ export function AssetGenerationPanel(props: {
       {plan && (
         <div className="asset-plan-preview" data-testid="asset-plan-preview">
           <div className="between">
-            <strong>生成計畫 preview</strong>
-            <span className="pill">需確認後才呼叫生成</span>
+            <strong>生成確認</strong>
+            <span className="pill">確認後才會開始生成</span>
           </div>
           <div className="tiny">
-            來源版本 v{String(plan.sourceVersionNumber)} ｜ sha {String(plan.sourceSha256).slice(0, 12)}… ｜
-            操作 {String(plan.renderOperation)} ｜ adapter {String(plan.adapterName)}
+            來源版本 v{String(plan.sourceVersionNumber)} ｜ 操作{" "}
+            {ACTION_LABELS[String(plan.renderOperation) as AssetAction] ?? String(plan.renderOperation)}
           </div>
           <div className="tiny">
             尺寸 {String(plan.width)}×{String(plan.height)}
-            {plan.aspectRatio ? `（${String(plan.aspectRatio)}）` : ""} ｜ variant {String(plan.variantCount)} ｜
+            {plan.aspectRatio ? `（${String(plan.aspectRatio)}）` : ""} ｜ 產生 {String(plan.variantCount)} 張 ｜
             預估成本 {formatUsd(Number(plan.estimatedCostUsd ?? 0))} {String(plan.currency)}
             {plan.costLimitUsd !== null && plan.costLimitUsd !== undefined
               ? ` ｜ 上限 ${formatUsd(Number(plan.costLimitUsd))}`
@@ -345,13 +367,6 @@ export function AssetGenerationPanel(props: {
               預估成本超過原本上限；請將上方成本上限調高到至少 {formatUsd(Number(plan.estimatedCostUsd ?? 0))} 才能確認。
             </div>
           )}
-          <div className="tiny">
-            adapter 能力：{Array.isArray(plan.adapterOperations) && plan.adapterOperations.length > 0
-              ? plan.adapterOperations.join("、")
-              : "無"}
-            {plan.adapterSupportsAbortSignal ? " ｜ 支援取消 signal" : " ｜ 取消僅 best effort"}
-            {plan.adapterSupportsIdempotency ? " ｜ 支援 idempotency" : " ｜ 無 idempotency 能力（事後對帳）"}
-          </div>
         </div>
       )}
 
@@ -361,15 +376,15 @@ export function AssetGenerationPanel(props: {
           data-testid="asset-job-result"
           role="status"
         >
-          <strong>Job 結果：{String(result.outcome)}</strong>
+          <strong>生成結果：{result.outcome === "committed" ? "已完成" : statusText(result.outcome)}</strong>
           <div className="tiny">
-            job {String(result.job?.id ?? "—")} ｜ 狀態 {String(result.job?.status ?? "—")}
-            {result.job?.qa_report?.verdict ? ` ｜ QA ${String(result.job.qa_report.verdict)}` : ""}
+            狀態：{statusText(result.job?.status)}
+            {result.job?.qa_report?.verdict ? ` ｜ 品檢 ${QA_LABELS[String(result.job.qa_report.verdict)] ?? String(result.job.qa_report.verdict)}` : ""}
             {result.message ? ` ｜ ${String(result.message)}` : ""}
           </div>
           {Array.isArray(result.versions) && result.versions.length > 0 && (
             <div className="tiny">
-              已建立 versions：{result.versions.map((v: any) => `v${v.version_number}（${String(v.status)}）`).join("、")}
+              已產生版本：{result.versions.map((v: any) => `v${v.version_number}（${statusText(v.status)}）`).join("、")}
             </div>
           )}
         </div>
@@ -377,8 +392,8 @@ export function AssetGenerationPanel(props: {
 
       <div className="stack-sm">
         <div className="between">
-          <strong>版本血緣</strong>
-          <span className="tiny">{versions.length} 個版本 ｜ 目前 {currentVersionId?.slice(0, 18) ?? "—"}…</span>
+          <strong>版本紀錄</strong>
+          <span className="tiny">{versions.length} 個版本</span>
         </div>
         {versionsError && <div className="tiny" style={{ color: "var(--red, #ff8a8a)" }}>{versionsError}</div>}
         {versions.length === 0 && <div className="tiny">尚無版本紀錄。</div>}
@@ -392,14 +407,11 @@ export function AssetGenerationPanel(props: {
                 data-version-id={id}
               >
                 <div className="tiny">
-                  <strong>v{String(version.version_number)}</strong> ｜ {String(version.status)} ｜{" "}
-                  {String(version.operation)} ｜ sha {String(version.sha256).slice(0, 10)}…
-                  {version.parent_version_id ? ` ｜ parent ${String(version.parent_version_id).slice(0, 14)}…` : " ｜ 根版本"}
-                  {version.qa_report?.verdict ? ` ｜ QA ${String(version.qa_report.verdict)}` : ""}
+                  <strong>v{String(version.version_number)}</strong> ｜ {statusText(version.status)} ｜{" "}
+                  {ACTION_LABELS[String(version.operation) as AssetAction] ?? String(version.operation)}
+                  {version.qa_report?.verdict ? ` ｜ 品檢 ${QA_LABELS[String(version.qa_report.verdict)] ?? String(version.qa_report.verdict)}` : ""}
                 </div>
-                <div className="tiny">
-                  {String(version.task_id ? `job ${version.task_id}` : "legacy")} ｜ {String(version.created_at ?? "")}
-                </div>
+                <div className="tiny">{String(version.created_at ?? "")}</div>
               </div>
             );
           })}
@@ -441,13 +453,10 @@ export function AssetGenerationPanel(props: {
               ].map(({ label, version }) => (
                 <div className="card card-sm stack" key={label}>
                   <div className="tiny">
-                    {label}：{version ? `v${String(version.version_number)} · ${String(version.operation)} · ${String(version.status)}` : "—"}
+                    {label}：{version ? `v${String(version.version_number)} · ${ACTION_LABELS[String(version.operation) as AssetAction] ?? String(version.operation)} · ${statusText(version.status)}` : "—"}
                   </div>
                   {version?.file_url && (
                     <img className="asset-compare-img" src={String(version.file_url)} alt={`version ${label}`} />
-                  )}
-                  {version && (
-                    <div className="tiny inline-code">sha {String(version.sha256).slice(0, 16)}…</div>
                   )}
                 </div>
               ))}
@@ -458,8 +467,7 @@ export function AssetGenerationPanel(props: {
 
       {latestJob && (
         <div className="tiny">
-          最近 job：{String(latestJob.id)} ｜ {String(latestJob.status)}
-          {latestJob.error_code ? ` ｜ ${String(latestJob.error_code)}` : ""}
+          最近一次生成：{statusText(latestJob.status)}
         </div>
       )}
     </div>
