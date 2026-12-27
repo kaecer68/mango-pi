@@ -60,7 +60,15 @@ import { loadBotEntry } from "../../core/runtime/bot-registry";
 import { resolveBotModel } from "../../core/runtime/bot-model";
 import { computePolicyDigest, computeRoleExecutionContextDigest } from "../../core/runtime/bot-digest";
 import { canonicalJson } from "../../core/runtime/assistant-harness-router";
-import { getBotProposalById, insertBotProposal, markBotProposalStale, type BotProposalRow } from "../../core/db/bot-db";
+import {
+  getBotProposalById,
+  insertBotAuditLog,
+  insertBotProposal,
+  linkBotProposalA2ATask,
+  markBotProposalStale,
+  type BotProposalRow,
+} from "../../core/db/bot-db";
+import { getA2ATaskById, insertA2ATask } from "../../core/db/a2a-db";
 import {
   applyBotProposal,
   BotProposalError,
@@ -85,7 +93,11 @@ import { HarnessResponderError } from "../../core/runtime/harness-responder";
 import type { HarnessV2BotView } from "../../shared/types";
 import type { A2ADispatchPayload, A2APurpose, A2ARecipientSnapshot } from "../../shared/a2a-types";
 import { validateA2ADispatchPayload, validateA2ADispatchTarget } from "../../core/runtime/a2a-contracts";
-import { computeA2ADispatchIdempotencyDigest } from "../../core/runtime/a2a-digest";
+import {
+  buildA2AExtensionFromProposalRow,
+  computeA2ADispatchIdempotencyDigest,
+  type A2AExtensionMaterial,
+} from "../../core/runtime/a2a-digest";
 import { normalizeModelBinding } from "../../shared/model-binding";
 import { loadEffectivePipeline, loadEffectiveRoleProfile } from "../../core/engine/override-resolver";
 import { CatalogDb } from "../../core/db/catalog-db";
@@ -2125,6 +2137,7 @@ async function executeProposal(
   deps: ApiDeps,
   pending: PendingProposal,
   requestTenant: string,
+  proposalRow?: BotProposalRow | null,
 ): Promise<{ result: Record<string, unknown> }> {
   const { kind, target, payload, proposalId } = pending;
   // High-3 縱深防線：claim→執行之間若出現 freeze marker（例如未走 deployment lock 的工具直寫），立即停寫。
@@ -2137,7 +2150,13 @@ async function executeProposal(
   }
   const cutoverActive = isBotCutoverActive(deps.tenantsRoot);
   if (target.kind === "a2a_task") {
-    throw apiError(501, "A2A dispatch apply 尚未接線", "A2A_APPLY_NOT_IMPLEMENTED");
+    if (!proposalRow || proposalRow.kind !== "dispatch_a2a_task") {
+      throw apiError(409, "A2A 提案缺少 durable proposal row", "PROPOSAL_NOT_CONFIRMED");
+    }
+    if (proposalRow.tenant_id !== requestTenant) {
+      throw apiError(404, "找不到 proposal", "PROPOSAL_NOT_FOUND");
+    }
+    return { result: enqueueA2ATaskFromProposal(deps, proposalRow) };
   }
 
   if (target.kind === "assistant_model") {
@@ -2841,6 +2860,205 @@ export function resolveA2ARecipientSnapshot(input: {
   }
 }
 
+/** Apply 前以當下 sender/recipient 狀態重建 dispatch extension；任何 snapshot／allow-list 漂移在此 fail closed。 */
+export function buildDurableDispatchExtension(deps: ApiDeps, row: BotProposalRow): A2AExtensionMaterial {
+  if (row.kind !== "dispatch_a2a_task") {
+    throw apiError(409, "proposal 不是 dispatch_a2a_task", "A2A_INVALID_PROPOSAL");
+  }
+  let payloadRaw: unknown;
+  try {
+    payloadRaw = JSON.parse(row.payload_json) as unknown;
+  } catch {
+    throw apiError(409, "dispatch payload 不是合法 JSON", "A2A_INVALID_BODY");
+  }
+  const parsed = validateA2ADispatchPayload(payloadRaw);
+  if (!parsed.ok) throw apiError(409, parsed.issue.message, parsed.issue.code);
+  const payload = parsed.value;
+  const tenantDir = path.join(deps.tenantsRoot, row.tenant_id);
+  const target = validateA2ADispatchTarget({
+    payload,
+    senderBotId: row.bot_id,
+    tenant: row.tenant_id,
+    registryDir: deps.registryDir,
+    tenantDir,
+  });
+  if (!target.ok) throw apiError(409, target.issue.message, target.issue.code);
+  const recipient = resolveA2ARecipientSnapshot({
+    deps,
+    tenant: row.tenant_id,
+    toBotId: payload.to_bot_id,
+    purpose: payload.purpose,
+    sourceScope: payload.source_scope,
+    writeTarget: payload.write_target ?? null,
+    fromBotId: row.bot_id,
+  });
+  const extension = buildA2AExtensionFromProposalRow(row, { recipient, hop: target.hop });
+  if (!extension.ok) throw apiError(409, extension.issue.message, extension.issue.code);
+  return extension.value;
+}
+
+/** 已確認的 dispatch proposal → a2a_tasks(status=queued)；task 建檔、proposal 連結、audit 同一交易。 */
+function enqueueA2ATaskFromProposal(deps: ApiDeps, row: BotProposalRow): Record<string, unknown> {
+  if (!isA2AEnabled(deps)) {
+    throw apiError(409, "A2A 尚未啟用", "A2A_DISABLED");
+  }
+  let payloadRaw: unknown;
+  try {
+    payloadRaw = JSON.parse(row.payload_json) as unknown;
+  } catch {
+    throw apiError(409, "dispatch payload 不是合法 JSON", "A2A_INVALID_BODY");
+  }
+  const parsed = validateA2ADispatchPayload(payloadRaw);
+  if (!parsed.ok) throw apiError(409, parsed.issue.message, parsed.issue.code);
+  const payload = parsed.value;
+  if (
+    !row.resolved_model_digest ||
+    !row.to_bot_id ||
+    !row.to_bot_digest ||
+    !row.to_resolved_model_digest ||
+    !row.recipient_route_fingerprint ||
+    !row.recipient_policy_digest ||
+    !row.recipient_role_execution_context_digest ||
+    !row.recipient_profile_id ||
+    row.recipient_profile_revision === null ||
+    row.recipient_profile_revision < 1 ||
+    !row.confirmation_digest ||
+    !row.execution_digest ||
+    !row.confirmed_by ||
+    !row.confirmed_at ||
+    !row.idempotency_digest ||
+    !row.grantor_principal ||
+    !row.grantor_scope_json
+  ) {
+    throw apiError(409, "A2A 提案缺少已凍結的 snapshot 或 grantor", "A2A_PROPOSAL_SNAPSHOT_MISSING");
+  }
+  const tenantDir = path.join(deps.tenantsRoot, row.tenant_id);
+  const db = CatalogDb.open(tenantDir);
+  try {
+    let parentHop = 0;
+    let parentVisited: string[] = [];
+    if (payload.parent_task_id) {
+      const parent = getA2ATaskById(db.db, { taskId: payload.parent_task_id, tenantId: row.tenant_id });
+      if (!parent) {
+        throw apiError(409, "找不到 parent A2A task", "A2A_PARENT_NOT_FOUND");
+      }
+      parentHop = parent.hop;
+      try {
+        const parsedVisited = JSON.parse(parent.visited_bots_json) as unknown;
+        if (Array.isArray(parsedVisited)) {
+          parentVisited = parsedVisited.filter((item): item is string => typeof item === "string");
+        }
+      } catch {
+        parentVisited = [];
+      }
+    }
+    const target = validateA2ADispatchTarget({
+      payload,
+      senderBotId: row.bot_id,
+      tenant: row.tenant_id,
+      registryDir: deps.registryDir,
+      tenantDir,
+      parentHop,
+      visitedBots: parentVisited,
+    });
+    if (!target.ok) throw apiError(409, target.issue.message, target.issue.code);
+    const now = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + payload.ttl_sec * 1000).toISOString();
+    const visited = [...new Set([row.bot_id, ...target.visitedBots])];
+    db.db.exec("BEGIN IMMEDIATE");
+    try {
+      const taskId = insertA2ATask(db.db, {
+        tenant_id: row.tenant_id,
+        from_bot_id: row.bot_id,
+        from_bot_digest: row.effective_bot_digest,
+        from_resolved_model_digest: row.resolved_model_digest,
+        to_bot_id: row.to_bot_id,
+        to_bot_digest: row.to_bot_digest,
+        to_resolved_model_digest: row.to_resolved_model_digest,
+        grantor_principal: row.grantor_principal,
+        grantor_scope_json: row.grantor_scope_json,
+        grantor_route_fingerprint: row.grantor_route_fingerprint,
+        grantor_grant_count: row.grantor_grant_count,
+        sender_policy_digest: row.policy_digest,
+        recipient_policy_digest: row.recipient_policy_digest,
+        sender_role_execution_context_digest: row.role_execution_context_digest,
+        recipient_role_execution_context_digest: row.recipient_role_execution_context_digest,
+        parent_task_id: payload.parent_task_id ?? null,
+        hop: target.hop,
+        visited_bots_json: JSON.stringify(visited),
+        origin_conversation_id: row.conversation_id,
+        recipient_conversation_id: null,
+        source_scope_json: JSON.stringify(payload.source_scope),
+        write_target_json: payload.write_target ? JSON.stringify(payload.write_target) : null,
+        handoff_brief: payload.handoff_brief,
+        requested_tools_json: JSON.stringify(payload.requested_tools),
+        requested_proposal_kinds_json: JSON.stringify(payload.requested_proposal_kinds),
+        output_contract_json: JSON.stringify(payload.output_contract),
+        artifact_grants_json: JSON.stringify(payload.artifact_grants),
+        purpose: payload.purpose,
+        budget_json: JSON.stringify(payload.budget),
+        max_calls: payload.budget.max_calls,
+        idempotency_digest: row.idempotency_digest,
+        confirmation_digest: row.confirmation_digest,
+        execution_digest: row.execution_digest,
+        confirmed_by: row.confirmed_by,
+        confirmed_at: row.confirmed_at,
+        requires_human_confirm: 1,
+        status: "queued",
+        idempotency_key: row.idempotency_key,
+        sender_route_fingerprint: row.route_fingerprint,
+        recipient_route_fingerprint: row.recipient_route_fingerprint,
+        recipient_profile_id: row.recipient_profile_id,
+        recipient_profile_revision: row.recipient_profile_revision,
+        expires_at: expiresAt,
+        now,
+      });
+      if (
+        !linkBotProposalA2ATask(db.db, {
+          proposalId: row.proposal_id,
+          tenantId: row.tenant_id,
+          taskId,
+          now,
+        })
+      ) {
+        throw apiError(409, "無法連結 A2A 任務到提案", "PROPOSAL_CONFLICT");
+      }
+      insertBotAuditLog(db.db, {
+        at: now,
+        tenant_id: row.tenant_id,
+        bot_id: row.bot_id,
+        effective_bot_digest: row.effective_bot_digest,
+        resolved_model_digest: row.resolved_model_digest,
+        project_config_digest: row.project_config_digest,
+        role_execution_context_digest: row.role_execution_context_digest,
+        policy_digest: row.policy_digest,
+        actor_type: "user",
+        actor_id: row.confirmed_by,
+        action: "a2a_task_queued",
+        scope_key: row.scope_key,
+        route_fingerprint: row.route_fingerprint,
+        decision: "allow",
+        detail_json: JSON.stringify({
+          proposal_id: row.proposal_id,
+          task_id: taskId,
+          to_bot_id: payload.to_bot_id,
+        }),
+      });
+      db.db.exec("COMMIT");
+      return { task_id: taskId, a2a_task_id: taskId, status: "queued", to_bot_id: payload.to_bot_id };
+    } catch (error) {
+      try {
+        db.db.exec("ROLLBACK");
+      } catch {
+        // 交易已回滾
+      }
+      throw error;
+    }
+  } finally {
+    db.close();
+  }
+}
+
 export function registerHarnessV2Routes(app: Hono, deps: ApiDeps): void {
   // Phase 2C P1-1：cutover state 損壞 → 全部 harness v2 API fail closed（不得選舊或新權威）。
   app.use("/api/harness/v2/*", async (_c, next) => {
@@ -3431,7 +3649,11 @@ async function runFlagOnHarnessChatRequest(
     assertScopeMatchesSource(scope, sourceScope);
     let earlyResponse: ReturnType<typeof c.json> | null = null;
     let pendingRef: PendingProposal | null = null;
-    let durableApply: { row: BotProposalRow; snapshot: BotProposalExecutionSnapshot } | null = null;
+    let durableApply: {
+      row: BotProposalRow;
+      snapshot: BotProposalExecutionSnapshot;
+      a2aExtension?: unknown;
+    } | null = null;
     const execHolder: { promise: Promise<{ result: Record<string, unknown> }> | null } = { promise: null };
     const runApplyLocked = (): void => {
     const cutoverRead = readBotCutoverState(deps.tenantsRoot);
@@ -3610,10 +3832,22 @@ async function runFlagOnHarnessChatRequest(
         throw apiError(409, "提案已過期，請重新產生提案。", "PROPOSAL_EXPIRED");
       }
       const snapshot = buildDurableProposalExecutionSnapshot(deps, durableRow);
+      let durableA2AExtension: unknown = undefined;
+      if (durableRow.kind === "dispatch_a2a_task") {
+        if (!isA2AEnabled(deps)) {
+          throw apiError(409, "A2A 尚未啟用", "A2A_DISABLED");
+        }
+        durableA2AExtension = buildDurableDispatchExtension(deps, durableRow);
+      }
       const expectedDigest = durableRow.confirmation_digest ?? "";
       const actualDigest =
         snapshot && durableRow.confirmed_by
-          ? computeBotProposalConfirmationDigest(durableRow, durableRow.confirmed_by, snapshot)
+          ? computeBotProposalConfirmationDigest(
+              durableRow,
+              durableRow.confirmed_by,
+              snapshot,
+              durableA2AExtension,
+            )
           : "";
       if (!snapshot || !expectedDigest || actualDigest !== expectedDigest) {
         const staleDb = CatalogDb.open(durableTenantDir);
@@ -3630,7 +3864,11 @@ async function runFlagOnHarnessChatRequest(
         }
         throw apiError(409, "提案確認後設定已改變，請重新產生提案。", "PROPOSAL_STALE");
       }
-      durableApply = { row: durableRow, snapshot };
+      durableApply = {
+        row: durableRow,
+        snapshot,
+        ...(durableA2AExtension !== undefined ? { a2aExtension: durableA2AExtension } : {}),
+      };
     }
     if (isBotCutoverWriteFrozen(deps.tenantsRoot)) {
       throw apiError(
@@ -3642,7 +3880,7 @@ async function runFlagOnHarnessChatRequest(
     // High-3 測試觀測點：claim 完成、即將開始執行（生產為 null 無副作用）。
     applyFreezeProbeForTests?.({ tenantsRoot: deps.tenantsRoot, proposalId, kind: pending.kind });
     if (durableApply) {
-      const { row: rowForApply, snapshot } = durableApply;
+      const { row: rowForApply, snapshot, a2aExtension: durableA2AExtension } = durableApply;
       const operator = operatorForDurable();
       execHolder.promise = (async () => {
         const db = CatalogDb.open(durableTenantDir);
@@ -3656,6 +3894,7 @@ async function runFlagOnHarnessChatRequest(
             attemptId: `att_${crypto.randomUUID()}`,
             leaseOwner: `legacy-apply:${process.pid}`,
             leaseExpiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
+            ...(durableA2AExtension !== undefined ? { a2aExtension: durableA2AExtension } : {}),
             handler: async () => {
               if (isBotCutoverWriteFrozen(deps.tenantsRoot)) {
                 throw apiError(
@@ -3664,7 +3903,12 @@ async function runFlagOnHarnessChatRequest(
                   "CUTOVER_FROZEN",
                 );
               }
-              const executed = await executeProposal(deps, { ...pending, target }, scope.tenant);
+              const executed = await executeProposal(
+                deps,
+                { ...pending, target },
+                scope.tenant,
+                rowForApply,
+              );
               return executed.result;
             },
           });
@@ -3939,10 +4183,11 @@ export function buildDurableProposalExecutionSnapshot(
     const tenantDir = path.join(deps.tenantsRoot, row.tenant_id);
     const entry = loadBotEntry({ registryDir: deps.registryDir, tenantDir, botId: row.bot_id });
     if (!entry || !entry.available) return null;
+    const purpose = row.kind === "dispatch_a2a_task" ? "a2a_summary" : "chat";
     const resolution = resolveBotModel({
       tenant: row.tenant_id,
       botId: row.bot_id,
-      purpose: "chat",
+      purpose,
       registryDir: deps.registryDir,
       tenantDir,
       providerOptions: providerCenterOptionsFor(deps),
@@ -4023,7 +4268,7 @@ export function buildDurableProposalExecutionSnapshot(
       tenant: row.tenant_id,
       bot_id: row.bot_id,
       role_ref: entry.bot.role_ref,
-      purpose: "chat",
+      purpose,
       scope: { brand, campaign, stage, mode },
       prompt_modules: entry.bot.config.prompt_modules,
       skills: entry.bot.config.skills,
@@ -4076,7 +4321,7 @@ export async function executeDurableBotProposal(
     payload: JSON.parse(row.payload_json) as Record<string, unknown>,
     confirmation: JSON.parse(row.confirmation_json) as HarnessProposalConfirmationV2,
   };
-  const executed = await executeProposal(deps, pending, row.tenant_id);
+  const executed = await executeProposal(deps, pending, row.tenant_id, row);
   return executed.result;
 }
 

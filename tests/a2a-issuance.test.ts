@@ -5,6 +5,7 @@ import { resolveAllowedProposalKinds } from "../shared/harness-scope";
 import { createUiApp } from "../ui/server";
 import { getBotProposalById } from "../core/db/bot-db";
 import { CatalogDb } from "../core/db/catalog-db";
+import { getA2ATaskById, listA2ATasks } from "../core/db/a2a-db";
 import { runBotProjectionSeed } from "../core/runtime/bot-projection";
 import {
   json,
@@ -208,5 +209,174 @@ describe("Phase 3 A2A：dispatch 政策與 issuance 接線", () => {
     const offCtx = await json(offCtxRes);
     expect(offCtxRes.status).toBe(200);
     expect(offCtx.resolved_route?.proposal_kinds ?? []).not.toContain("dispatch_a2a_task");
+  });
+});
+
+
+async function issueDispatch(app: ReturnType<typeof makeApp>) {
+  const ctxRes = await app.request(
+    `/api/harness/v2/bot/context?${new URLSearchParams({
+      tenant: "demo-tenant",
+      brand: "nordic-roast",
+      page: "/home",
+      mode: "collab",
+      botId: "orchestrator",
+    }).toString()}`,
+  );
+  const ctx = await json(ctxRes);
+  if (ctxRes.status !== 200) throw new Error(`context status ${ctxRes.status}: ${JSON.stringify(ctx)}`);
+  const chatRes = await app.request("/api/harness/v2/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      scopeVersion: 2,
+      tenant: "demo-tenant",
+      brand: "nordic-roast",
+      page: "/home",
+      mode: "collab",
+      message: "分派文案",
+      history: [],
+      botId: "orchestrator",
+      sourceScope: ctx.scope,
+      contextKey: ctx.contextKey,
+    }),
+  });
+  const chat = await json(chatRes);
+  if (chatRes.status !== 200) throw new Error(`chat status ${chatRes.status}: ${JSON.stringify(chat)}`);
+  if (!chat.proposal) throw new Error(`chat no proposal: ${JSON.stringify(chat)}`);
+  return chat.proposal.proposalId as string;
+}
+
+function botProposalUrl(proposalId: string, action: "confirm" | "apply"): string {
+  return `/api/bots/${encodeURIComponent("orchestrator")}/proposals/${encodeURIComponent(proposalId)}/${action}`;
+}
+
+describe("Phase 3 A2A：confirm／apply 建立 queued task", () => {
+  it("confirm 固定 grantor；apply 建立 queued a2a_task、連結 proposal、重播不重複；flag off fail closed", async () => {
+    const f = setup();
+    const app = makeApp(f, true);
+    const proposalId = await issueDispatch(app);
+
+    const offApp = makeApp(f, false);
+    const offConfirm = await offApp.request(botProposalUrl(proposalId, "confirm"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", confirmed_by: "owner-1" }),
+    });
+    expect(offConfirm.status).toBe(409);
+    expect((await json(offConfirm)).code).toBe("A2A_DISABLED");
+
+    const confirmRes = await app.request(botProposalUrl(proposalId, "confirm"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", confirmed_by: "owner-1" }),
+    });
+    const confirmed = await json(confirmRes);
+    if (confirmRes.status !== 200) throw new Error(`confirm status ${confirmRes.status}: ${JSON.stringify(confirmed)}`);
+    expect(confirmed.proposal?.status).toBe("confirmed");
+
+    const db = CatalogDb.open(f.tenantDir);
+    try {
+      const row = getBotProposalById(db.db, proposalId);
+      expect(row?.status).toBe("confirmed");
+      expect(row?.grantor_principal).toBe("owner-1");
+      expect(row?.grantor_scope_json).toBe(row?.source_scope_json);
+      expect(row?.grantor_route_fingerprint).toBe(row?.route_fingerprint);
+      expect(row?.grantor_grant_count).toBe(1);
+      expect(row?.confirmation_digest).toMatch(/^[0-9a-f]{64}$/);
+    } finally {
+      db.close();
+    }
+
+    const applyRes = await app.request(botProposalUrl(proposalId, "apply"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", operator: "owner-1" }),
+    });
+    const applied = await json(applyRes);
+    if (applyRes.status !== 200) throw new Error(`apply status ${applyRes.status}: ${JSON.stringify(applied)}`);
+    expect(applied.applied).toBe(true);
+    expect(applied.proposal?.status).toBe("applied");
+
+    const db2 = CatalogDb.open(f.tenantDir);
+    try {
+      const proposal = getBotProposalById(db2.db, proposalId);
+      expect(proposal?.a2a_task_id).toMatch(/^task_/);
+      const task = getA2ATaskById(db2.db, {
+        taskId: proposal!.a2a_task_id!,
+        tenantId: "demo-tenant",
+      });
+      expect(task?.status).toBe("queued");
+      expect(task?.from_bot_id).toBe("orchestrator");
+      expect(task?.to_bot_id).toBe("role:copywriter");
+      expect(task?.grantor_principal).toBe("owner-1");
+      expect(task?.grantor_grant_count).toBe(1);
+      expect(task?.confirmed_by).toBe("owner-1");
+      expect(task?.confirmation_digest).toBe(proposal?.confirmation_digest);
+      expect(task?.execution_digest).toBe(proposal?.execution_digest);
+      expect(task?.calls_started).toBe(0);
+      expect(task?.fence_token).toBe(0);
+      expect(listA2ATasks(db2.db, { tenantId: "demo-tenant" })).toHaveLength(1);
+      const audit = db2.db
+        .prepare("SELECT COUNT(*) AS n FROM bot_audit_log WHERE action = 'a2a_task_queued'")
+        .get() as { n: number };
+      expect(audit.n).toBe(1);
+    } finally {
+      db2.close();
+    }
+
+    const replayRes = await app.request(botProposalUrl(proposalId, "apply"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", operator: "owner-1" }),
+    });
+    const replay = await json(replayRes);
+    expect(replayRes.status).toBe(200);
+    expect(replay.already_applied).toBe(true);
+    const db3 = CatalogDb.open(f.tenantDir);
+    try {
+      expect(listA2ATasks(db3.db, { tenantId: "demo-tenant" })).toHaveLength(1);
+    } finally {
+      db3.close();
+    }
+  });
+
+  it("confirm 後 recipient 模型／route 漂移 → apply 409 PROPOSAL_STALE 且零 task", async () => {
+    const f = setup();
+    const app = makeApp(f, true);
+    const proposalId = await issueDispatch(app);
+    const confirmRes = await app.request(botProposalUrl(proposalId, "confirm"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", confirmed_by: "owner-1" }),
+    });
+    expect(confirmRes.status).toBe(200);
+
+    writeTenantRoleOverride(f.tenantsRoot, "demo-tenant", "copywriter", {
+      provider: "custom-openai",
+      model: "m-exec",
+      thinking: "off",
+    });
+    const seed = runBotProjectionSeed({
+      registryDir: f.registryDir,
+      tenantsRoot: f.tenantsRoot,
+      configPath: f.configPath,
+    });
+    expect(seed.verified).toBe(true);
+
+    const applyRes = await app.request(botProposalUrl(proposalId, "apply"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", operator: "owner-1" }),
+    });
+    expect(applyRes.status).toBe(409);
+    expect((await json(applyRes)).code).toBe("PROPOSAL_STALE");
+    const db = CatalogDb.open(f.tenantDir);
+    try {
+      expect(getBotProposalById(db.db, proposalId)?.status).toBe("stale");
+      expect(listA2ATasks(db.db, { tenantId: "demo-tenant" })).toHaveLength(0);
+    } finally {
+      db.close();
+    }
   });
 });

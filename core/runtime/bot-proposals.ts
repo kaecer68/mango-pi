@@ -277,6 +277,7 @@ export async function applyBotProposal(
     attemptId: string;
     leaseOwner: string;
     leaseExpiresAt: string;
+    a2aExtension?: unknown;
     now?: string;
     handler: (proposal: BotProposalRow) => Promise<unknown>;
   },
@@ -302,8 +303,16 @@ export async function applyBotProposal(
   if (row.confirmed_by !== params.operator) {
     throw new BotProposalError(403, "CONFIRMATION_ACTOR_MISMATCH", "只有確認這個提案的人可以套用。");
   }
+  if (row.kind === "dispatch_a2a_task" && params.a2aExtension === undefined) {
+    throw new BotProposalError(409, "A2A_APPLY_REQUIRES_EXTENSION", "A2A 提案套用需要完整的 extension snapshot。");
+  }
   const confirmationDigest = row.confirmation_digest ?? computeBotProposalConfirmationDigest(row, row.confirmed_by ?? "");
-  const executionDigest = computeBotProposalConfirmationDigest(row, row.confirmed_by ?? "", params.execution);
+  const executionDigest = computeBotProposalConfirmationDigest(
+    row,
+    row.confirmed_by ?? "",
+    params.execution,
+    params.a2aExtension,
+  );
   if (executionDigest !== confirmationDigest) {
     markBotProposalStale(db, {
       proposalId: row.proposal_id,
