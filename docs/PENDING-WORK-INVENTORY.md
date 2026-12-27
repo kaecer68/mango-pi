@@ -36,7 +36,7 @@
 ### Phase 4 Bot UI／Phase 5 退場
 - Phase 4 已完成第一／第二切片；尚未完成：proposal card/apply、orchestrator console、審批佇列、完整 K1–K5 矩陣（offline_rules、無 vision、無 writeTarget、專案覆寫 UI 對照）、跳至最新/搜尋、復原已刪對話 UI、focus trap。
 - D8：`/api/harness/v2/*` 退場需 active-client 證明、用量觀察、in-flight 遷移與 reverse recovery；Phase 5 未做。
-- `bot_proposals` durable API／狀態機仍未完成；custom bot tombstone／lifecycle 已完成。
+- `bot_proposals`：durable 核心狀態機（pending→confirmed→applying→applied／failed／needs_reconcile、reject／expired／stale、CAS＋fence＋lease、confirmation／execution digest）與 list／get／confirm／reject API 已完成；尚未接 apply handler、chat／legacy 核發寫入與 A2A extension。custom bot tombstone／lifecycle 已完成。
 
 ### Assets／成本／測試
 - **已完成（commit `b5820e6`）**：`recordAssetJobCall` actor/journal/bot/usage 整合（`core/db/catalog-db.ts`、`core/runtime/asset-version-jobs.ts`、`tests/asset-job-call-journal.test.ts` 10 tests；相關 24 tests PASS）。限制：目前直接寫 finished journal（無 pre-call started）、executor 使用相容值 `actor_id=image-adapter`、`owner_attempt_id` 空時 fallback `attempt-default`。
