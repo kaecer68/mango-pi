@@ -39,7 +39,7 @@
 - `bot_proposals` durable API／狀態機仍未完成；custom bot tombstone／lifecycle 已完成。
 
 ### Assets／成本／測試
-- **待收尾（未 commit）**：`recordAssetJobCall` actor/journal/bot/usage 整合已在工作樹完成並通過全量測試（`core/db/catalog-db.ts`、`core/runtime/asset-version-jobs.ts`、`tests/asset-job-call-journal.test.ts` 10 tests），尚未 fresh review／commit；限制：目前直接寫 finished journal（無 pre-call started）、executor 使用相容值 `actor_id=image-adapter`、`owner_attempt_id` 空時 fallback `attempt-default`。
+- **已完成（commit `b5820e6`）**：`recordAssetJobCall` actor/journal/bot/usage 整合（`core/db/catalog-db.ts`、`core/runtime/asset-version-jobs.ts`、`tests/asset-job-call-journal.test.ts` 10 tests；相關 24 tests PASS）。限制：目前直接寫 finished journal（無 pre-call started）、executor 使用相容值 `actor_id=image-adapter`、`owner_attempt_id` 空時 fallback `attempt-default`。
 - Asset chat proposal kinds 仍回 501（目前走專用 Assets 面板 API）；需整合或明確認可維持獨立路徑。
 - D11：cost cap 是 best-effort；max_turns/task max_calls CAS hard 上限之外仍有部分成本護欄需補；usage 未知成本維持 NULL 但 budget/UI 設計需持續驗證。
 - 真實 cutover 後的實體營運：其他 tenant 未 cutover；真實 reverse 未演練／未執行；多主機／多 worker 真實 drain 仍未演練（目前僅單機與 temp process 測試）。
@@ -49,13 +49,13 @@
 ## 驗證（2026-12-27）
 
 - `npm run typecheck` PASS；`npm run typecheck:web` PASS；`npm run build:web` PASS。
-- 全量 `npm test`：68 files / 753 tests PASS（含工作樹中未 commit 的 asset-job tests）。
+- 全量 `npm test`：68 files / 753 tests PASS（含 `asset-job-call-journal` tests）。
 - 所有測試使用 temp/mock；未新增真實 provider 付費呼叫。
 
 ## 真實環境現況（2026-12-26）
 
 - Tenant：`self-portfolio`（`/Users/kaecer/workspace-1/mango-pi-clients`）。
-- 最新 commits：`391e4e1`（UI/UX 文案清掃）、`be67ff8`（多模態標籤）、`ee19f71`（Team bot-store model reading）、`853a56e`（assistant selector）。
+- 最新 commits：`b5820e6`（asset job call journal 整合）、`391e4e1`（UI/UX 文案清掃）、`be67ff8`（多模態標籤）、`ee19f71`（Team bot-store model reading）、`853a56e`（assistant selector）。
 - Cutover：已完成、`status` mode=cutover valid=true；reverse 未執行。
 - Setup 目前掛載：`minimax-cn`（credentials；MiniMax-M4、DeepSeek-Flash、MiniMax-M3.1-Flash）與 `commandcode`（credentials；7 個模型）；OpenAI／DeepSeek 先前由本工作階段誤加設定已移除，底座仍在新增目錄。
 - 角色：由使用者人工選擇；目前已綁定 `art-director`、`copywriter`、`pm-macro`、`pm-product`、`strategist`、`video-director`；未綁定 `distribution-ops`、`reviewers/brief-auditor`、`reviewers/copy-auditor`、`reviewers/positioning-auditor`、`reviewers/strategy-auditor`、`reviewers/vlm-visual-qa`。
