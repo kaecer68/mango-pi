@@ -79,9 +79,35 @@ export interface A2ATaskResponderArtifact {
   sha256: string;
 }
 
+export interface A2ARecipientProposalInput {
+  kind: string;
+  payload: Record<string, unknown>;
+  title?: string;
+}
+
+export interface A2ARecipientProposalSubmitInput {
+  task: A2ATaskRow;
+  payload: A2ADispatchPayload;
+  proposal: A2ARecipientProposalInput;
+  attemptId: string;
+  fenceToken: number;
+  journalId: string;
+  now: string;
+}
+
+export type A2ARecipientProposalSubmitResult =
+  | { ok: true; proposalId: string }
+  | { ok: false; code: string; message: string };
+
+export type A2ARecipientProposalSubmitter = (
+  db: DatabaseSync,
+  input: A2ARecipientProposalSubmitInput,
+) => A2ARecipientProposalSubmitResult;
+
 export interface A2ATaskResponderResult {
   text: string;
   artifacts?: A2ATaskResponderArtifact[];
+  proposal?: A2ARecipientProposalInput;
   usage?: A2ATaskCallUsage | null;
 }
 
@@ -96,6 +122,13 @@ export type A2AWorkerRunOutcome =
       journalId: string;
       messageId: string;
       artifactIds: string[];
+    }
+  | {
+      outcome: "waiting_approval";
+      task: A2ATaskRow;
+      journalId: string;
+      messageId: string;
+      proposalId: string;
     }
   | { outcome: "failed"; task: A2ATaskRow; code: string; message: string }
   | { outcome: "needs_reconcile"; task: A2ATaskRow; code: string; message: string }
@@ -153,6 +186,7 @@ export async function runA2ATaskWorkerOnce(
     guard: A2ATaskSnapshotGuard;
     prepareCall: A2ATaskPrepareCall;
     responder: A2ATaskResponder;
+    submitProposal?: A2ARecipientProposalSubmitter;
     now?: string;
   },
 ): Promise<A2AWorkerRunOutcome> {
@@ -220,11 +254,10 @@ export async function runA2ATaskWorkerOnce(
   if (!parsed.ok) return fail(parsed.issue.code, parsed.issue.message);
   const payload = parsed.value;
 
-  // v1 worker 目前只處理 verdict／artifact_refs；proposal 需 waiting_approval 路徑（下一階段）。
-  if (payload.output_contract.kind === "proposal") {
+  if (payload.output_contract.kind === "proposal" && !params.submitProposal) {
     return fail(
       "A2A_WAITING_APPROVAL_NOT_IMPLEMENTED",
-      "output_contract=proposal 的 waiting_approval 流程尚未接線",
+      "output_contract=proposal 的 waiting_approval submitters 尚未接線",
     );
   }
 
@@ -349,6 +382,53 @@ export async function runA2ATaskWorkerOnce(
     });
     const artifacts = responderResult.artifacts ?? [];
     const contract = payload.output_contract;
+    if (contract.kind === "proposal") {
+      if (artifacts.length > 0) {
+        throw new A2AWorkerReconcileError(
+          "A2A_OUTPUT_CONTRACT_VIOLATION",
+          "output_contract=proposal 不可回傳 artifacts",
+        );
+      }
+      if (!responderResult.proposal) {
+        throw new A2AWorkerReconcileError(
+          "A2A_OUTPUT_CONTRACT_VIOLATION",
+          "output_contract=proposal 必須回傳 proposal",
+        );
+      }
+      const submitted = params.submitProposal!(db, {
+        task: call.task,
+        payload,
+        proposal: responderResult.proposal,
+        attemptId: params.attemptId,
+        fenceToken: call.task.fence_token,
+        journalId: call.journalId,
+        now,
+      });
+      if (!submitted.ok) {
+        return fail(submitted.code, submitted.message);
+      }
+      const waitingTask = requireTask(db, task);
+      if (
+        waitingTask.status !== "waiting_approval" ||
+        waitingTask.pending_proposal_id !== submitted.proposalId
+      ) {
+        throw new A2AWorkerReconcileError(
+          "A2A_WAITING_APPROVAL_LINK_FAILED",
+          "task 未進入 waiting_approval 或 pending_proposal_id 不一致",
+        );
+      }
+      audit(db, waitingTask, "a2a_waiting_approval", {
+        proposal_id: submitted.proposalId,
+        journal_id: call.journalId,
+      });
+      return {
+        outcome: "waiting_approval",
+        task: waitingTask,
+        journalId: call.journalId,
+        messageId: reply.message_id,
+        proposalId: submitted.proposalId,
+      };
+    }
     if (contract.kind === "verdict" && artifacts.length > 0) {
       throw new A2AWorkerReconcileError(
         "A2A_OUTPUT_CONTRACT_VIOLATION",

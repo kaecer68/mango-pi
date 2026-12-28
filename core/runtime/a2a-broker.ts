@@ -353,6 +353,54 @@ export function failA2ATask(
   return transitionRunningA2ATask(db, { ...params, status: "failed" });
 }
 
+export function transitionWaitingApprovalA2ATask(
+  db: DatabaseSync,
+  params: {
+    tenantId: string;
+    taskId: string;
+    proposalId: string;
+    outcome: "completed" | "waiting_job" | "failed" | "stale" | "cancelled";
+    jobId?: string | null;
+    errorCode?: string | null;
+    now?: string;
+  },
+): boolean {
+  const now = params.now ?? new Date().toISOString();
+  const status =
+    params.outcome === "completed"
+      ? "completed"
+      : params.outcome === "waiting_job"
+        ? "waiting_job"
+        : params.outcome === "stale"
+          ? "stale"
+          : params.outcome === "cancelled"
+            ? "cancelled"
+            : "failed";
+  const pendingJobId =
+    params.outcome === "waiting_job" ? (params.jobId ?? null) : null;
+  if (params.outcome === "waiting_job" && !pendingJobId) return false;
+  const info = db
+    .prepare(
+      `UPDATE a2a_tasks
+       SET status = ?, pending_proposal_id = NULL, pending_job_id = ?,
+           error_code = ?, lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
+       WHERE task_id = ? AND tenant_id = ? AND status = 'waiting_approval'
+         AND pending_proposal_id = ?`,
+    )
+    .run(
+      status,
+      pendingJobId,
+      params.outcome === "completed" || params.outcome === "waiting_job"
+        ? null
+        : (params.errorCode ?? null),
+      now,
+      params.taskId,
+      params.tenantId,
+      params.proposalId,
+    );
+  return Number(info.changes) > 0;
+}
+
 export function markRunningA2ATaskNeedsReconcile(
   db: DatabaseSync,
   params: {

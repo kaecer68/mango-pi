@@ -72,6 +72,7 @@ import {
 import { requireBotId } from "../../core/runtime/bot-id";
 import { isBotRouterEnabled, isA2AEnabled } from "../../shared/feature-flags";
 import { buildA2AExtensionFromProposalRow } from "../../core/runtime/a2a-digest";
+import { transitionWaitingApprovalA2ATask } from "../../core/runtime/a2a-broker";
 import {
   assertBotStoreWriteAllowed,
   isBotCutoverActive,
@@ -95,6 +96,21 @@ function providerOptions(deps: ApiDeps): ProviderCenterOptions {
     ...(deps.modelCatalogCachePath ? { modelCatalogCachePath: deps.modelCatalogCachePath } : {}),
     ...(deps.providerCenterEnv ? { env: deps.providerCenterEnv } : {}),
   };
+}
+
+function linkedJobIdFromProposalResult(result: BotProposalRow): string | null {
+  if (!result.result_json) return null;
+  try {
+    const parsed = JSON.parse(result.result_json) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const record = parsed as Record<string, unknown>;
+      const jobId = pickString(record.job_id, record.asset_job_id, record.pending_job_id);
+      return jobId || null;
+    }
+  } catch {
+    // ignore malformed result
+  }
+  return null;
 }
 
 function tenantFromRequest(c: Context, body?: Record<string, unknown>): string {
@@ -1014,11 +1030,13 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
     if (!fs.existsSync(dbFile)) throw apiError(404, "找不到 proposal", "PROPOSAL_NOT_FOUND");
     const db = CatalogDb.open(tenantDir);
     try {
+      let linkedTaskId: string | null = null;
       try {
         const existing = getBotProposalById(db.db, proposalId);
         if (!existing || existing.tenant_id !== tenant || existing.bot_id !== botId) {
           throw apiError(404, "找不到 proposal", "PROPOSAL_NOT_FOUND");
         }
+        linkedTaskId = existing.a2a_task_id ?? null;
         let a2aExtension: unknown = undefined;
         let grantor:
           | { scopeJson: string; routeFingerprint?: string | null; grantCount: number }
@@ -1064,7 +1082,18 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
         });
         return c.json({ ok: true, botApiVersion: BOT_API_VERSION, proposal: proposalView(row) });
       } catch (error) {
-        if (error instanceof BotProposalError) throw apiError(error.status, error.message, error.code);
+        if (error instanceof BotProposalError) {
+          if (error.code === "PROPOSAL_EXPIRED" && linkedTaskId) {
+            transitionWaitingApprovalA2ATask(db.db, {
+              tenantId: tenant,
+              taskId: linkedTaskId,
+              proposalId,
+              outcome: "failed",
+              errorCode: "RECIPIENT_PROPOSAL_EXPIRED",
+            });
+          }
+          throw apiError(error.status, error.message, error.code);
+        }
         throw error;
       }
     } finally {
@@ -1097,6 +1126,15 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
           rejectedBy,
           ...(reason ? { reason } : {}),
         });
+        if (row.a2a_task_id) {
+          transitionWaitingApprovalA2ATask(db.db, {
+            tenantId: tenant,
+            taskId: row.a2a_task_id,
+            proposalId: row.proposal_id,
+            outcome: "failed",
+            errorCode: "RECIPIENT_PROPOSAL_REJECTED",
+          });
+        }
         insertBotAuditLog(db.db, {
           tenant_id: tenant,
           bot_id: botId,
@@ -1168,6 +1206,15 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
           }
           const snapshot = buildDurableProposalExecutionSnapshot(deps, row);
           if (!snapshot) {
+            if (row.a2a_task_id) {
+              transitionWaitingApprovalA2ATask(db.db, {
+                tenantId: tenant,
+                taskId: row.a2a_task_id,
+                proposalId: row.proposal_id,
+                outcome: "stale",
+                errorCode: "RECIPIENT_PROPOSAL_STALE",
+              });
+            }
             throw apiError(409, "目前 bot 或模型設定已改變，請重新產生提案。", "PROPOSAL_STALE");
           }
           const a2aExtension =
@@ -1186,6 +1233,16 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
               handler: async (proposal) => executeDurableBotProposal(deps, proposal),
             });
             if (result.applied) {
+              if (result.proposal.a2a_task_id) {
+                const jobId = linkedJobIdFromProposalResult(result.proposal);
+                transitionWaitingApprovalA2ATask(db.db, {
+                  tenantId: tenant,
+                  taskId: result.proposal.a2a_task_id,
+                  proposalId: result.proposal.proposal_id,
+                  outcome: jobId ? "waiting_job" : "completed",
+                  ...(jobId ? { jobId } : {}),
+                });
+              }
               insertBotAuditLog(db.db, {
                 tenant_id: tenant,
                 bot_id: botId,
@@ -1211,7 +1268,26 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
               proposal: proposalView(result.proposal),
             });
           } catch (error) {
-            if (error instanceof BotProposalError) throw apiError(error.status, error.message, error.code);
+            if (error instanceof BotProposalError) {
+              if (row.a2a_task_id && error.code === "PROPOSAL_STALE") {
+                transitionWaitingApprovalA2ATask(db.db, {
+                  tenantId: tenant,
+                  taskId: row.a2a_task_id,
+                  proposalId: row.proposal_id,
+                  outcome: "stale",
+                  errorCode: "RECIPIENT_PROPOSAL_STALE",
+                });
+              } else if (row.a2a_task_id && error.code === "PROPOSAL_EXPIRED") {
+                transitionWaitingApprovalA2ATask(db.db, {
+                  tenantId: tenant,
+                  taskId: row.a2a_task_id,
+                  proposalId: row.proposal_id,
+                  outcome: "failed",
+                  errorCode: "RECIPIENT_PROPOSAL_EXPIRED",
+                });
+              }
+              throw apiError(error.status, error.message, error.code);
+            }
             if (error instanceof BotProposalNeedsReconcileError) {
               throw apiError(409, error.message, error.code);
             }
