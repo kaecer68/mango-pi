@@ -134,6 +134,8 @@ export interface UiServerOptions {
   botRouterEnabled?: boolean;
   /** Phase 3 A2A feature flag `MANGO_A2A`（預設關閉）。 */
   a2aEnabled?: boolean;
+  /** Phase 3 A2A 內部 worker 注入 responder（測試用）。 */
+  a2aTaskResponder?: ApiDeps["a2aTaskResponder"];
 }
 
 interface StartUiServerOptions extends UiServerOptions {
@@ -364,6 +366,7 @@ export function createUiApp(options: UiServerOptions = {}): Hono {
     botProjectionFault: options.botProjectionFault,
     botRouterEnabled: options.botRouterEnabled,
     a2aEnabled: options.a2aEnabled,
+    a2aTaskResponder: options.a2aTaskResponder,
     configPath: options.configPath,
     credentialsPath: options.credentialsPath,
     modelCatalogCachePath: options.modelCatalogCachePath,

@@ -7,6 +7,7 @@ import type { HarnessChatResponse, HarnessSnapshot, HarnessSnapshotV2 } from "..
 import type { RenderAdapter } from "../../adapters/base";
 import type { AssetJobQaEvaluator } from "../../core/runtime/asset-version-jobs";
 import type { BotChatResponder } from "../../core/runtime/bot-chat";
+import type { A2ATaskResponder } from "../../core/runtime/a2a-worker";
 import type { ProjectionFaultHook } from "../../core/runtime/bot-projection";
 
 export interface HarnessResponderInput {
@@ -48,6 +49,8 @@ export interface ApiDeps {
   assetJobQa?: AssetJobQaEvaluator;
   /** Phase 1 bot chat：測試可注入 mock responder；未注入時只回 offline_rules（零 provider 呼叫）。 */
   botChatResponder?: BotChatResponder;
+  /** Phase 3 A2A：server 內部 worker 測試／執行注入 responder。 */
+  a2aTaskResponder?: A2ATaskResponder;
   /** Phase 1 projection：測試可注入 fault（write_projection / verify / restore 等）。 */
   botProjectionFault?: ProjectionFaultHook;
   /**
