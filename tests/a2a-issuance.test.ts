@@ -302,7 +302,7 @@ describe("Phase 3 A2A：confirm／apply 建立 queued task", () => {
       expect(row?.grantor_principal).toBe("owner-1");
       expect(row?.grantor_scope_json).toBe(row?.source_scope_json);
       expect(row?.grantor_route_fingerprint).toBe(row?.route_fingerprint);
-      expect(row?.grantor_grant_count).toBe(1);
+      expect(row?.grantor_grant_count).toBe(0);
       expect(row?.confirmation_digest).toMatch(/^[0-9a-f]{64}$/);
     } finally {
       db.close();
@@ -330,7 +330,7 @@ describe("Phase 3 A2A：confirm／apply 建立 queued task", () => {
       expect(task?.from_bot_id).toBe("orchestrator");
       expect(task?.to_bot_id).toBe("role:copywriter");
       expect(task?.grantor_principal).toBe("owner-1");
-      expect(task?.grantor_grant_count).toBe(1);
+      expect(task?.grantor_grant_count).toBe(0);
       expect(task?.confirmed_by).toBe("owner-1");
       expect(task?.confirmation_digest).toBe(proposal?.confirmation_digest);
       expect(task?.execution_digest).toBe(proposal?.execution_digest);
@@ -849,6 +849,72 @@ describe("Phase 3 A2A：worker recipient route capability 檢查", () => {
         .prepare("SELECT COUNT(*) AS n FROM bot_call_journal WHERE task_id = ?")
         .get(taskId) as { n: number };
       expect(journals.n).toBe(0);
+    } finally {
+      db2.close();
+    }
+  });
+});
+
+
+describe("Phase 3 A2A：confirm grant 驗證與 confirmation preview", () => {
+  it("preview 顯示完整欄位與 grants；跨 tenant grant confirm 409 且不改狀態", async () => {
+    const f = setup();
+    const app = makeApp(
+      f,
+      true,
+      { kind: "proposal", max_items: 1 },
+      {
+        artifact_grants: [
+          {
+            kind: "brief",
+            tenant_id: "other-tenant",
+            brand_id: null,
+            campaign_id: null,
+            ref_id: "brief-x",
+            version_id: "v1",
+            sha256: "a".repeat(64),
+          },
+        ],
+      },
+    );
+    const proposalId = await issueDispatch(app);
+    const db = CatalogDb.open(f.tenantDir);
+    try {
+      const row = getBotProposalById(db.db, proposalId);
+      expect(row?.confirmation_json).toBeTruthy();
+      const confirmation = JSON.parse(row!.confirmation_json) as {
+        type: string;
+        afterJson: Record<string, unknown>;
+      };
+      expect(confirmation.type).toBe("json_preview");
+      expect(confirmation.afterJson).toMatchObject({
+        to_bot_id: "role:copywriter",
+        purpose: "execute",
+        handoff_brief: "請整理本週文案方向",
+        artifact_grant_count: 1,
+        ttl_sec: 3600,
+      });
+      expect(Array.isArray(confirmation.afterJson.requested_tools)).toBe(true);
+      expect(confirmation.afterJson.source_scope).toBeTruthy();
+      expect(confirmation.afterJson.budget).toBeTruthy();
+      expect(confirmation.afterJson.recipient_snapshot).toBeTruthy();
+      expect(Array.isArray(confirmation.afterJson.artifact_grants)).toBe(true);
+      expect((confirmation.afterJson.artifact_grants as unknown[]).length).toBe(1);
+    } finally {
+      db.close();
+    }
+
+    const confirmRes = await app.request(botProposalUrl(proposalId, "confirm"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", confirmed_by: "owner-1" }),
+    });
+    expect(confirmRes.status).toBe(409);
+    expect((await json(confirmRes)).code).toBe("A2A_CROSS_TENANT");
+    const db2 = CatalogDb.open(f.tenantDir);
+    try {
+      expect(getBotProposalById(db2.db, proposalId)?.status).toBe("pending");
+      expect(listA2ATasks(db2.db, { tenantId: "demo-tenant" })).toHaveLength(0);
     } finally {
       db2.close();
     }

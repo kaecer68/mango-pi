@@ -411,3 +411,82 @@ describe("Phase 3 A2A：waiting_approval／waiting_job 與 linked 結果回寫",
     }
   });
 });
+
+
+describe("Phase 3 A2A：task TTL 強制", () => {
+  it("queued task 過期 → expired、零 claim、零 provider", () => {
+    const db = makeDb();
+    try {
+      const taskId = insertA2ATask(
+        db,
+        taskInput({
+          idempotency_key: "idem-ttl-queued",
+          expires_at: "2020-01-01T00:00:00.000Z",
+        }),
+      );
+      let guardCalls = 0;
+      const result = claimA2ATaskWithGuards(db, {
+        tenantId: "demo-tenant",
+        taskId,
+        attemptId: "att-1",
+        leaseOwner: "worker-1",
+        leaseExpiresAt: "2099-01-01T00:05:00.000Z",
+        now: "2026-12-28T00:00:00.000Z",
+        guard: (task) => {
+          guardCalls += 1;
+          return { ok: true, executionDigest: task.confirmation_digest };
+        },
+      });
+      expect(result.outcome).toBe("expired");
+      if (result.outcome === "expired") expect(result.code).toBe("A2A_TASK_EXPIRED");
+      expect(guardCalls).toBe(0);
+      const row = getA2ATaskById(db, { taskId })!;
+      expect(row.status).toBe("expired");
+      expect(row.error_code).toBe("A2A_TASK_EXPIRED");
+      expect(row.fence_token).toBe(0);
+      expect(row.calls_started).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("running task 過期 → beginA2ATaskCall 拒絕、零 journal/calls_started", () => {
+    const db = makeDb();
+    try {
+      const taskId = insertA2ATask(
+        db,
+        taskInput({
+          idempotency_key: "idem-ttl-running",
+          expires_at: "2020-01-01T00:00:00.000Z",
+          status: "running",
+          attempt_id: "att-1",
+          attempt_no: 1,
+          fence_token: 1,
+        }),
+      );
+      try {
+        beginA2ATaskCall(db, {
+          taskId,
+          tenantId: "demo-tenant",
+          attemptId: "att-1",
+          fenceToken: 1,
+          provider: "custom-openai",
+          model: "m-chat",
+          modelSource: "bot_binding",
+          now: "2026-12-28T00:00:00.000Z",
+        });
+        throw new Error("expected A2A_TASK_EXPIRED");
+      } catch (error) {
+        expect(error).toBeInstanceOf(A2ABrokerError);
+        expect((error as A2ABrokerError).code).toBe("A2A_TASK_EXPIRED");
+      }
+      expect(getA2ATaskById(db, { taskId })?.calls_started).toBe(0);
+      const journals = db
+        .prepare("SELECT COUNT(*) AS n FROM bot_call_journal WHERE task_id = ?")
+        .get(taskId) as { n: number };
+      expect(journals.n).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+});

@@ -31,10 +31,12 @@ import { insertBotAuditLog } from "../db/bot-db";
 
 export class A2AWorkerReconcileError extends Error {
   code: string;
-  constructor(code: string, message: string) {
+  usage: A2ATaskCallUsage | null;
+  constructor(code: string, message: string, usage: A2ATaskCallUsage | null = null) {
     super(message);
     this.name = "A2AWorkerReconcileError";
     this.code = code;
+    this.usage = usage;
   }
 }
 
@@ -133,6 +135,7 @@ export type A2AWorkerRunOutcome =
   | { outcome: "failed"; task: A2ATaskRow; code: string; message: string }
   | { outcome: "needs_reconcile"; task: A2ATaskRow; code: string; message: string }
   | { outcome: "stale"; task: A2ATaskRow; code: string; message: string }
+  | { outcome: "expired"; task: A2ATaskRow; code: string; message: string }
   | { outcome: "not_claimable"; task: A2ATaskRow }
   | { outcome: "not_found" };
 
@@ -206,6 +209,9 @@ export async function runA2ATaskWorkerOnce(
   }
   if (claim.outcome === "stale") {
     return { outcome: "stale", task: claim.task, code: claim.code, message: claim.message };
+  }
+  if (claim.outcome === "expired") {
+    return { outcome: "expired", task: claim.task, code: claim.code, message: claim.message };
   }
   const task = claim.task;
   audit(db, task, "a2a_claimed", { attempt_id: params.attemptId, fence_token: task.fence_token });
@@ -317,6 +323,19 @@ export async function runA2ATaskWorkerOnce(
   } catch (error) {
     if (error instanceof A2ABrokerError) {
       if (error.code === "BUDGET_EXCEEDED") return fail(error.code, error.message);
+      if (error.code === "A2A_TASK_EXPIRED") {
+        markRunningA2ATaskNeedsReconcile(db, {
+          taskId: task.task_id,
+          tenantId: task.tenant_id,
+          attemptId: params.attemptId,
+          fenceToken: task.fence_token,
+          errorCode: error.code,
+          now,
+        });
+        const updated = requireTask(db, task);
+        audit(db, updated, "reconcile_marked", { error_code: error.code });
+        return { outcome: "needs_reconcile", task: updated, code: error.code, message: error.message };
+      }
       if (error.code === "A2A_FENCE_MISMATCH" || error.code === "A2A_TASK_NOT_RUNNING") {
         return { outcome: "not_claimable", task: requireTask(db, task) };
       }
@@ -348,7 +367,7 @@ export async function runA2ATaskWorkerOnce(
       attemptId: params.attemptId,
       fenceToken: call.task.fence_token,
       status: error instanceof A2AWorkerReconcileError ? "unknown" : "failed",
-      usage: null,
+      usage: error instanceof A2AWorkerReconcileError ? (error.usage ?? null) : null,
       errorCode: code,
       now,
     });

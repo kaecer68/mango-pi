@@ -1675,6 +1675,7 @@ function buildConfirmation(
   kind: HarnessProposalKind,
   target: HarnessProposalTargetV2,
   payload: Record<string, unknown>,
+  recipientSnapshot?: A2ARecipientSnapshot | null,
 ): HarnessProposalConfirmationV2 {
   if (target.kind === "assistant_model" || target.kind === "tenant_role_model") {
     const binding = normalizeModelBinding({
@@ -1742,14 +1743,40 @@ function buildConfirmation(
     };
   }
   if (target.kind === "a2a_task") {
+    const grants = Array.isArray(payload.artifact_grants)
+      ? payload.artifact_grants.map((raw) => {
+          const grant = isPlainObject(raw) ? raw : {};
+          return {
+            ...grant,
+            display_name: `${String(grant.kind ?? "artifact")} ${String(grant.ref_id ?? "")}`.trim(),
+            content_preview_unavailable: true,
+            content_preview_note:
+              "無法在此預覽附件內容；確認即授權此 immutable ref 的版本與 hash（sha256 只作輔助）",
+          };
+        })
+      : [];
     return {
       type: "json_preview",
       targetLabel: `分派 A2A 任務：${target.fromBotId} → ${target.toBotId}`,
       afterJson: {
+        from_bot_id: target.fromBotId,
         to_bot_id: target.toBotId,
         purpose: payload.purpose,
+        source_scope: payload.source_scope ?? null,
+        write_target: payload.write_target ?? null,
         handoff_brief: payload.handoff_brief,
+        requested_tools: payload.requested_tools ?? [],
+        requested_proposal_kinds: payload.requested_proposal_kinds ?? [],
         output_contract: payload.output_contract,
+        artifact_grants: grants,
+        artifact_grant_count: grants.length,
+        budget: payload.budget ?? null,
+        ttl_sec: payload.ttl_sec ?? null,
+        parent_task_id: payload.parent_task_id ?? null,
+        hop: 1,
+        recipient_snapshot: recipientSnapshot ?? null,
+        grantor_note: "grantor 即此提案的確認者本人；不得由他人代理",
+        grantor_grant_count: grants.length,
       },
     };
   }
@@ -4730,7 +4757,7 @@ function tryBuildProposalInner(
     if (kind === "update_role_model_binding" && target.kind === "tenant_role_model") {
       payload.expected_sha256 = readTenantRoleModelState(deps, target.tenant, target.roleId).sha256;
     }
-    const confirmation = buildConfirmation(deps, scope, kind, target, payload);
+    const confirmation = buildConfirmation(deps, scope, kind, target, payload, recipientSnapshot);
     const proposalId = `hpr_${crypto.randomUUID()}`;
     const proposal: HarnessProposalV2 = {
       proposalId,
