@@ -23,6 +23,7 @@ import { normalizeModelBinding } from "../../shared/model-binding";
 import type { ModelBinding } from "../../shared/types";
 import { sha256Text } from "./yaml-guard";
 import { CatalogDb } from "../db/catalog-db";
+import { syncWaitingJobA2ATaskFromAssetJob } from "./a2a-broker";
 import { insertBotAuditLog } from "../db/bot-db";
 import { buildProviderCenterSnapshot, updateModelSlots } from "./model-catalog";
 import { loadBotRegistry, BotRegistryFatalError } from "./bot-registry";
@@ -1116,6 +1117,16 @@ function drainBotCutoverInFlightJobsInner(params: {
       const drained = db.drainInFlightAssetJobsForCutover(now);
       for (const item of drained) {
         jobs.push({ tenant, job_id: item.job_id, from: item.from_status, to: "needs_reconcile" });
+        if (item.a2a_task_id) {
+          syncWaitingJobA2ATaskFromAssetJob(db.db, {
+            tenantId: item.tenant_id,
+            taskId: item.a2a_task_id,
+            jobId: item.job_id,
+            jobStatus: "needs_reconcile",
+            errorCode: "CUTOVER_NEEDS_RECONCILE",
+            now,
+          });
+        }
       }
     } finally {
       db.close();

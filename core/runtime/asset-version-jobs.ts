@@ -25,6 +25,7 @@ import type {
   CatalogDb,
   CreateAssetVersionInput,
 } from "../db/catalog-db";
+import { syncWaitingJobA2ATaskFromAssetJob } from "./a2a-broker";
 
 export class AssetJobError extends Error {
   readonly code: string;
@@ -80,6 +81,7 @@ export interface CreateAssetGenerationJobInput {
   sourceVersionId?: string;
   campaignId?: string | null;
   brandId?: string;
+  a2aTaskId?: string | null;
 }
 
 export interface CreateAssetGenerationJobResult {
@@ -121,6 +123,22 @@ const activeJobControllers = new Map<string, AbortController>();
 
 function nowIso(): string {
   return new Date().toISOString();
+}
+
+function syncWaitingJobTaskForAssetJob(db: CatalogDb, job: AssetJobRecord): void {
+  if (!job.a2a_task_id) return;
+  try {
+    syncWaitingJobA2ATaskFromAssetJob(db.db, {
+      tenantId: job.tenant_id,
+      taskId: job.a2a_task_id,
+      jobId: job.id,
+      jobStatus: job.status,
+      ...(job.error_code ? { errorCode: job.error_code } : {}),
+      now: nowIso(),
+    });
+  } catch {
+    // task 同步為觀測性副作用；不覆蓋 asset job 主要狀態。
+  }
 }
 
 function jobFenceToken(job: AssetJobRecord): number {
@@ -699,7 +717,7 @@ function createAssetGenerationJobInner(
     role_execution_context_digest: null,
     policy_digest: null,
     conversation_id: null,
-    a2a_task_id: null,
+    a2a_task_id: input.a2aTaskId ?? null,
     purpose: null,
     model_source: null,
     attempt_id: null,
@@ -745,6 +763,7 @@ function createAssetGenerationJobInner(
     costLimitUsd: jobDraft.cost_limit_usd,
     currency: jobDraft.currency,
     estimatedCostUsd: estimated,
+    a2aTaskId: input.a2aTaskId ?? null,
   });
   return { job: created, reused: false, sourceVersion };
 }
@@ -761,7 +780,9 @@ export function cancelAssetJob(db: CatalogDb, jobId: string): AssetJobRecord {
     "cancelled",
     { finished_at: nowIso() },
   );
-  return updated ?? db.getAssetJob(jobId)!;
+  const result = updated ?? db.getAssetJob(jobId)!;
+  syncWaitingJobTaskForAssetJob(db, result);
+  return result;
 }
 
 function prepareBlobAndVersionInput(args: {
@@ -857,7 +878,7 @@ function listFilesRecursive(dir: string): string[] {
   return out.sort();
 }
 
-export async function runAssetGenerationJob(
+async function runAssetGenerationJobInner(
   input: RunAssetGenerationJobInput,
 ): Promise<AssetJobRunResult> {
   const { db, tenantDir, jobId, adapter } = input;
@@ -1459,6 +1480,14 @@ export async function runAssetGenerationJob(
   });
   if (commitResult.kind === "early") return commitResult.result;
   return { job: commitResult.job, outcome: "committed", versions: commitResult.versions };
+}
+
+export async function runAssetGenerationJob(
+  input: RunAssetGenerationJobInput,
+): Promise<AssetJobRunResult> {
+  const result = await runAssetGenerationJobInner(input);
+  syncWaitingJobTaskForAssetJob(input.db, result.job);
+  return result;
 }
 
 export interface ResumeAssetJobAfterCutoverReconcileInput {

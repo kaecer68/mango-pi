@@ -9,6 +9,8 @@ import {
   beginA2ATaskCall,
   claimA2ATaskWithGuards,
   reconcileExpiredA2ATaskLeases,
+  syncWaitingJobA2ATaskFromAssetJob,
+  transitionWaitingApprovalA2ATask,
 } from "../core/runtime/a2a-broker";
 
 const schemaSql = fs.readFileSync(
@@ -264,6 +266,146 @@ describe("Phase 3 A2A broker：claim guard、call inbox 與 lease reconcile", ()
       expect(expired?.lease_owner).toBeNull();
       expect(getA2ATaskById(db, { taskId: futureId })?.status).toBe("running");
       expect(reconcileExpiredA2ATaskLeases(db, { tenantId: "demo-tenant", now })).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+
+describe("Phase 3 A2A：waiting_approval／waiting_job 與 linked 結果回寫", () => {
+  it("waiting_approval → waiting_job（pending_job_id）；job committed → completed", () => {
+    const db = makeDb();
+    try {
+      const taskId = insertA2ATask(
+        db,
+        taskInput({
+          idempotency_key: "idem-wait-job-1",
+          status: "waiting_approval",
+          pending_proposal_id: "prop-1",
+        }),
+      );
+      expect(
+        transitionWaitingApprovalA2ATask(db, {
+          tenantId: "demo-tenant",
+          taskId,
+          proposalId: "prop-1",
+          outcome: "waiting_job",
+          jobId: "job-1",
+        }),
+      ).toBe(true);
+      const waiting = getA2ATaskById(db, { taskId })!;
+      expect(waiting.status).toBe("waiting_job");
+      expect(waiting.pending_job_id).toBe("job-1");
+      expect(waiting.pending_proposal_id).toBeNull();
+
+      expect(
+        syncWaitingJobA2ATaskFromAssetJob(db, {
+          tenantId: "demo-tenant",
+          taskId,
+          jobId: "job-1",
+          jobStatus: "committed",
+        }),
+      ).toBe(true);
+      const done = getA2ATaskById(db, { taskId })!;
+      expect(done.status).toBe("completed");
+      expect(done.pending_job_id).toBeNull();
+      expect(done.error_code).toBeNull();
+    } finally {
+      db.close();
+    }
+  });
+
+  it("linked proposal reject／stale 轉 failed／stale；job failed／cancelled／quarantined 映射 error code", () => {
+    const db = makeDb();
+    try {
+      const rejectedId = insertA2ATask(
+        db,
+        taskInput({
+          idempotency_key: "idem-wait-reject",
+          status: "waiting_approval",
+          pending_proposal_id: "prop-r",
+        }),
+      );
+      expect(
+        transitionWaitingApprovalA2ATask(db, {
+          tenantId: "demo-tenant",
+          taskId: rejectedId,
+          proposalId: "prop-r",
+          outcome: "failed",
+          errorCode: "RECIPIENT_PROPOSAL_REJECTED",
+        }),
+      ).toBe(true);
+      expect(getA2ATaskById(db, { taskId: rejectedId })?.status).toBe("failed");
+      expect(getA2ATaskById(db, { taskId: rejectedId })?.error_code).toBe(
+        "RECIPIENT_PROPOSAL_REJECTED",
+      );
+
+      for (const [key, jobStatus, expectedStatus, expectedCode] of [
+        ["idem-wait-failed", "failed", "failed", "JOB_FAILED"],
+        ["idem-wait-cancel", "cancelled", "failed", "JOB_CANCELLED"],
+        ["idem-wait-qa", "quarantined", "failed", "JOB_QA_BLOCKED"],
+      ] as const) {
+        const id = insertA2ATask(
+          db,
+          taskInput({
+            idempotency_key: key,
+            status: "waiting_job",
+            pending_job_id: `job-${key}`,
+          }),
+        );
+        expect(
+          syncWaitingJobA2ATaskFromAssetJob(db, {
+            tenantId: "demo-tenant",
+            taskId: id,
+            jobId: `job-${key}`,
+            jobStatus,
+          }),
+        ).toBe(true);
+        const row = getA2ATaskById(db, { taskId: id })!;
+        expect(row.status).toBe(expectedStatus);
+        expect(row.error_code).toBe(expectedCode);
+      }
+    } finally {
+      db.close();
+    }
+  });
+
+  it("job needs_reconcile 保留 pending_job_id；之後 committed 仍可完成", () => {
+    const db = makeDb();
+    try {
+      const taskId = insertA2ATask(
+        db,
+        taskInput({
+          idempotency_key: "idem-wait-reconcile",
+          status: "waiting_job",
+          pending_job_id: "job-r",
+        }),
+      );
+      expect(
+        syncWaitingJobA2ATaskFromAssetJob(db, {
+          tenantId: "demo-tenant",
+          taskId,
+          jobId: "job-r",
+          jobStatus: "needs_reconcile",
+          errorCode: "CUTOVER_NEEDS_RECONCILE",
+        }),
+      ).toBe(true);
+      const reconciled = getA2ATaskById(db, { taskId })!;
+      expect(reconciled.status).toBe("needs_reconcile");
+      expect(reconciled.pending_job_id).toBe("job-r");
+      expect(reconciled.error_code).toBe("CUTOVER_NEEDS_RECONCILE");
+
+      expect(
+        syncWaitingJobA2ATaskFromAssetJob(db, {
+          tenantId: "demo-tenant",
+          taskId,
+          jobId: "job-r",
+          jobStatus: "committed",
+        }),
+      ).toBe(true);
+      expect(getA2ATaskById(db, { taskId })?.status).toBe("completed");
+      expect(getA2ATaskById(db, { taskId })?.pending_job_id).toBeNull();
     } finally {
       db.close();
     }
