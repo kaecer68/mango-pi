@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -391,6 +392,11 @@ describe("Phase 3 A2A：confirm／apply 建立 queued task", () => {
         kind: "brief",
         contentText: "請整理本週文案方向",
       });
+      const artifactDir = path.join(f.tenantDir, "a2a", "artifacts");
+      fs.mkdirSync(artifactDir, { recursive: true });
+      const artifactBytes = Buffer.from("verdict-1-result");
+      const artifactSha = crypto.createHash("sha256").update(artifactBytes).digest("hex");
+      fs.writeFileSync(path.join(artifactDir, "verdict-1"), artifactBytes);
       insertA2AArtifact(db3.db, {
         taskId: tasks[0].task_id,
         tenantId: "demo-tenant",
@@ -398,7 +404,7 @@ describe("Phase 3 A2A：confirm／apply 建立 queued task", () => {
         kind: "verdict",
         refId: "verdict-1",
         versionId: "v1",
-        sha256: "d".repeat(64),
+        sha256: artifactSha,
         grantSource: "recipient_scope",
       });
 
@@ -431,6 +437,24 @@ describe("Phase 3 A2A：confirm／apply 建立 queued task", () => {
         grant_source: "recipient_scope",
         ref_id: "verdict-1",
       });
+      const senderRes = await app.request(
+        `/api/a2a/tasks/${encodeURIComponent(tasks[0].task_id)}?tenant=demo-tenant&bot_id=orchestrator`,
+      );
+      const senderDetail = await json(senderRes);
+      expect(senderRes.status).toBe(200);
+      expect(senderDetail.artifacts).toHaveLength(0);
+      const recipientRes = await app.request(
+        `/api/a2a/tasks/${encodeURIComponent(tasks[0].task_id)}?tenant=demo-tenant&bot_id=${encodeURIComponent("role:copywriter")}`,
+      );
+      const recipientDetail = await json(recipientRes);
+      expect(recipientRes.status).toBe(200);
+      expect(recipientDetail.artifacts).toHaveLength(1);
+      fs.writeFileSync(path.join(artifactDir, "verdict-1"), Buffer.from("tampered"));
+      const tamperedRes = await app.request(
+        `/api/a2a/tasks/${encodeURIComponent(tasks[0].task_id)}?tenant=demo-tenant`,
+      );
+      expect(tamperedRes.status).toBe(409);
+      expect((await json(tamperedRes)).code).toBe("A2A_ARTIFACT_INTEGRITY_FAILED");
       const offApiRes = await offApp.request(`/api/a2a/tasks?tenant=demo-tenant`);
       expect(offApiRes.status).toBe(400);
 
