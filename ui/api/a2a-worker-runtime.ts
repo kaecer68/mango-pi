@@ -17,7 +17,10 @@ import {
   type A2AWorkerRunOutcome,
   type A2ATaskResponder,
 } from "../../core/runtime/a2a-worker";
-import { createA2ATaskSnapshotGuard } from "./harness-v2-routes";
+import {
+  createA2ARecipientProposalSubmitter,
+  createA2ATaskSnapshotGuard,
+} from "./harness-v2-routes";
 
 function providerCenterOptionsFor(deps: ApiDeps) {
   return {
@@ -120,6 +123,7 @@ export async function runA2ATaskOnce(
   try {
     const guard = createA2ATaskSnapshotGuard(deps, db.db);
     const prepareCall = createA2ATaskPrepareCall(deps);
+    const submitProposal = createA2ARecipientProposalSubmitter(deps);
     return await runA2ATaskWorkerOnce(db.db, {
       tenantId: params.tenantId,
       taskId: params.taskId,
@@ -130,6 +134,7 @@ export async function runA2ATaskOnce(
       guard,
       prepareCall,
       responder,
+      submitProposal,
       ...(params.now ? { now: params.now } : {}),
     });
   } finally {

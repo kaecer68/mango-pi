@@ -72,6 +72,7 @@ import {
 } from "../../core/db/bot-db";
 import { getA2ATaskById, insertA2ATask, type A2ATaskRow } from "../../core/db/a2a-db";
 import type { A2ATaskSnapshotGuard, A2ATaskSnapshotGuardResult } from "../../core/runtime/a2a-broker";
+import type { A2ARecipientProposalSubmitter } from "../../core/runtime/a2a-worker";
 import {
   applyBotProposal,
   BotProposalError,
@@ -2990,6 +2991,202 @@ export function createA2ATaskSnapshotGuard(
         "A2A_TASK_STALE",
         error instanceof Error ? error.message : "無法重算 A2A task snapshot。",
       );
+    }
+  };
+}
+
+/** Worker 的 recipient proposal submitter：重建 recipient route，驗 requested capability／payload，寫 bot_proposals 並把 task 轉 waiting_approval。 */
+export function createA2ARecipientProposalSubmitter(deps: ApiDeps): A2ARecipientProposalSubmitter {
+  return (db, input) => {
+    try {
+      if (!isPlainObject(input.proposal.payload)) {
+        return { ok: false, code: "A2A_INVALID_BODY", message: "proposal payload 必須是物件" };
+      }
+      const kindRaw = pickString(input.proposal.kind);
+      const kind = kindRaw as HarnessProposalKind | undefined;
+      if (!kind || !Object.prototype.hasOwnProperty.call(PAYLOAD_KEYS, kind)) {
+        return { ok: false, code: "A2A_INVALID_BODY", message: "proposal.kind 不在能力表" };
+      }
+      const source = input.payload.source_scope;
+      const page = pickString(source.page);
+      if (!page) return { ok: false, code: "A2A_INVALID_BODY", message: "source_scope.page 必填" };
+      const brand = pickString(source.brand, source.brandId, source.brand_id);
+      const campaignId = pickString(source.campaignId, source.campaign_id, source.campaign);
+      const stageId = pickString(source.stageId, source.stage_id);
+      const mode = pickString(source.mode);
+      const workflowId = pickString(source.workflowId, source.workflow_id);
+      const assetId = pickString(source.assetId, source.asset_id);
+      const writeTarget = input.payload.write_target ?? null;
+      const wtTenant = writeTarget ? pickString(writeTarget.tenantId, writeTarget.tenant_id, writeTarget.tenant) : null;
+      const wtBrand = writeTarget ? pickString(writeTarget.brandId, writeTarget.brand_id, writeTarget.brand) : null;
+      const wtCampaign = writeTarget ? pickString(writeTarget.campaignId, writeTarget.campaign_id, writeTarget.campaign) : null;
+      const query: Record<string, string | undefined> = {
+        tenant: input.task.tenant_id,
+        page,
+        ...(brand ? { brand } : {}),
+        ...(campaignId ? { campaignId } : {}),
+        ...(stageId ? { stageId } : {}),
+        ...(mode ? { mode } : {}),
+        ...(workflowId ? { workflowId } : {}),
+        ...(assetId ? { assetId } : {}),
+        ...(writeTarget
+          ? {
+              ...(wtTenant ? { writeTargetTenant: wtTenant } : {}),
+              ...(wtBrand ? { writeTargetBrand: wtBrand } : {}),
+              ...(wtCampaign ? { writeTargetCampaignId: wtCampaign } : {}),
+            }
+          : {}),
+      };
+      const prepared = prepareBotRouterRequest(
+        deps,
+        parseScopeInputFromQuery(query),
+        { present: true, value: input.task.to_bot_id },
+      );
+      const route = resolveRouteForRequest(
+        deps,
+        prepared.scope,
+        prepared.facts,
+        input.task.recipient_profile_id || null,
+        prepared.actor,
+      );
+      if (
+        route.fingerprint !== input.task.recipient_route_fingerprint ||
+        route.profile_id !== input.task.recipient_profile_id ||
+        route.profile_revision !== input.task.recipient_profile_revision
+      ) {
+        return { ok: false, code: "A2A_TASK_STALE", message: "recipient route／profile 已改變" };
+      }
+      let requestedKinds: unknown;
+      try {
+        requestedKinds = JSON.parse(input.task.requested_proposal_kinds_json) as unknown;
+      } catch {
+        requestedKinds = [];
+      }
+      if (!Array.isArray(requestedKinds) || !requestedKinds.includes(kind)) {
+        return {
+          ok: false,
+          code: "A2A_CAPABILITY_NOT_AVAILABLE",
+          message: "requested_proposal_kinds 未包含此 proposal kind",
+        };
+      }
+      if (!route.proposal_kinds.includes(kind)) {
+        return {
+          ok: false,
+          code: "A2A_CAPABILITY_NOT_AVAILABLE",
+          message: "recipient 目前 route 不含此 proposal kind",
+        };
+      }
+      const normalizedPayload = normalizeResponderPayload(kind, input.proposal.payload);
+      validateKindPayload(kind, normalizedPayload);
+      const target = buildTargetForScope(prepared.scope, kind, normalizedPayload, prepared.actor);
+      if (kind === "update_assistant_model") {
+        normalizedPayload.expected_sha256 = isBotCutoverActive(deps.tenantsRoot)
+          ? readBotStoreOverrideSha(path.join(deps.tenantsRoot, prepared.scope.tenant), "workspace-assistant")
+          : buildProviderCenterSnapshot(providerCenterOptionsFor(deps)).config_sha256;
+      }
+      if (kind === "update_role_model_binding" && target.kind === "tenant_role_model") {
+        normalizedPayload.expected_sha256 = readTenantRoleModelState(
+          deps,
+          target.tenant,
+          target.roleId,
+        ).sha256;
+      }
+      const confirmation = buildConfirmation(deps, prepared.scope, kind, target, normalizedPayload);
+      const context = resolveDurableProposalContext(deps, prepared.scope, prepared.actor, "chat");
+      if (!context || !context.resolvedModelDigest) {
+        return { ok: false, code: "A2A_PROPOSAL_CONTEXT_UNAVAILABLE", message: "無法解析 recipient proposal context" };
+      }
+      const scope = prepared.scope;
+      const durableSourceScope = {
+        ...scope.sourceScope,
+        page: scope.page,
+        stage_id: scope.stageId,
+        mode: scope.mode,
+        role_id: scope.roleId,
+        workflow_id: scope.workflowId,
+        legacy_workspace: prepared.actor.actor_class === "legacy_workspace",
+      };
+      const idempotencyDigest = sha256Text(
+        canonicalJson({
+          digest_version: "idem-v1",
+          tenant: scope.tenant,
+          kind,
+          bot_id: context.botId,
+          scope_key: scope.scopeKey,
+          target,
+          payload: normalizedPayload,
+          purpose: "chat",
+        }),
+      );
+      const proposalId = `hpr_${crypto.randomUUID()}`;
+      const nowMs = Date.parse(input.now);
+      const expiresAt = new Date(
+        (Number.isFinite(nowMs) ? nowMs : Date.now()) + 24 * 60 * 60 * 1000,
+      ).toISOString();
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        insertBotProposal(db, {
+          proposal_id: proposalId,
+          tenant_id: scope.tenant,
+          bot_id: context.botId,
+          bot_revision: context.botRevision,
+          effective_bot_digest: context.effectiveBotDigest,
+          resolved_model_digest: context.resolvedModelDigest,
+          project_config_digest: context.projectConfigDigest,
+          role_execution_context_digest: context.roleExecutionContextDigest,
+          policy_digest: context.policyDigest,
+          conversation_id: input.task.recipient_conversation_id,
+          a2a_task_id: input.task.task_id,
+          kind,
+          scope_key: scope.scopeKey,
+          source_scope_json: JSON.stringify(durableSourceScope),
+          write_target_json: scope.writeTarget ? JSON.stringify(scope.writeTarget) : null,
+          profile_id: route.profile_id,
+          profile_revision: route.profile_revision,
+          route_fingerprint: route.fingerprint,
+          target_json: JSON.stringify(target),
+          payload_json: JSON.stringify(normalizedPayload),
+          confirmation_json: JSON.stringify(confirmation),
+          idempotency_digest: idempotencyDigest,
+          idempotency_key: proposalId,
+          expires_at: expiresAt,
+        });
+        const info = db
+          .prepare(
+            `UPDATE a2a_tasks
+             SET status = 'waiting_approval', pending_proposal_id = ?, error_code = NULL,
+                 lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
+             WHERE task_id = ? AND tenant_id = ? AND status = 'running'
+               AND fence_token = ? AND attempt_id = ?`,
+          )
+          .run(
+            proposalId,
+            input.now,
+            input.task.task_id,
+            input.task.tenant_id,
+            input.fenceToken,
+            input.attemptId,
+          );
+        if (Number(info.changes) === 0) {
+          throw apiError(409, "A2A task 狀態或 fence 已改變", "A2A_TASK_FENCE_MISMATCH");
+        }
+        db.exec("COMMIT");
+        return { ok: true, proposalId };
+      } catch (error) {
+        try {
+          db.exec("ROLLBACK");
+        } catch {
+          // 交易已回滾
+        }
+        throw error;
+      }
+    } catch (error) {
+      const maybe = error as { code?: unknown; message?: unknown };
+      return {
+        ok: false,
+        code: typeof maybe?.code === "string" ? maybe.code : "A2A_PROPOSAL_INVALID",
+        message: error instanceof Error ? error.message : "無法建立 recipient proposal",
+      };
     }
   };
 }

@@ -81,6 +81,7 @@ function makeApp(
     kind: "proposal",
     max_items: 1,
   },
+  payloadOverrides: Record<string, unknown> = {},
 ) {
   return createUiApp({
     tenantsRoot: f.tenantsRoot,
@@ -115,6 +116,7 @@ function makeApp(
           ttl_sec: 3600,
           parent_task_id: null,
           expected_sha256: null,
+          ...payloadOverrides,
         },
       },
     })) as any,
@@ -562,5 +564,182 @@ describe("Phase 3 A2A：worker 實際執行（真實 guard／recipient model）"
     } finally {
       db2.close();
     }
+  });
+});
+
+
+function seedVerifyCampaign(tenantsRoot: string): string {
+  const dir = path.join(tenantsRoot, "demo-tenant", "campaigns", "nordic-roast", "camp-1");
+  fs.mkdirSync(path.join(dir, "drafts"), { recursive: true });
+  fs.mkdirSync(path.join(dir, "artifacts"), { recursive: true });
+  const stages: Record<string, unknown> = {
+    S3_COPY: {
+      status: "waiting_gate",
+      role: "copywriter",
+      attempts: 1,
+      revision_count: 0,
+      input_hashes: {},
+      output_hashes: {},
+      output_paths: ["drafts/copy_main.md"],
+      gate_history: [],
+      revision_notes: [],
+    },
+  };
+  const state = {
+    schema_version: 1,
+    campaign_id: "camp-1",
+    tenant_id: "demo-tenant",
+    brand_id: "nordic-roast",
+    mode: "pro",
+    pipeline_id: "full-launch",
+    created_at: "2026-12-21T00:00:00.000Z",
+    updated_at: "2026-12-21T00:00:00.000Z",
+    inputs_snapshot: [],
+    seed_contracts: [],
+    stages,
+  };
+  fs.writeFileSync(
+    path.join(dir, "campaign_state.json"),
+    JSON.stringify(state, null, 2),
+    "utf8",
+  );
+  fs.writeFileSync(
+    path.join(dir, "drafts", "copy_main.md"),
+    "# 原始草稿\n\n北歐淺焙，適合早晨。\n",
+    "utf8",
+  );
+  return dir;
+}
+
+describe("Phase 3 A2A：output_contract=proposal → waiting_approval", () => {
+  it("worker 建立 recipient proposal／task 雙向關聯；人確認並 apply 後 task 完成", async () => {
+    const f = setup();
+    seedVerifyCampaign(f.tenantsRoot);
+    const app = makeApp(
+      f,
+      true,
+      { kind: "proposal", max_items: 1 },
+      {
+        source_scope: {
+          tenant: "demo-tenant",
+          page: "/verify",
+          brand: "nordic-roast",
+          campaignId: "camp-1",
+          stageId: "S3_COPY",
+          mode: "collab",
+        },
+        requested_proposal_kinds: ["update_s4_copy"],
+      },
+    );
+    const proposalId = await issueDispatch(app);
+    const confirmRes = await app.request(botProposalUrl(proposalId, "confirm"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", confirmed_by: "owner-1" }),
+    });
+    expect(confirmRes.status).toBe(200);
+    const applyRes = await app.request(botProposalUrl(proposalId, "apply"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", operator: "owner-1" }),
+    });
+    expect(applyRes.status).toBe(200);
+
+    const db = CatalogDb.open(f.tenantDir);
+    let taskId = "";
+    try {
+      const tasks = listA2ATasks(db.db, { tenantId: "demo-tenant" });
+      expect(tasks).toHaveLength(1);
+      taskId = tasks[0].task_id;
+    } finally {
+      db.close();
+    }
+
+    const deps = {
+      tenantsRoot: f.tenantsRoot,
+      registryDir: f.registryDir,
+      configPath: f.configPath,
+      credentialsPath: f.credentialsPath,
+      providerCenterEnv: {},
+      botRouterEnabled: true,
+      a2aEnabled: true,
+    } as unknown as ApiDeps;
+    const ran = await runA2ATaskOnce(deps, {
+      tenantId: "demo-tenant",
+      taskId,
+      responder: async () => ({
+        text: "已提出文案修訂提案",
+        proposal: {
+          kind: "update_s4_copy",
+          payload: {
+            path: "drafts/copy_main.md",
+            content: "# 新草稿\n\n北歐中焙，適合午後。\n",
+          },
+        },
+        usage: { input_tokens: 4, output_tokens: 6, estimated_usd: 0.2 },
+      }),
+    });
+    expect(ran.outcome).toBe("waiting_approval");
+    if (ran.outcome !== "waiting_approval") throw new Error(`worker outcome ${JSON.stringify(ran)}`);
+    expect(ran.task.status).toBe("waiting_approval");
+    expect(ran.task.pending_proposal_id).toBe(ran.proposalId);
+
+    const linkedProposalId = ran.proposalId;
+    const db2 = CatalogDb.open(f.tenantDir);
+    try {
+      const linked = getBotProposalById(db2.db, linkedProposalId);
+      expect(linked?.tenant_id).toBe("demo-tenant");
+      expect(linked?.bot_id).toBe("role:copywriter");
+      expect(linked?.kind).toBe("update_s4_copy");
+      expect(linked?.a2a_task_id).toBe(taskId);
+      expect(linked?.status).toBe("pending");
+      const messages = listA2AMessages(db2.db, { taskId, tenantId: "demo-tenant" });
+      expect(messages.map((m) => m.kind)).toEqual(["brief", "reply"]);
+      const task = getA2ATaskById(db2.db, { taskId, tenantId: "demo-tenant" });
+      expect(task?.pending_proposal_id).toBe(linkedProposalId);
+    } finally {
+      db2.close();
+    }
+
+    const proposerBot = encodeURIComponent("role:copywriter");
+    const linkedConfirm = await app.request(
+      `/api/bots/${proposerBot}/proposals/${encodeURIComponent(linkedProposalId)}/confirm`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tenant: "demo-tenant", confirmed_by: "owner-1" }),
+      },
+    );
+    if (linkedConfirm.status !== 200) {
+      throw new Error(`linked confirm ${linkedConfirm.status}: ${JSON.stringify(await json(linkedConfirm))}`);
+    }
+    const linkedApply = await app.request(
+      `/api/bots/${proposerBot}/proposals/${encodeURIComponent(linkedProposalId)}/apply`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tenant: "demo-tenant", operator: "owner-1" }),
+      },
+    );
+    if (linkedApply.status !== 200) {
+      throw new Error(`linked apply ${linkedApply.status}: ${JSON.stringify(await json(linkedApply))}`);
+    }
+
+    const db3 = CatalogDb.open(f.tenantDir);
+    try {
+      const proposal = getBotProposalById(db3.db, linkedProposalId);
+      expect(proposal?.status).toBe("applied");
+      const task = getA2ATaskById(db3.db, { taskId, tenantId: "demo-tenant" });
+      expect(task?.status).toBe("completed");
+      expect(task?.pending_proposal_id).toBeNull();
+      expect(task?.pending_job_id).toBeNull();
+    } finally {
+      db3.close();
+    }
+    const draft = fs.readFileSync(
+      path.join(f.tenantDir, "campaigns", "nordic-roast", "camp-1", "drafts", "copy_main.md"),
+      "utf8",
+    );
+    expect(draft).toContain("北歐中焙");
   });
 });
