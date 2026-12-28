@@ -238,3 +238,131 @@ export function beginA2ATaskCall(
     throw error;
   }
 }
+
+
+export interface A2ATaskCallUsage {
+  input_tokens?: number | null;
+  cached_tokens?: number | null;
+  output_tokens?: number | null;
+  media_units?: number | null;
+  estimated_usd?: number | null;
+}
+
+export function finishA2ATaskCall(
+  db: DatabaseSync,
+  params: {
+    journalId: string;
+    tenantId: string;
+    taskId: string;
+    attemptId: string;
+    fenceToken: number;
+    status: "finished" | "failed" | "unknown";
+    usage?: A2ATaskCallUsage | null;
+    errorCode?: string | null;
+    now?: string;
+  },
+): boolean {
+  const now = params.now ?? new Date().toISOString();
+  const usage = params.usage ?? null;
+  const estimated = usage?.estimated_usd;
+  const costUnknown =
+    typeof estimated === "number" && Number.isFinite(estimated) ? 0 : 1;
+  const info = db
+    .prepare(
+      `UPDATE bot_call_journal
+       SET status = ?, input_tokens = ?, cached_tokens = ?, output_tokens = ?, media_units = ?,
+           estimated_usd = ?, cost_unknown = ?, error_code = ?, finished_at = ?
+       WHERE journal_id = ? AND tenant_id = ? AND task_id = ? AND owner_type = 'a2a_task'
+         AND owner_id = ? AND owner_attempt_id = ? AND fence_token = ? AND status = 'started'`,
+    )
+    .run(
+      params.status,
+      usage?.input_tokens ?? null,
+      usage?.cached_tokens ?? null,
+      usage?.output_tokens ?? null,
+      usage?.media_units ?? null,
+      typeof estimated === "number" && Number.isFinite(estimated) ? estimated : null,
+      costUnknown,
+      params.errorCode ?? null,
+      now,
+      params.journalId,
+      params.tenantId,
+      params.taskId,
+      params.taskId,
+      params.attemptId,
+      params.fenceToken,
+    );
+  return Number(info.changes) > 0;
+}
+
+function transitionRunningA2ATask(
+  db: DatabaseSync,
+  params: {
+    taskId: string;
+    tenantId: string;
+    attemptId: string;
+    fenceToken: number;
+    status: "completed" | "failed" | "needs_reconcile";
+    errorCode?: string | null;
+    now?: string;
+  },
+): boolean {
+  const now = params.now ?? new Date().toISOString();
+  const info = db
+    .prepare(
+      `UPDATE a2a_tasks
+       SET status = ?, error_code = ?, lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
+       WHERE task_id = ? AND tenant_id = ? AND status = 'running' AND fence_token = ? AND attempt_id = ?`,
+    )
+    .run(
+      params.status,
+      params.errorCode ?? null,
+      now,
+      params.taskId,
+      params.tenantId,
+      params.fenceToken,
+      params.attemptId,
+    );
+  return Number(info.changes) > 0;
+}
+
+export function completeA2ATask(
+  db: DatabaseSync,
+  params: {
+    taskId: string;
+    tenantId: string;
+    attemptId: string;
+    fenceToken: number;
+    now?: string;
+  },
+): boolean {
+  return transitionRunningA2ATask(db, { ...params, status: "completed" });
+}
+
+export function failA2ATask(
+  db: DatabaseSync,
+  params: {
+    taskId: string;
+    tenantId: string;
+    attemptId: string;
+    fenceToken: number;
+    errorCode: string;
+    now?: string;
+  },
+): boolean {
+  return transitionRunningA2ATask(db, { ...params, status: "failed" });
+}
+
+export function markRunningA2ATaskNeedsReconcile(
+  db: DatabaseSync,
+  params: {
+    taskId: string;
+    tenantId: string;
+    attemptId: string;
+    fenceToken: number;
+    errorCode: string;
+    now?: string;
+  },
+): boolean {
+  return transitionRunningA2ATask(db, { ...params, status: "needs_reconcile" });
+}

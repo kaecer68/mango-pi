@@ -1,0 +1,138 @@
+/**
+ * Phase 3 A2A worker runtime glue（server 內部；無 HTTP endpoint）。
+ * 由 ApiDeps 建立 snapshot guard、recipient model 解析與 responder，執行單次 A2A task worker。
+ */
+import crypto from "node:crypto";
+import path from "node:path";
+import type { ApiDeps } from "./deps";
+import { apiError, pickString, requireTenantDir } from "./utils";
+import { isA2AEnabled } from "../../shared/feature-flags";
+import type { BotPurpose } from "../../shared/bot-types";
+import { loadBotEntry } from "../../core/runtime/bot-registry";
+import { resolveBotModel } from "../../core/runtime/bot-model";
+import { CatalogDb } from "../../core/db/catalog-db";
+import {
+  runA2ATaskWorkerOnce,
+  type A2ATaskPrepareCall,
+  type A2AWorkerRunOutcome,
+  type A2ATaskResponder,
+} from "../../core/runtime/a2a-worker";
+import { createA2ATaskSnapshotGuard } from "./harness-v2-routes";
+
+function providerCenterOptionsFor(deps: ApiDeps) {
+  return {
+    ...(deps.configPath ? { configPath: deps.configPath } : {}),
+    ...(deps.credentialsPath ? { credentialsPath: deps.credentialsPath } : {}),
+    ...(deps.modelCatalogCachePath ? { modelCatalogCachePath: deps.modelCatalogCachePath } : {}),
+    ...(deps.providerCenterEnv ? { env: deps.providerCenterEnv } : {}),
+  };
+}
+
+export function createA2ATaskPrepareCall(deps: ApiDeps): A2ATaskPrepareCall {
+  return (task, payload) => {
+    try {
+      const tenantDir = path.join(deps.tenantsRoot, task.tenant_id);
+      const entry = loadBotEntry({
+        registryDir: deps.registryDir,
+        tenantDir,
+        botId: task.to_bot_id,
+      });
+      if (!entry || !entry.available || entry.bot.status !== "active") {
+        return { ok: false, code: "A2A_RECIPIENT_NOT_ALLOWED", message: "recipient 不存在或目前不可用" };
+      }
+      const source = payload.source_scope;
+      const brandId = pickString(source.brandId, source.brand_id, source.brand);
+      const campaignId = pickString(source.campaignId, source.campaign_id, source.campaign);
+      const stageId = pickString(source.stageId, source.stage_id);
+      const purpose = payload.purpose as BotPurpose;
+      const project =
+        purpose === "execute" || purpose === "review"
+          ? { brandId, campaignId, stageId, roleRef: entry.bot.role_ref }
+          : undefined;
+      const resolution = resolveBotModel({
+        tenant: task.tenant_id,
+        botId: task.to_bot_id,
+        purpose,
+        ...(project ? { project } : {}),
+        registryDir: deps.registryDir,
+        tenantDir,
+        providerOptions: providerCenterOptionsFor(deps),
+      });
+      if (!resolution.available) {
+        return {
+          ok: false,
+          code: resolution.reason_code ?? "A2A_MODEL_UNAVAILABLE",
+          message: resolution.message,
+        };
+      }
+      if (
+        resolution.model.effective_bot_digest !== task.to_bot_digest ||
+        resolution.model.resolved_model_digest !== task.to_resolved_model_digest
+      ) {
+        return {
+          ok: false,
+          code: "A2A_TASK_STALE",
+          message: "recipient model snapshot 與 task 凍結欄位不一致",
+        };
+      }
+      return {
+        ok: true,
+        model: {
+          provider: resolution.model.provider,
+          model: resolution.model.model,
+          thinking: resolution.model.thinking,
+          max_tokens: resolution.model.max_tokens ?? null,
+          model_source: resolution.model.model_source,
+          project_config_digest: resolution.model.project_config_digest,
+        },
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        code: "A2A_TASK_STALE",
+        message: error instanceof Error ? error.message : "無法解析 recipient model",
+      };
+    }
+  };
+}
+
+export async function runA2ATaskOnce(
+  deps: ApiDeps,
+  params: {
+    tenantId: string;
+    taskId: string;
+    attemptId?: string;
+    leaseOwner?: string;
+    leaseExpiresAt?: string;
+    responder?: A2ATaskResponder;
+    now?: string;
+  },
+): Promise<A2AWorkerRunOutcome> {
+  if (!isA2AEnabled(deps)) {
+    throw apiError(409, "A2A 尚未啟用", "A2A_DISABLED");
+  }
+  const responder = params.responder ?? deps.a2aTaskResponder;
+  if (!responder) {
+    throw apiError(409, "A2A worker responder 未設定", "A2A_RESPONDER_NOT_CONFIGURED");
+  }
+  const tenantDir = requireTenantDir(deps, params.tenantId);
+  const db = CatalogDb.open(tenantDir);
+  try {
+    const guard = createA2ATaskSnapshotGuard(deps, db.db);
+    const prepareCall = createA2ATaskPrepareCall(deps);
+    return await runA2ATaskWorkerOnce(db.db, {
+      tenantId: params.tenantId,
+      taskId: params.taskId,
+      attemptId: params.attemptId ?? `att_${crypto.randomUUID()}`,
+      leaseOwner: params.leaseOwner ?? `a2a-worker:${process.pid}`,
+      leaseExpiresAt:
+        params.leaseExpiresAt ?? new Date(Date.now() + 5 * 60 * 1000).toISOString(),
+      guard,
+      prepareCall,
+      responder,
+      ...(params.now ? { now: params.now } : {}),
+    });
+  } finally {
+    db.close();
+  }
+}

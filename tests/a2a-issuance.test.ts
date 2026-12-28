@@ -9,8 +9,11 @@ import {
   appendA2AMessage,
   getA2ATaskById,
   insertA2AArtifact,
+  listA2AArtifacts,
+  listA2AMessages,
   listA2ATasks,
 } from "../core/db/a2a-db";
+import { runA2ATaskOnce } from "../ui/api/a2a-worker-runtime";
 import { createA2ATaskSnapshotGuard } from "../ui/api/harness-v2-routes";
 import type { ApiDeps } from "../ui/api/deps";
 import { runBotProjectionSeed } from "../core/runtime/bot-projection";
@@ -71,7 +74,14 @@ function setup() {
   };
 }
 
-function makeApp(f: ReturnType<typeof setup>, a2aEnabled: boolean) {
+function makeApp(
+  f: ReturnType<typeof setup>,
+  a2aEnabled: boolean,
+  outputContract: { kind: "proposal" | "artifact_refs" | "verdict"; max_items: number } = {
+    kind: "proposal",
+    max_items: 1,
+  },
+) {
   return createUiApp({
     tenantsRoot: f.tenantsRoot,
     registryDir: f.registryDir,
@@ -98,7 +108,7 @@ function makeApp(f: ReturnType<typeof setup>, a2aEnabled: boolean) {
           handoff_brief: "請整理本週文案方向",
           requested_tools: [],
           requested_proposal_kinds: ["update_s4_copy"],
-          output_contract: { kind: "proposal", max_items: 1 },
+          output_contract: outputContract,
           artifact_grants: [],
           purpose: "execute",
           budget: { max_cost_usd: 1, max_calls: 1 },
@@ -466,6 +476,91 @@ describe("Phase 3 A2A：confirm／apply 建立 queued task", () => {
       expect(listA2ATasks(db.db, { tenantId: "demo-tenant" })).toHaveLength(0);
     } finally {
       db.close();
+    }
+  });
+});
+
+
+describe("Phase 3 A2A：worker 實際執行（真實 guard／recipient model）", () => {
+  it("queued task 經 worker 完成、寫 reply message 與 output artifact、journal finished", async () => {
+    const f = setup();
+    const app = makeApp(f, true, { kind: "artifact_refs", max_items: 2 });
+    const proposalId = await issueDispatch(app);
+    const confirmRes = await app.request(botProposalUrl(proposalId, "confirm"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", confirmed_by: "owner-1" }),
+    });
+    expect(confirmRes.status).toBe(200);
+    const applyRes = await app.request(botProposalUrl(proposalId, "apply"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", operator: "owner-1" }),
+    });
+    expect(applyRes.status).toBe(200);
+
+    const db = CatalogDb.open(f.tenantDir);
+    let taskId = "";
+    try {
+      const tasks = listA2ATasks(db.db, { tenantId: "demo-tenant" });
+      expect(tasks).toHaveLength(1);
+      taskId = tasks[0].task_id;
+    } finally {
+      db.close();
+    }
+
+    const deps = {
+      tenantsRoot: f.tenantsRoot,
+      registryDir: f.registryDir,
+      configPath: f.configPath,
+      credentialsPath: f.credentialsPath,
+      providerCenterEnv: {},
+      botRouterEnabled: true,
+      a2aEnabled: true,
+    } as unknown as ApiDeps;
+    const ran = await runA2ATaskOnce(deps, {
+      tenantId: "demo-tenant",
+      taskId,
+      responder: async () => ({
+        text: "已完成本週文案整理",
+        artifacts: [
+          {
+            kind: "verdict",
+            ref_id: "verdict-worker-1",
+            version_id: "v1",
+            sha256: "a".repeat(64),
+          },
+        ],
+        usage: { input_tokens: 3, output_tokens: 5, estimated_usd: 0.25 },
+      }),
+    });
+    expect(ran.outcome).toBe("completed");
+    if (ran.outcome !== "completed") throw new Error(`worker outcome ${JSON.stringify(ran)}`);
+    expect(ran.task.status).toBe("completed");
+    expect(ran.task.calls_started).toBe(1);
+
+    const db2 = CatalogDb.open(f.tenantDir);
+    try {
+      const messages = listA2AMessages(db2.db, { taskId, tenantId: "demo-tenant" });
+      expect(messages.map((m) => m.kind)).toEqual(["brief", "reply"]);
+      expect(messages[1].sender_bot_id).toBe("role:copywriter");
+      const artifacts = listA2AArtifacts(db2.db, { taskId, tenantId: "demo-tenant" });
+      expect(artifacts).toHaveLength(1);
+      expect(artifacts[0]).toMatchObject({
+        direction: "output",
+        grant_source: "recipient_scope",
+        ref_id: "verdict-worker-1",
+      });
+      const journal = db2.db
+        .prepare("SELECT status, estimated_usd, cost_unknown, provider, model FROM bot_call_journal WHERE task_id = ?")
+        .get(taskId) as Record<string, unknown>;
+      expect(journal.status).toBe("finished");
+      expect(journal.estimated_usd).toBe(0.25);
+      expect(journal.cost_unknown).toBe(0);
+      expect(journal.provider).toBe("custom-openai");
+      expect(journal.model).toBe("m-chat");
+    } finally {
+      db2.close();
     }
   });
 });
