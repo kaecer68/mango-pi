@@ -13,6 +13,7 @@ import { apiError, pickString, requireTenantDir } from "./utils";
 import { isA2AEnabled } from "../../shared/feature-flags";
 import { A2A_API_VERSION } from "../../shared/a2a-types";
 import { CatalogDb } from "../../core/db/catalog-db";
+import { checkA2AArtifactRead } from "../../core/runtime/a2a-artifact-read";
 import {
   getA2ATaskById,
   listA2AArtifacts,
@@ -137,16 +138,41 @@ export function registerA2ARoutes(app: Hono, deps: ApiDeps): void {
     if (!fs.existsSync(dbFile)) {
       throw apiError(404, "找不到 A2A task", "A2A_TASK_NOT_FOUND");
     }
+    const callerBotId = pickString(c.req.query("bot_id"), c.req.query("botId")) ?? null;
     const db = CatalogDb.open(tenantDir);
     try {
       const task = getA2ATaskById(db.db, { taskId, tenantId: tenant });
       if (!task) throw apiError(404, "找不到 A2A task", "A2A_TASK_NOT_FOUND");
+      if (
+        callerBotId &&
+        callerBotId !== task.from_bot_id &&
+        callerBotId !== task.to_bot_id
+      ) {
+        throw apiError(404, "找不到 A2A task", "A2A_TASK_NOT_FOUND");
+      }
+      const artifacts = listA2AArtifacts(db.db, { taskId, tenantId: tenant });
+      const readableArtifacts = [];
+      for (const artifact of artifacts) {
+        const checked = checkA2AArtifactRead({
+          tenantDir,
+          tenantId: tenant,
+          task,
+          artifact,
+          db: db.db,
+          callerBotId,
+        });
+        if (!checked.ok) {
+          if (callerBotId && checked.policy_denied) continue;
+          throw apiError(409, checked.message, checked.code);
+        }
+        readableArtifacts.push(artifactView(artifact));
+      }
       return c.json({
         ok: true,
         a2aApiVersion: A2A_API_VERSION,
         task: taskView(task),
         messages: listA2AMessages(db.db, { taskId, tenantId: tenant }).map(messageView),
-        artifacts: listA2AArtifacts(db.db, { taskId, tenantId: tenant }).map(artifactView),
+        artifacts: readableArtifacts,
       });
     } finally {
       db.close();

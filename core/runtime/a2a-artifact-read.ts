@@ -1,0 +1,139 @@
+/**
+ * Phase 3 A2A artifact 讀取授權／完整性檢查（flag MANGO_A2A；server/唯讀 API 共用）。
+ *
+ * - 授權：human console（tenant-scoped）可讀；bot caller 僅 recipient（to_bot_id）可讀，sender 無讀權。
+ * - input artifact 必須命中 task artifact_grants 的 human_confirmed grant（同 kind／scope／ref／version／sha）。
+ * - output artifact 必須 recipient_scope。
+ * - 完整性：檔案 realpath 必須在 tenant／指定 artifacts root 內，內容 sha256 必須等於 row。
+ */
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import type { A2AArtifactRow, A2ATaskRow } from "../db/a2a-db";
+
+export type A2AArtifactReadResult =
+  | { ok: true }
+  | { ok: false; code: string; message: string; policy_denied?: boolean };
+
+function fail(code: string, message: string, policyDenied = false): A2AArtifactReadResult {
+  return { ok: false, code, message, ...(policyDenied ? { policy_denied: true } : {}) };
+}
+
+function resolveInsideRoot(rootDir: string, relPath: string): string | null {
+  if (!relPath || path.isAbsolute(relPath)) return null;
+  if (!fs.existsSync(rootDir)) return null;
+  const realRoot = fs.realpathSync(rootDir);
+  const lexical = path.resolve(realRoot, relPath);
+  if (lexical !== realRoot && !lexical.startsWith(realRoot + path.sep)) return null;
+  if (!fs.existsSync(lexical)) return null;
+  const real = fs.realpathSync(lexical);
+  if (real !== realRoot && !real.startsWith(realRoot + path.sep)) return null;
+  try {
+    if (!fs.statSync(real).isFile()) return null;
+  } catch {
+    return null;
+  }
+  return real;
+}
+
+function normalizedGrantKey(value: unknown): string | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const row = value as Record<string, unknown>;
+  const kind = typeof row.kind === "string" ? row.kind : "";
+  const tenantId = typeof row.tenant_id === "string" ? row.tenant_id : "";
+  const brandId = row.brand_id === null || row.brand_id === undefined ? null : String(row.brand_id);
+  const campaignId =
+    row.campaign_id === null || row.campaign_id === undefined ? null : String(row.campaign_id);
+  const refId = typeof row.ref_id === "string" ? row.ref_id : "";
+  const versionId = typeof row.version_id === "string" ? row.version_id : "";
+  const sha256 = typeof row.sha256 === "string" ? row.sha256.toLowerCase() : "";
+  return JSON.stringify({ kind, tenantId, brandId, campaignId, refId, versionId, sha256 });
+}
+
+export function checkA2AArtifactRead(input: {
+  tenantDir: string;
+  tenantId: string;
+  task: A2ATaskRow;
+  artifact: A2AArtifactRow;
+  db: DatabaseSync;
+  callerBotId?: string | null;
+}): A2AArtifactReadResult {
+  const { tenantDir, tenantId, task, artifact, callerBotId } = input;
+  if (
+    artifact.task_id !== task.task_id ||
+    artifact.tenant_id !== task.tenant_id ||
+    task.tenant_id !== tenantId
+  ) {
+    return fail("A2A_CROSS_TENANT", "artifact tenant／task 不一致");
+  }
+  if (callerBotId) {
+    if (callerBotId !== task.from_bot_id && callerBotId !== task.to_bot_id) {
+      return fail("A2A_ARTIFACT_NOT_GRANTED", "caller 不是此 task 的參與 bot", true);
+    }
+    if (callerBotId !== task.to_bot_id) {
+      return fail("A2A_ARTIFACT_NOT_GRANTED", "sender／非 recipient 無 artifact 讀權", true);
+    }
+  }
+  if (artifact.direction === "input") {
+    if (artifact.grant_source !== "human_confirmed") {
+      return fail("A2A_ARTIFACT_NOT_GRANTED", "input artifact 必須是 human_confirmed grant");
+    }
+    let grants: unknown[] = [];
+    try {
+      const parsed = JSON.parse(task.artifact_grants_json) as unknown;
+      if (Array.isArray(parsed)) grants = parsed;
+    } catch {
+      grants = [];
+    }
+    const artifactKey = normalizedGrantKey({
+      kind: artifact.kind,
+      tenant_id: artifact.tenant_id,
+      brand_id: artifact.brand_id,
+      campaign_id: artifact.campaign_id,
+      ref_id: artifact.ref_id,
+      version_id: artifact.version_id,
+      sha256: artifact.sha256,
+    });
+    const matched = grants.some((grant) => normalizedGrantKey(grant) === artifactKey);
+    if (!matched) {
+      return fail("A2A_ARTIFACT_NOT_GRANTED", "input artifact 不在 task 的明確 grant 中");
+    }
+  } else if (artifact.grant_source !== "recipient_scope") {
+    return fail("A2A_ARTIFACT_NOT_GRANTED", "output artifact 必須是 recipient_scope");
+  }
+
+  let filePath: string | null = null;
+  if (artifact.kind === "asset_version") {
+    const row = input.db
+      .prepare("SELECT file_path, sha256 FROM asset_versions WHERE version_id = ?")
+      .get(artifact.version_id) as { file_path?: unknown; sha256?: unknown } | undefined;
+    if (!row || typeof row.file_path !== "string" || typeof row.sha256 !== "string") {
+      return fail("A2A_ARTIFACT_INTEGRITY_FAILED", "找不到 asset version 檔案");
+    }
+    if (row.sha256.toLowerCase() !== artifact.sha256.toLowerCase()) {
+      return fail("A2A_ARTIFACT_INTEGRITY_FAILED", "asset version sha256 與 artifact 不一致");
+    }
+    filePath = resolveInsideRoot(tenantDir, row.file_path);
+  } else {
+    const root =
+      artifact.brand_id && artifact.campaign_id
+        ? path.join(
+            tenantDir,
+            "campaigns",
+            artifact.brand_id,
+            artifact.campaign_id,
+            "artifacts",
+          )
+        : path.join(tenantDir, "a2a", "artifacts");
+    filePath = resolveInsideRoot(root, artifact.ref_id);
+  }
+  if (!filePath) {
+    return fail("A2A_ARTIFACT_INTEGRITY_FAILED", "artifact 檔案不存在或路徑不合法");
+  }
+  const actual = crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
+  if (actual !== artifact.sha256.toLowerCase()) {
+    return fail("A2A_ARTIFACT_INTEGRITY_FAILED", "artifact 內容 sha256 與紀錄不符");
+  }
+  return { ok: true };
+}
