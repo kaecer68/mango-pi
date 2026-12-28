@@ -486,7 +486,12 @@ describe("Phase 3 A2A：confirm／apply 建立 queued task", () => {
 describe("Phase 3 A2A：worker 實際執行（真實 guard／recipient model）", () => {
   it("queued task 經 worker 完成、寫 reply message 與 output artifact、journal finished", async () => {
     const f = setup();
-    const app = makeApp(f, true, { kind: "artifact_refs", max_items: 2 });
+    const app = makeApp(
+      f,
+      true,
+      { kind: "artifact_refs", max_items: 2 },
+      { requested_proposal_kinds: [] },
+    );
     const proposalId = await issueDispatch(app);
     const confirmRes = await app.request(botProposalUrl(proposalId, "confirm"), {
       method: "POST",
@@ -741,5 +746,87 @@ describe("Phase 3 A2A：output_contract=proposal → waiting_approval", () => {
       "utf8",
     );
     expect(draft).toContain("北歐中焙");
+  });
+});
+
+
+describe("Phase 3 A2A：worker recipient route capability 檢查", () => {
+  it("requested_proposal_kinds 不在 recipient final route → fail closed、零 responder、零 journal", async () => {
+    const f = setup();
+    seedVerifyCampaign(f.tenantsRoot);
+    const app = makeApp(
+      f,
+      true,
+      { kind: "verdict", max_items: 1 },
+      {
+        source_scope: {
+          tenant: "demo-tenant",
+          page: "/verify",
+          brand: "nordic-roast",
+          campaignId: "camp-1",
+          stageId: "S3_COPY",
+          mode: "collab",
+        },
+        requested_proposal_kinds: ["install_skill"],
+      },
+    );
+    const proposalId = await issueDispatch(app);
+    const confirmRes = await app.request(botProposalUrl(proposalId, "confirm"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", confirmed_by: "owner-1" }),
+    });
+    expect(confirmRes.status).toBe(200);
+    const applyRes = await app.request(botProposalUrl(proposalId, "apply"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", operator: "owner-1" }),
+    });
+    expect(applyRes.status).toBe(200);
+
+    const db = CatalogDb.open(f.tenantDir);
+    let taskId = "";
+    try {
+      const tasks = listA2ATasks(db.db, { tenantId: "demo-tenant" });
+      expect(tasks).toHaveLength(1);
+      taskId = tasks[0].task_id;
+    } finally {
+      db.close();
+    }
+
+    const deps = {
+      tenantsRoot: f.tenantsRoot,
+      registryDir: f.registryDir,
+      configPath: f.configPath,
+      credentialsPath: f.credentialsPath,
+      providerCenterEnv: {},
+      botRouterEnabled: true,
+      a2aEnabled: true,
+    } as unknown as ApiDeps;
+    let responderCalls = 0;
+    const ran = await runA2ATaskOnce(deps, {
+      tenantId: "demo-tenant",
+      taskId,
+      responder: async () => {
+        responderCalls += 1;
+        return { text: "不應呼叫" };
+      },
+    });
+    expect(ran.outcome).toBe("failed");
+    if (ran.outcome === "failed") expect(ran.code).toBe("A2A_CAPABILITY_NOT_AVAILABLE");
+    expect(responderCalls).toBe(0);
+    const db2 = CatalogDb.open(f.tenantDir);
+    try {
+      const task = getA2ATaskById(db2.db, { taskId, tenantId: "demo-tenant" });
+      expect(task?.status).toBe("failed");
+      expect(task?.error_code).toBe("A2A_CAPABILITY_NOT_AVAILABLE");
+      expect(task?.calls_started).toBe(0);
+      const journals = db2.db
+        .prepare("SELECT COUNT(*) AS n FROM bot_call_journal WHERE task_id = ?")
+        .get(taskId) as { n: number };
+      expect(journals.n).toBe(0);
+    } finally {
+      db2.close();
+    }
   });
 });

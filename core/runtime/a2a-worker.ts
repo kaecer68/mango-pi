@@ -287,6 +287,17 @@ export async function runA2ATaskWorkerOnce(
     return fail(prepared.code, prepared.message);
   }
 
+  const preCallCheck = params.guard(task);
+  if (!preCallCheck.ok) {
+    return fail(preCallCheck.code, preCallCheck.message);
+  }
+  if (
+    preCallCheck.executionDigest !== task.confirmation_digest ||
+    preCallCheck.executionDigest !== task.execution_digest
+  ) {
+    return fail("A2A_TASK_STALE", "paid step 前 execution digest 與確認 digest 不一致");
+  }
+
   let call: { task: A2ATaskRow; journalId: string; callIndex: number };
   try {
     call = beginA2ATaskCall(db, {
@@ -371,6 +382,22 @@ export async function runA2ATaskWorkerOnce(
     if (!settled) {
       throw new A2AWorkerReconcileError("A2A_JOURNAL_SETTLE_FAILED", "call journal 無法結案");
     }
+    const ensureSnapshotBeforeSideEffect = (): void => {
+      const recheck = params.guard(call.task);
+      if (!recheck.ok) {
+        throw new A2AWorkerReconcileError(recheck.code, recheck.message);
+      }
+      if (
+        recheck.executionDigest !== call.task.confirmation_digest ||
+        recheck.executionDigest !== call.task.execution_digest
+      ) {
+        throw new A2AWorkerReconcileError(
+          "A2A_TASK_STALE",
+          "side effect 前 execution digest 與確認 digest 不一致",
+        );
+      }
+    };
+    ensureSnapshotBeforeSideEffect();
     const reply = appendA2AMessage(db, {
       taskId: task.task_id,
       tenantId: task.tenant_id,
@@ -395,6 +422,7 @@ export async function runA2ATaskWorkerOnce(
           "output_contract=proposal 必須回傳 proposal",
         );
       }
+      ensureSnapshotBeforeSideEffect();
       const submitted = params.submitProposal!(db, {
         task: call.task,
         payload,
@@ -451,6 +479,7 @@ export async function runA2ATaskWorkerOnce(
     }
     const artifactIds: string[] = [];
     for (const artifact of artifacts) {
+      ensureSnapshotBeforeSideEffect();
       const inserted = insertA2AArtifact(db, {
         taskId: task.task_id,
         tenantId: task.tenant_id,

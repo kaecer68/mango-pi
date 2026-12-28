@@ -20,6 +20,7 @@ import {
 import {
   createA2ARecipientProposalSubmitter,
   createA2ATaskSnapshotGuard,
+  resolveA2ARecipientRouteForWorker,
 } from "./harness-v2-routes";
 
 function providerCenterOptionsFor(deps: ApiDeps) {
@@ -42,6 +43,48 @@ export function createA2ATaskPrepareCall(deps: ApiDeps): A2ATaskPrepareCall {
       });
       if (!entry || !entry.available || entry.bot.status !== "active") {
         return { ok: false, code: "A2A_RECIPIENT_NOT_ALLOWED", message: "recipient 不存在或目前不可用" };
+      }
+      const resolvedRoute = resolveA2ARecipientRouteForWorker(deps, task);
+      if (
+        resolvedRoute.route.fingerprint !== task.recipient_route_fingerprint ||
+        resolvedRoute.route.profile_id !== task.recipient_profile_id ||
+        resolvedRoute.route.profile_revision !== task.recipient_profile_revision
+      ) {
+        return {
+          ok: false,
+          code: "A2A_TASK_STALE",
+          message: "recipient route／profile 與 task 凍結欄位不一致",
+        };
+      }
+      const parseList = (raw: string): string[] => {
+        try {
+          const parsed = JSON.parse(raw) as unknown;
+          return Array.isArray(parsed)
+            ? parsed.filter((item): item is string => typeof item === "string")
+            : [];
+        } catch {
+          return [];
+        }
+      };
+      const requestedTools = parseList(task.requested_tools_json);
+      const routeTools = new Set<string>(resolvedRoute.route.tools);
+      const missingTools = requestedTools.filter((tool) => !routeTools.has(tool));
+      if (missingTools.length > 0) {
+        return {
+          ok: false,
+          code: "A2A_CAPABILITY_NOT_AVAILABLE",
+          message: `recipient route 不含 requested_tools：${missingTools.join(", ")}`,
+        };
+      }
+      const requestedKinds = parseList(task.requested_proposal_kinds_json);
+      const routeKinds = new Set<string>(resolvedRoute.route.proposal_kinds);
+      const missingKinds = requestedKinds.filter((kind) => !routeKinds.has(kind));
+      if (missingKinds.length > 0) {
+        return {
+          ok: false,
+          code: "A2A_CAPABILITY_NOT_AVAILABLE",
+          message: `recipient route 不含 requested_proposal_kinds：${missingKinds.join(", ")}`,
+        };
       }
       const source = payload.source_scope;
       const brandId = pickString(source.brandId, source.brand_id, source.brand);

@@ -3353,6 +3353,60 @@ function enqueueA2ATaskFromProposal(deps: ApiDeps, row: BotProposalRow): Record<
   }
 }
 
+/** Worker 重驗 recipient final route：由 task 的 source_scope/write_target 重建 route，供 capability 檢查使用。 */
+export function resolveA2ARecipientRouteForWorker(
+  deps: ApiDeps,
+  task: A2ATaskRow,
+): { route: AssistantResolvedRoute; actor: BotRouterActor; scope: ResolvedHarnessScope } {
+  const source = JSON.parse(task.source_scope_json) as Record<string, unknown>;
+  const page = pickString(source.page);
+  if (!page) throw apiError(400, "source_scope.page 必填", "INVALID_BODY");
+  const brand = pickString(source.brand, source.brandId, source.brand_id);
+  const campaignId = pickString(source.campaignId, source.campaign_id, source.campaign);
+  const stageId = pickString(source.stageId, source.stage_id);
+  const mode = pickString(source.mode);
+  const workflowId = pickString(source.workflowId, source.workflow_id);
+  const assetId = pickString(source.assetId, source.asset_id);
+  const writeTarget = task.write_target_json
+    ? (JSON.parse(task.write_target_json) as Record<string, unknown>)
+    : null;
+  const wtTenant = writeTarget ? pickString(writeTarget.tenantId, writeTarget.tenant_id, writeTarget.tenant) : null;
+  const wtBrand = writeTarget ? pickString(writeTarget.brandId, writeTarget.brand_id, writeTarget.brand) : null;
+  const wtCampaign = writeTarget
+    ? pickString(writeTarget.campaignId, writeTarget.campaign_id, writeTarget.campaign)
+    : null;
+  const query: Record<string, string | undefined> = {
+    tenant: task.tenant_id,
+    page,
+    ...(brand ? { brand } : {}),
+    ...(campaignId ? { campaignId } : {}),
+    ...(stageId ? { stageId } : {}),
+    ...(mode ? { mode } : {}),
+    ...(workflowId ? { workflowId } : {}),
+    ...(assetId ? { assetId } : {}),
+    ...(writeTarget
+      ? {
+          ...(wtTenant ? { writeTargetTenant: wtTenant } : {}),
+          ...(wtBrand ? { writeTargetBrand: wtBrand } : {}),
+          ...(wtCampaign ? { writeTargetCampaignId: wtCampaign } : {}),
+        }
+      : {}),
+  };
+  const prepared = prepareBotRouterRequest(
+    deps,
+    parseScopeInputFromQuery(query),
+    { present: true, value: task.to_bot_id },
+  );
+  const route = resolveRouteForRequest(
+    deps,
+    prepared.scope,
+    prepared.facts,
+    task.recipient_profile_id || null,
+    prepared.actor,
+  );
+  return { route, actor: prepared.actor, scope: prepared.scope };
+}
+
 export function registerHarnessV2Routes(app: Hono, deps: ApiDeps): void {
   // Phase 2C P1-1：cutover state 損壞 → 全部 harness v2 API fail closed（不得選舊或新權威）。
   app.use("/api/harness/v2/*", async (_c, next) => {
