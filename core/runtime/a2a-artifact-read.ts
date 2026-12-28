@@ -51,6 +51,55 @@ function normalizedGrantKey(value: unknown): string | null {
   return JSON.stringify({ kind, tenantId, brandId, campaignId, refId, versionId, sha256 });
 }
 
+export interface A2AArtifactRefForVerify {
+  kind: string;
+  tenant_id: string;
+  brand_id?: string | null;
+  campaign_id?: string | null;
+  ref_id: string;
+  version_id: string;
+  sha256: string;
+}
+
+export function verifyA2AArtifactReference(input: {
+  tenantDir: string;
+  tenantId: string;
+  db: DatabaseSync;
+  ref: A2AArtifactRefForVerify;
+}): A2AArtifactReadResult {
+  const { tenantDir, tenantId, ref } = input;
+  if (ref.tenant_id !== tenantId) {
+    return fail("A2A_CROSS_TENANT", "artifact tenant 與目前 tenant 不一致");
+  }
+  let filePath: string | null = null;
+  if (ref.kind === "asset_version") {
+    const row = input.db
+      .prepare("SELECT file_path, sha256 FROM asset_versions WHERE version_id = ?")
+      .get(ref.version_id) as { file_path?: unknown; sha256?: unknown } | undefined;
+    if (!row || typeof row.file_path !== "string" || typeof row.sha256 !== "string") {
+      return fail("A2A_ARTIFACT_INTEGRITY_FAILED", "找不到 asset version 檔案");
+    }
+    if (row.sha256.toLowerCase() !== ref.sha256.toLowerCase()) {
+      return fail("A2A_ARTIFACT_INTEGRITY_FAILED", "asset version sha256 與 artifact 不一致");
+    }
+    filePath = resolveInsideRoot(tenantDir, row.file_path);
+  } else {
+    const root =
+      ref.brand_id && ref.campaign_id
+        ? path.join(tenantDir, "campaigns", ref.brand_id, ref.campaign_id, "artifacts")
+        : path.join(tenantDir, "a2a", "artifacts");
+    filePath = resolveInsideRoot(root, ref.ref_id);
+  }
+  if (!filePath) {
+    return fail("A2A_ARTIFACT_INTEGRITY_FAILED", "artifact 檔案不存在或路徑不合法");
+  }
+  const actual = crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
+  if (actual !== ref.sha256.toLowerCase()) {
+    return fail("A2A_ARTIFACT_INTEGRITY_FAILED", "artifact 內容 sha256 與紀錄不符");
+  }
+  return { ok: true };
+}
+
 export function checkA2AArtifactRead(input: {
   tenantDir: string;
   tenantId: string;
@@ -103,37 +152,18 @@ export function checkA2AArtifactRead(input: {
     return fail("A2A_ARTIFACT_NOT_GRANTED", "output artifact 必須是 recipient_scope");
   }
 
-  let filePath: string | null = null;
-  if (artifact.kind === "asset_version") {
-    const row = input.db
-      .prepare("SELECT file_path, sha256 FROM asset_versions WHERE version_id = ?")
-      .get(artifact.version_id) as { file_path?: unknown; sha256?: unknown } | undefined;
-    if (!row || typeof row.file_path !== "string" || typeof row.sha256 !== "string") {
-      return fail("A2A_ARTIFACT_INTEGRITY_FAILED", "找不到 asset version 檔案");
-    }
-    if (row.sha256.toLowerCase() !== artifact.sha256.toLowerCase()) {
-      return fail("A2A_ARTIFACT_INTEGRITY_FAILED", "asset version sha256 與 artifact 不一致");
-    }
-    filePath = resolveInsideRoot(tenantDir, row.file_path);
-  } else {
-    const root =
-      artifact.brand_id && artifact.campaign_id
-        ? path.join(
-            tenantDir,
-            "campaigns",
-            artifact.brand_id,
-            artifact.campaign_id,
-            "artifacts",
-          )
-        : path.join(tenantDir, "a2a", "artifacts");
-    filePath = resolveInsideRoot(root, artifact.ref_id);
-  }
-  if (!filePath) {
-    return fail("A2A_ARTIFACT_INTEGRITY_FAILED", "artifact 檔案不存在或路徑不合法");
-  }
-  const actual = crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
-  if (actual !== artifact.sha256.toLowerCase()) {
-    return fail("A2A_ARTIFACT_INTEGRITY_FAILED", "artifact 內容 sha256 與紀錄不符");
-  }
-  return { ok: true };
+  return verifyA2AArtifactReference({
+    tenantDir,
+    tenantId,
+    db: input.db,
+    ref: {
+      kind: artifact.kind,
+      tenant_id: artifact.tenant_id,
+      brand_id: artifact.brand_id,
+      campaign_id: artifact.campaign_id,
+      ref_id: artifact.ref_id,
+      version_id: artifact.version_id,
+      sha256: artifact.sha256,
+    },
+  });
 }

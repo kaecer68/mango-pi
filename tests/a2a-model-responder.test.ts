@@ -103,6 +103,7 @@ describe("Phase 3 A2A model responder adapter", () => {
       await invalid(input({ kind: "verdict", max_items: 1 }));
     } catch (error) {
       expect((error as A2AWorkerReconcileError).code).toBe("A2A_OUTPUT_INVALID");
+      expect((error as A2AWorkerReconcileError).usage?.estimated_usd).toBe(0.02);
     }
 
     const providerFail = createA2ATaskModelResponder({

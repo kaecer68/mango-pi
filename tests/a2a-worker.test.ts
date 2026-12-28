@@ -147,6 +147,14 @@ describe("Phase 3 A2A worker：claim → model → call journal → responder �
       expect(journal.fence_token).toBe(1);
       expect(journal.estimated_usd).toBe(0.5);
       expect(journal.cost_unknown).toBe(0);
+      expect(journal.usage_ledger_id).toBeTruthy();
+      const usage = db
+        .prepare("SELECT * FROM usage_ledger WHERE journal_id = ?")
+        .get(ran.journalId) as Record<string, unknown>;
+      expect(usage).toBeTruthy();
+      expect(usage.a2a_task_id).toBe(taskId);
+      expect(usage.estimated_usd).toBe(0.5);
+      expect(usage.cost_unknown).toBe(0);
       const audit = db
         .prepare("SELECT COUNT(*) AS n FROM bot_audit_log WHERE action IN ('a2a_claimed','a2a_task_completed')")
         .get() as { n: number };
@@ -245,6 +253,44 @@ describe("Phase 3 A2A worker：claim → model → call journal → responder �
         baseParams(db, taskId, () => ({ text: "should not run" })),
       );
       expect(retry.outcome).toBe("not_claimable");
+    } finally {
+      db.close();
+    }
+  });
+});
+
+
+describe("Phase 3 A2A worker：已知 usage 在 parse failure 仍保留並入 ledger", () => {
+  it("responder 回傳 A2AWorkerReconcileError(usage) → journal/usage 保存已知成本、task needs_reconcile", async () => {
+    const db = makeDb();
+    try {
+      const taskId = insertA2ATask(db, taskInput({ idempotency_key: "idem-worker-usage-error" }));
+      const ran = await runA2ATaskWorkerOnce(
+        db,
+        baseParams(db, taskId, () => {
+          throw new A2AWorkerReconcileError("A2A_OUTPUT_INVALID", "bad json", {
+            input_tokens: 7,
+            output_tokens: 9,
+            estimated_usd: 0.03,
+          });
+        }),
+      );
+      expect(ran.outcome).toBe("needs_reconcile");
+      const journal = db
+        .prepare("SELECT * FROM bot_call_journal WHERE task_id = ?")
+        .get(taskId) as Record<string, unknown>;
+      expect(journal.status).toBe("unknown");
+      expect(journal.estimated_usd).toBe(0.03);
+      expect(journal.cost_unknown).toBe(0);
+      expect(journal.usage_ledger_id).toBeTruthy();
+      const usage = db
+        .prepare("SELECT * FROM usage_ledger WHERE journal_id = ?")
+        .get(journal.journal_id as string) as Record<string, unknown>;
+      expect(usage.estimated_usd).toBe(0.03);
+      expect(usage.cost_unknown).toBe(0);
+      expect(usage.input_tokens).toBe(7);
+      expect(usage.output_tokens).toBe(9);
+      expect(getA2ATaskById(db, { taskId })?.status).toBe("needs_reconcile");
     } finally {
       db.close();
     }

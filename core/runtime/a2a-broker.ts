@@ -34,7 +34,8 @@ export type ClaimA2ATaskResult =
   | { outcome: "claimed"; task: A2ATaskRow; executionDigest: string }
   | { outcome: "not_found" }
   | { outcome: "not_claimable"; task: A2ATaskRow }
-  | { outcome: "stale"; task: A2ATaskRow; code: string; message: string };
+  | { outcome: "stale"; task: A2ATaskRow; code: string; message: string }
+  | { outcome: "expired"; task: A2ATaskRow; code: string; message: string };
 
 function markTaskStale(
   db: DatabaseSync,
@@ -64,6 +65,16 @@ export function claimA2ATaskWithGuards(
   const task = getA2ATaskById(db, { taskId: params.taskId, tenantId: params.tenantId });
   if (!task) return { outcome: "not_found" };
   if (task.status !== "queued") return { outcome: "not_claimable", task };
+  if (task.expires_at <= now) {
+    db.prepare(
+      `UPDATE a2a_tasks
+       SET status = 'expired', error_code = 'A2A_TASK_EXPIRED', lease_owner = NULL,
+           lease_expires_at = NULL, updated_at = ?
+       WHERE task_id = ? AND tenant_id = ? AND status = 'queued'`,
+    ).run(now, task.task_id, task.tenant_id);
+    const expired = getA2ATaskById(db, { taskId: task.task_id, tenantId: task.tenant_id }) ?? task;
+    return { outcome: "expired", task: expired, code: "A2A_TASK_EXPIRED", message: "A2A task 已超過 TTL。" };
+  }
   const checked = params.guard(task);
   if (!checked.ok) {
     const stale = markTaskStale(db, {
@@ -169,6 +180,9 @@ export function beginA2ATaskCall(
     if (current.status !== "running") {
       throw new A2ABrokerError(409, "A2A_TASK_NOT_RUNNING", `A2A task 狀態為 ${current.status}，不可呼叫模型。`);
     }
+    if (current.expires_at <= now) {
+      throw new A2ABrokerError(409, "A2A_TASK_EXPIRED", "A2A task 已超過 TTL，不可再呼叫模型。");
+    }
     if (current.fence_token !== input.fenceToken || current.attempt_id !== input.attemptId) {
       throw new A2ABrokerError(409, "A2A_FENCE_MISMATCH", "A2A task fence 或 attempt 已失效。");
     }
@@ -248,6 +262,81 @@ export interface A2ATaskCallUsage {
   estimated_usd?: number | null;
 }
 
+function insertA2AUsageLedgerRow(
+  db: DatabaseSync,
+  journal: Record<string, unknown>,
+  params: {
+    tenantId: string;
+    taskId: string;
+    usage: A2ATaskCallUsage | null;
+    costUnknown: boolean;
+    estimatedUsd: number | null;
+    now: string;
+  },
+): number {
+  const sourceScopeJson = typeof journal.source_scope_json === "string" ? journal.source_scope_json : null;
+  let campaignId: string | null = null;
+  if (sourceScopeJson) {
+    try {
+      const source = JSON.parse(sourceScopeJson) as Record<string, unknown>;
+      const raw = source.campaignId ?? source.campaign_id ?? source.campaign;
+      campaignId = typeof raw === "string" && raw.trim() ? raw.trim() : null;
+    } catch {
+      campaignId = null;
+    }
+  }
+  const actorType = typeof journal.actor_type === "string" ? journal.actor_type : null;
+  const actorId = typeof journal.actor_id === "string" ? journal.actor_id : null;
+  const botId = typeof journal.bot_id === "string" ? journal.bot_id : null;
+  const roleId = actorId ?? botId ?? "a2a";
+  const info = db
+    .prepare(
+      `INSERT INTO usage_ledger (
+        timestamp, campaign_id, task_id, role_id, provider, model,
+        input_tokens, cached_tokens, output_tokens, media_units, estimated_usd,
+        actor_type, actor_id, bot_id, bot_revision, effective_bot_digest,
+        resolved_model_digest, project_config_digest, role_execution_context_digest,
+        policy_digest, purpose, model_source, conversation_id, request_id,
+        proposal_id, a2a_task_id, attempt_id, call_index, journal_id, cost_unknown
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      params.now,
+      campaignId,
+      params.taskId,
+      roleId,
+      String(journal.provider ?? ""),
+      String(journal.model ?? ""),
+      params.usage?.input_tokens ?? 0,
+      params.usage?.cached_tokens ?? 0,
+      params.usage?.output_tokens ?? 0,
+      params.usage?.media_units ?? 0,
+      params.costUnknown ? null : params.estimatedUsd,
+      actorType,
+      actorId,
+      botId,
+      null,
+      typeof journal.effective_bot_digest === "string" ? journal.effective_bot_digest : null,
+      typeof journal.resolved_model_digest === "string" ? journal.resolved_model_digest : null,
+      typeof journal.project_config_digest === "string" ? journal.project_config_digest : null,
+      typeof journal.role_execution_context_digest === "string"
+        ? journal.role_execution_context_digest
+        : null,
+      typeof journal.policy_digest === "string" ? journal.policy_digest : null,
+      typeof journal.purpose === "string" ? journal.purpose : null,
+      typeof journal.model_source === "string" ? journal.model_source : null,
+      typeof journal.conversation_id === "string" ? journal.conversation_id : null,
+      typeof journal.request_id === "string" ? journal.request_id : null,
+      typeof journal.proposal_id === "string" ? journal.proposal_id : null,
+      params.taskId,
+      typeof journal.owner_attempt_id === "string" ? journal.owner_attempt_id : null,
+      typeof journal.call_index === "number" ? journal.call_index : null,
+      typeof journal.journal_id === "string" ? journal.journal_id : null,
+      params.costUnknown ? 1 : 0,
+    );
+  return Number(info.lastInsertRowid);
+}
+
 export function finishA2ATaskCall(
   db: DatabaseSync,
   params: {
@@ -265,34 +354,80 @@ export function finishA2ATaskCall(
   const now = params.now ?? new Date().toISOString();
   const usage = params.usage ?? null;
   const estimated = usage?.estimated_usd;
-  const costUnknown =
-    typeof estimated === "number" && Number.isFinite(estimated) ? 0 : 1;
-  const info = db
-    .prepare(
-      `UPDATE bot_call_journal
-       SET status = ?, input_tokens = ?, cached_tokens = ?, output_tokens = ?, media_units = ?,
-           estimated_usd = ?, cost_unknown = ?, error_code = ?, finished_at = ?
-       WHERE journal_id = ? AND tenant_id = ? AND task_id = ? AND owner_type = 'a2a_task'
-         AND owner_id = ? AND owner_attempt_id = ? AND fence_token = ? AND status = 'started'`,
-    )
-    .run(
-      params.status,
-      usage?.input_tokens ?? null,
-      usage?.cached_tokens ?? null,
-      usage?.output_tokens ?? null,
-      usage?.media_units ?? null,
-      typeof estimated === "number" && Number.isFinite(estimated) ? estimated : null,
-      costUnknown,
-      params.errorCode ?? null,
+  const estimatedUsd =
+    typeof estimated === "number" && Number.isFinite(estimated) && estimated >= 0 ? estimated : null;
+  const costUnknown = estimatedUsd === null ? 1 : 0;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const journal = db
+      .prepare(
+        `SELECT * FROM bot_call_journal
+         WHERE journal_id = ? AND tenant_id = ? AND task_id = ? AND owner_type = 'a2a_task'
+           AND owner_id = ? AND owner_attempt_id = ? AND fence_token = ? AND status = 'started'`,
+      )
+      .get(
+        params.journalId,
+        params.tenantId,
+        params.taskId,
+        params.taskId,
+        params.attemptId,
+        params.fenceToken,
+      ) as Record<string, unknown> | undefined;
+    if (!journal) {
+      db.exec("ROLLBACK");
+      return false;
+    }
+    const info = db
+      .prepare(
+        `UPDATE bot_call_journal
+         SET status = ?, input_tokens = ?, cached_tokens = ?, output_tokens = ?, media_units = ?,
+             estimated_usd = ?, cost_unknown = ?, error_code = ?, finished_at = ?
+         WHERE journal_id = ? AND tenant_id = ? AND task_id = ? AND owner_type = 'a2a_task'
+           AND owner_id = ? AND owner_attempt_id = ? AND fence_token = ? AND status = 'started'`,
+      )
+      .run(
+        params.status,
+        usage?.input_tokens ?? null,
+        usage?.cached_tokens ?? null,
+        usage?.output_tokens ?? null,
+        usage?.media_units ?? null,
+        estimatedUsd,
+        costUnknown,
+        params.errorCode ?? null,
+        now,
+        params.journalId,
+        params.tenantId,
+        params.taskId,
+        params.taskId,
+        params.attemptId,
+        params.fenceToken,
+      );
+    if (Number(info.changes) === 0) {
+      db.exec("ROLLBACK");
+      return false;
+    }
+    const usageId = insertA2AUsageLedgerRow(db, journal, {
+      tenantId: params.tenantId,
+      taskId: params.taskId,
+      usage,
+      costUnknown: costUnknown === 1,
+      estimatedUsd,
       now,
+    });
+    db.prepare("UPDATE bot_call_journal SET usage_ledger_id = ? WHERE journal_id = ?").run(
+      usageId,
       params.journalId,
-      params.tenantId,
-      params.taskId,
-      params.taskId,
-      params.attemptId,
-      params.fenceToken,
     );
-  return Number(info.changes) > 0;
+    db.exec("COMMIT");
+    return true;
+  } catch (error) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // 交易已回滾
+    }
+    throw error;
+  }
 }
 
 function transitionRunningA2ATask(

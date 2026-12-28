@@ -74,6 +74,11 @@ import { isBotRouterEnabled, isA2AEnabled } from "../../shared/feature-flags";
 import { buildA2AExtensionFromProposalRow } from "../../core/runtime/a2a-digest";
 import { transitionWaitingApprovalA2ATask } from "../../core/runtime/a2a-broker";
 import {
+  validateA2ADispatchPayload,
+  validateA2ADispatchTarget,
+} from "../../core/runtime/a2a-contracts";
+import { verifyA2AArtifactReference } from "../../core/runtime/a2a-artifact-read";
+import {
   assertBotStoreWriteAllowed,
   isBotCutoverActive,
   isBotCutoverStateInvalid,
@@ -1045,6 +1050,80 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
           if (!isA2AEnabled(deps)) {
             throw apiError(409, "A2A 尚未啟用", "A2A_DISABLED");
           }
+          let payloadRaw: unknown;
+          try {
+            payloadRaw = JSON.parse(existing.payload_json) as unknown;
+          } catch {
+            throw apiError(409, "dispatch payload 不是合法 JSON", "A2A_INVALID_BODY");
+          }
+          const payloadParsed = validateA2ADispatchPayload(payloadRaw);
+          if (!payloadParsed.ok) {
+            throw apiError(409, payloadParsed.issue.message, payloadParsed.issue.code);
+          }
+          const dispatchPayload = payloadParsed.value;
+          const targetCheck = validateA2ADispatchTarget({
+            payload: dispatchPayload,
+            senderBotId: existing.bot_id,
+            tenant,
+            registryDir: deps.registryDir,
+            tenantDir,
+          });
+          if (!targetCheck.ok) {
+            throw apiError(409, targetCheck.issue.message, targetCheck.issue.code);
+          }
+          let sourceScope: Record<string, unknown> = {};
+          try {
+            const parsedSource = JSON.parse(existing.source_scope_json) as unknown;
+            if (isPlainObject(parsedSource)) sourceScope = parsedSource;
+          } catch {
+            sourceScope = {};
+          }
+          const sourceTenant = pickString(
+            sourceScope.tenantId,
+            sourceScope.tenant_id,
+            sourceScope.tenant,
+          );
+          if (sourceTenant && sourceTenant !== tenant) {
+            throw apiError(409, "grantor_scope tenant 與提案 tenant 不一致", "A2A_CROSS_TENANT");
+          }
+          const sourceBrand = pickString(
+            sourceScope.brandId,
+            sourceScope.brand_id,
+            sourceScope.brand,
+          );
+          const sourceCampaign = pickString(
+            sourceScope.campaignId,
+            sourceScope.campaign_id,
+            sourceScope.campaign,
+          );
+          for (const grant of dispatchPayload.artifact_grants) {
+            if (grant.tenant_id !== tenant) {
+              throw apiError(409, "artifact grant tenant 與目前 tenant 不一致", "A2A_CROSS_TENANT");
+            }
+            if (grant.brand_id && sourceBrand && grant.brand_id !== sourceBrand) {
+              throw apiError(
+                409,
+                "artifact grant brand 超出 grantor scope",
+                "A2A_GRANTOR_NOT_AUTHORIZED",
+              );
+            }
+            if (grant.campaign_id && sourceCampaign && grant.campaign_id !== sourceCampaign) {
+              throw apiError(
+                409,
+                "artifact grant campaign 超出 grantor scope",
+                "A2A_GRANTOR_NOT_AUTHORIZED",
+              );
+            }
+            const verified = verifyA2AArtifactReference({
+              tenantDir,
+              tenantId: tenant,
+              db: db.db,
+              ref: grant,
+            });
+            if (!verified.ok) {
+              throw apiError(409, verified.message, "A2A_ARTIFACT_NOT_GRANTED");
+            }
+          }
           const extension = buildA2AExtensionFromProposalRow(existing);
           if (!extension.ok) {
             throw apiError(409, extension.issue.message, extension.issue.code);
@@ -1053,7 +1132,7 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
           grantor = {
             scopeJson: existing.source_scope_json,
             routeFingerprint: existing.route_fingerprint,
-            grantCount: 1,
+            grantCount: dispatchPayload.artifact_grants.length,
           };
         }
         const row = confirmBotProposal(db.db, {

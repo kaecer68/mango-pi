@@ -180,7 +180,9 @@ function parseResponderOutput(
   return result;
 }
 
-function usageFromAssistant(message: AssistantMessage): A2ATaskResponderResult["usage"] {
+function usageFromAssistant(
+  message: AssistantMessage,
+): NonNullable<A2ATaskResponderResult["usage"]> | null {
   const raw = (message as unknown as { usage?: Record<string, unknown> }).usage;
   if (!raw || typeof raw !== "object") return null;
   const num = (value: unknown): number | null =>
@@ -283,14 +285,22 @@ export function createA2ATaskModelResponder(
         error instanceof Error ? sanitizeErrorMessage(error.message) : "provider 呼叫失敗",
       );
     }
+    const usage = usageFromAssistant(assistant);
     if (assistant.errorMessage) {
       throw new A2AWorkerReconcileError(
         "A2A_PROVIDER_ERROR",
         sanitizeErrorMessage(assistant.errorMessage),
+        usage,
       );
     }
-    const result = parseResponderOutput(extractText(assistant), input);
-    const usage = usageFromAssistant(assistant);
-    return usage ? { ...result, usage } : result;
+    try {
+      const result = parseResponderOutput(extractText(assistant), input);
+      return usage ? { ...result, usage } : result;
+    } catch (error) {
+      if (error instanceof A2AWorkerReconcileError) {
+        error.usage = usage;
+      }
+      throw error;
+    }
   };
 }
