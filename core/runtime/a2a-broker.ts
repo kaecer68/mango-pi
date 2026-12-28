@@ -401,6 +401,55 @@ export function transitionWaitingApprovalA2ATask(
   return Number(info.changes) > 0;
 }
 
+export function syncWaitingJobA2ATaskFromAssetJob(
+  db: DatabaseSync,
+  params: {
+    tenantId: string;
+    taskId: string;
+    jobId: string;
+    jobStatus: string;
+    errorCode?: string | null;
+    now?: string;
+  },
+): boolean {
+  const now = params.now ?? new Date().toISOString();
+  let outcome: "completed" | "failed" | "needs_reconcile" | null = null;
+  let errorCode: string | null = null;
+  if (params.jobStatus === "committed") {
+    outcome = "completed";
+  } else if (params.jobStatus === "cancelled") {
+    outcome = "failed";
+    errorCode = "JOB_CANCELLED";
+  } else if (params.jobStatus === "failed" || params.jobStatus === "quarantined") {
+    outcome = "failed";
+    errorCode = params.jobStatus === "quarantined" ? "JOB_QA_BLOCKED" : "JOB_FAILED";
+  } else if (params.jobStatus === "needs_reconcile") {
+    outcome = "needs_reconcile";
+    errorCode = params.errorCode ?? "JOB_NEEDS_RECONCILE";
+  }
+  if (!outcome) return false;
+  const info =
+    outcome === "needs_reconcile"
+      ? db
+          .prepare(
+            `UPDATE a2a_tasks
+             SET status = 'needs_reconcile', pending_proposal_id = NULL,
+                 error_code = ?, lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
+             WHERE task_id = ? AND tenant_id = ? AND status = 'waiting_job' AND pending_job_id = ?`,
+          )
+          .run(errorCode, now, params.taskId, params.tenantId, params.jobId)
+      : db
+          .prepare(
+            `UPDATE a2a_tasks
+             SET status = ?, pending_job_id = NULL, pending_proposal_id = NULL,
+                 error_code = ?, lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
+             WHERE task_id = ? AND tenant_id = ? AND status IN ('waiting_job','needs_reconcile')
+               AND pending_job_id = ?`,
+          )
+          .run(outcome, errorCode, now, params.taskId, params.tenantId, params.jobId);
+  return Number(info.changes) > 0;
+}
+
 export function markRunningA2ATaskNeedsReconcile(
   db: DatabaseSync,
   params: {

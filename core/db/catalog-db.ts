@@ -1874,16 +1874,33 @@ export class CatalogDb {
    * generated/qa）一律標 needs_reconcile，記下 reconcile_from_status；終態不變；冪等可重入。
    * 不呼叫 provider、不 commit、不沿舊 fingerprint 繼續。
    */
-  drainInFlightAssetJobsForCutover(now: string): Array<{ job_id: string; from_status: AssetJobStatus }> {
+  drainInFlightAssetJobsForCutover(now: string): Array<{
+    job_id: string;
+    from_status: AssetJobStatus;
+    tenant_id: string;
+    a2a_task_id: string | null;
+  }> {
     const inFlight: AssetJobStatus[] = ["planned", "staged", "generating", "generated", "qa"];
     const placeholders = inFlight.map(() => "?").join(", ");
-    const updated: Array<{ job_id: string; from_status: AssetJobStatus }> = [];
+    const updated: Array<{
+      job_id: string;
+      from_status: AssetJobStatus;
+      tenant_id: string;
+      a2a_task_id: string | null;
+    }> = [];
     // 單一 BEGIN IMMEDIATE 交易內完成 SELECT + UPDATE（P0-1：drain 查詢與狀態更新不可分離）。
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const rows = this.db
-        .prepare(`SELECT id, status FROM asset_jobs WHERE status IN (${placeholders}) ORDER BY created_at ASC`)
-        .all(...inFlight) as Array<{ id: string; status: AssetJobStatus }>;
+        .prepare(
+          `SELECT id, status, tenant_id, a2a_task_id FROM asset_jobs WHERE status IN (${placeholders}) ORDER BY created_at ASC`,
+        )
+        .all(...inFlight) as Array<{
+        id: string;
+        status: AssetJobStatus;
+        tenant_id: string;
+        a2a_task_id: string | null;
+      }>;
       const stmt = this.db.prepare(
         `UPDATE asset_jobs SET status = 'needs_reconcile', reconcile_from_status = ?,
            fence_token = COALESCE(fence_token, 0) + 1,
@@ -1899,7 +1916,12 @@ export class CatalogDb {
           row.status,
         );
         if (Number(info.changes) > 0) {
-          updated.push({ job_id: row.id, from_status: row.status });
+          updated.push({
+            job_id: row.id,
+            from_status: row.status,
+            tenant_id: row.tenant_id,
+            a2a_task_id: row.a2a_task_id ?? null,
+          });
           this.db
             .prepare("INSERT INTO asset_job_events (job_id, at, status, detail_json) VALUES (?, ?, ?, ?)")
             .run(

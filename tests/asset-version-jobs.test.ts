@@ -13,6 +13,7 @@ import {
   runAssetGenerationJob,
 } from "../core/runtime/asset-version-jobs";
 import { makeTempTenantsCopy } from "./helpers/test-utils";
+import { getA2ATaskById, insertA2ATask } from "../core/db/a2a-db";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -944,5 +945,78 @@ describe("Stage 4A：第二輪驗收修正（migration / step route 重驗 / 付
       }),
     ).toThrow(/CROSS_TARGET_UNSUPPORTED|跨 tenant/);
     expect(adapter.calls).toBe(0);
+  });
+});
+
+
+describe("Stage 4A：asset job 與 A2A waiting_job 關聯", () => {
+  it("createAssetGenerationJob 寫入 a2a_task_id；cancelAssetJob 回寫 linked task failed JOB_CANCELLED", () => {
+    const f = makeFixture();
+    const adapter = new TestAdapter();
+    const { job } = createAssetGenerationJob({
+      db: f.db,
+      tenantDir: f.tenantDir,
+      assetId: f.asset.id,
+      operation: "regenerate",
+      idempotencyKey: "idem-a2a-asset-link",
+      routeBinding: ROUTE,
+      adapter,
+      prompt: "A2A job",
+      width: 512,
+      height: 512,
+      a2aTaskId: "task-a2a-asset-link",
+    });
+    expect(job.a2a_task_id).toBe("task-a2a-asset-link");
+    insertA2ATask(f.db.db, {
+      task_id: "task-a2a-asset-link",
+      tenant_id: "demo-tenant",
+      from_bot_id: "orchestrator",
+      from_bot_digest: "a".repeat(64),
+      from_resolved_model_digest: "b".repeat(64),
+      to_bot_id: "role:art-director",
+      to_bot_digest: "c".repeat(64),
+      to_resolved_model_digest: "d".repeat(64),
+      grantor_principal: "owner-1",
+      grantor_scope_json: JSON.stringify({ tenantId: "demo-tenant" }),
+      grantor_route_fingerprint: "1".repeat(64),
+      grantor_grant_count: 1,
+      sender_policy_digest: "e".repeat(64),
+      recipient_policy_digest: "f".repeat(64),
+      sender_role_execution_context_digest: "2".repeat(64),
+      recipient_role_execution_context_digest: "3".repeat(64),
+      visited_bots_json: JSON.stringify(["orchestrator", "role:art-director"]),
+      source_scope_json: JSON.stringify({ tenant: "demo-tenant", page: "/assets" }),
+      handoff_brief: "A2A job",
+      requested_tools_json: JSON.stringify([]),
+      requested_proposal_kinds_json: JSON.stringify([]),
+      output_contract_json: JSON.stringify({ kind: "artifact_refs", max_items: 1 }),
+      artifact_grants_json: JSON.stringify([]),
+      purpose: "execute",
+      budget_json: JSON.stringify({ max_cost_usd: 1, max_calls: 1 }),
+      max_calls: 1,
+      idempotency_digest: "9".repeat(64),
+      confirmation_digest: "8".repeat(64),
+      execution_digest: "8".repeat(64),
+      confirmed_by: "owner-1",
+      confirmed_at: "2026-12-28T00:00:00.000Z",
+      status: "waiting_job",
+      pending_job_id: job.id,
+      idempotency_key: "idem-a2a-asset-task",
+      sender_route_fingerprint: "7".repeat(64),
+      recipient_route_fingerprint: "6".repeat(64),
+      recipient_profile_id: "visual-asset-workspace",
+      recipient_profile_revision: 1,
+      expires_at: "2099-01-01T00:00:00.000Z",
+    });
+
+    const cancelled = cancelAssetJob(f.db, job.id);
+    expect(cancelled.status).toBe("cancelled");
+    const task = getA2ATaskById(f.db.db, {
+      taskId: "task-a2a-asset-link",
+      tenantId: "demo-tenant",
+    });
+    expect(task?.status).toBe("failed");
+    expect(task?.error_code).toBe("JOB_CANCELLED");
+    expect(task?.pending_job_id).toBeNull();
   });
 });
