@@ -3,6 +3,7 @@
  * 由 ApiDeps 建立 snapshot guard、recipient model 解析與 responder，執行單次 A2A task worker。
  */
 import crypto from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 import type { ApiDeps } from "./deps";
 import { apiError, pickString, requireTenantDir } from "./utils";
@@ -11,6 +12,12 @@ import type { BotPurpose } from "../../shared/bot-types";
 import { loadBotEntry } from "../../core/runtime/bot-registry";
 import { resolveBotModel } from "../../core/runtime/bot-model";
 import { CatalogDb } from "../../core/db/catalog-db";
+import { listA2ATasks } from "../../core/db/a2a-db";
+import {
+  createA2AWorkerLoop,
+  type A2AWorkerLoopHandle,
+  type A2AWorkerLoopTarget,
+} from "../../core/runtime/a2a-worker-loop";
 import {
   runA2ATaskWorkerOnce,
   type A2ATaskPrepareCall,
@@ -183,4 +190,55 @@ export async function runA2ATaskOnce(
   } finally {
     db.close();
   }
+}
+
+
+export function listQueuedA2ATasksForWorker(deps: ApiDeps): A2AWorkerLoopTarget[] {
+  const targets: A2AWorkerLoopTarget[] = [];
+  if (!fs.existsSync(deps.tenantsRoot)) return targets;
+  for (const entry of fs.readdirSync(deps.tenantsRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const tenantDir = path.join(deps.tenantsRoot, entry.name);
+    if (!fs.existsSync(path.join(tenantDir, "tenant.yaml"))) continue;
+    if (!fs.existsSync(path.join(tenantDir, "assets", "catalog.db"))) continue;
+    try {
+      const db = CatalogDb.open(tenantDir);
+      try {
+        const rows = listA2ATasks(db.db, {
+          tenantId: entry.name,
+          status: "queued",
+          limit: 100,
+        });
+        for (const row of rows) {
+          targets.push({ tenantId: row.tenant_id, taskId: row.task_id });
+        }
+      } finally {
+        db.close();
+      }
+    } catch {
+      // 壞 tenant 不阻擋其他 tenant；該 tenant 由 read API fail closed。
+    }
+  }
+  return targets;
+}
+
+export function createA2AWorkerRuntimeLoop(
+  deps: ApiDeps,
+  options: { intervalMs?: number; maxPerTick?: number; signal?: AbortSignal; autoStart?: boolean } = {},
+): A2AWorkerLoopHandle {
+  if (!isA2AEnabled(deps)) {
+    throw apiError(409, "A2A 尚未啟用", "A2A_DISABLED");
+  }
+  if (!deps.a2aTaskResponder) {
+    throw apiError(409, "A2A worker responder 未設定", "A2A_RESPONDER_NOT_CONFIGURED");
+  }
+  return createA2AWorkerLoop({
+    listQueued: () => listQueuedA2ATasksForWorker(deps),
+    runTask: (target) =>
+      runA2ATaskOnce(deps, { tenantId: target.tenantId, taskId: target.taskId }),
+    ...(options.intervalMs !== undefined ? { intervalMs: options.intervalMs } : {}),
+    ...(options.maxPerTick !== undefined ? { maxPerTick: options.maxPerTick } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
+    ...(options.autoStart !== undefined ? { autoStart: options.autoStart } : {}),
+  });
 }

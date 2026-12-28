@@ -30,6 +30,8 @@ import { registerProviderRoutes } from "./api/provider-routes";
 import { registerHarnessAssemblyRoutes } from "./api/harness-assembly-routes";
 import { registerBotRoutes } from "./api/bot-routes";
 import { registerA2ARoutes } from "./api/a2a-routes";
+import { createA2AWorkerRuntimeLoop } from "./api/a2a-worker-runtime";
+import type { A2AWorkerLoopHandle } from "../core/runtime/a2a-worker-loop";
 import { sweepTenantBotChatState } from "../core/runtime/bot-chat";
 import { sanitizeErrorMessage } from "./api/utils";
 import type { ApiDeps, HarnessResponder } from "./api/deps";
@@ -136,6 +138,9 @@ export interface UiServerOptions {
   a2aEnabled?: boolean;
   /** Phase 3 A2A 內部 worker 注入 responder（測試用）。 */
   a2aTaskResponder?: ApiDeps["a2aTaskResponder"];
+  /** Phase 3 A2A：啟動 server 內部背景 worker loop（需同時有 a2aTaskResponder 與 flag on）。 */
+  a2aWorkerLoop?: boolean;
+  a2aWorkerIntervalMs?: number;
 }
 
 interface StartUiServerOptions extends UiServerOptions {
@@ -537,6 +542,21 @@ export function createUiApp(options: UiServerOptions = {}): Hono {
   registerHarnessAssemblyRoutes(app, apiDeps);
   registerBotRoutes(app, apiDeps);
   registerA2ARoutes(app, apiDeps);
+  let a2aWorkerLoopHandle: A2AWorkerLoopHandle | null = null;
+  if (options.a2aWorkerLoop === true && apiDeps.a2aTaskResponder) {
+    try {
+      a2aWorkerLoopHandle = createA2AWorkerRuntimeLoop(apiDeps, {
+        ...(options.a2aWorkerIntervalMs !== undefined
+          ? { intervalMs: options.a2aWorkerIntervalMs }
+          : {}),
+      });
+    } catch {
+      a2aWorkerLoopHandle = null;
+    }
+  }
+  (app as unknown as { __stopA2AWorkerLoop?: () => void }).__stopA2AWorkerLoop = () => {
+    a2aWorkerLoopHandle?.stop();
+  };
 
   const renderLegacyHome = (c: Context) => {
     const tenantIds = workspace.listTenantIds();
@@ -1411,6 +1431,7 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
     url: `http://${hostname}:${actualPort}`,
     close: () =>
       new Promise<void>((resolve, reject) => {
+        (app as unknown as { __stopA2AWorkerLoop?: () => void }).__stopA2AWorkerLoop?.();
         (server as any).close((error?: Error) => (error ? reject(error) : resolve()));
       }),
   };

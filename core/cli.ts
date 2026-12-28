@@ -38,6 +38,7 @@ import { loadLocalEnv } from "./runtime/env-loader";
 import { resolveImageAdapter } from "../adapters/image/resolver";
 import { defaultMangoPiDir } from "./runtime/agent-factory";
 import { createHarnessResponder } from "./runtime/harness-responder";
+import { createA2ATaskModelResponder } from "./runtime/a2a-model-responder";
 
 function tenantsRoot(opts: { root?: string }): string {
   return opts.root ?? process.env.MKT_TENANTS_ROOT ?? defaultTenantsRoot();
@@ -329,6 +330,16 @@ async function main(): Promise<void> {
       } catch {
         harnessResponder = undefined;
       }
+      let a2aTaskResponder;
+      if (process.env.MANGO_A2A === "1") {
+        try {
+          a2aTaskResponder = createA2ATaskModelResponder({
+            configPath: path.join(defaultMangoPiDir(), "mkt.config.yaml"),
+          });
+        } catch {
+          a2aTaskResponder = undefined;
+        }
+      }
       const handle = await startUiServer({
         tenantsRoot: rootDir,
         registryDir,
@@ -337,6 +348,9 @@ async function main(): Promise<void> {
         ...(opts.allowRemote ? { allowRemote: true } : {}),
         runManager,
         harnessResponder,
+        ...(a2aTaskResponder
+          ? { a2aTaskResponder, a2aWorkerLoop: true }
+          : {}),
       });
       printJson({ ok: true, url: handle.url, port: handle.port });
     });
