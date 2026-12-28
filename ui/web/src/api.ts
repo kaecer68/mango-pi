@@ -86,6 +86,10 @@ import type {
   BotMessageDto,
   BotSnapshotView,
 } from "../../../shared/bot-types";
+import type {
+  A2ATaskDetailResponse,
+  A2ATaskListResponse,
+} from "../../../shared/a2a-types";
 
 export interface AssetDto {
   id: number;
@@ -594,6 +598,25 @@ export const api = {
     return request<{ applied: boolean; already_applied: boolean; proposal: BotProposalDto }>(
       `/api/bots/${seg(botId)}/proposals/${seg(proposalId)}/apply`,
       { method: "POST", body: JSON.stringify(payload) },
+    );
+  },
+
+  async listA2ATasks(
+    tenant: string,
+    options: { botId?: string; status?: string; limit?: number } = {},
+  ): Promise<A2ATaskListResponse> {
+    return request<A2ATaskListResponse>(
+      `/api/a2a/tasks${qs({ tenant, bot_id: options.botId, status: options.status, limit: options.limit })}`,
+    );
+  },
+
+  async getA2ATask(
+    tenant: string,
+    taskId: string,
+    options: { botId?: string } = {},
+  ): Promise<A2ATaskDetailResponse> {
+    return request<A2ATaskDetailResponse>(
+      `/api/a2a/tasks/${seg(taskId)}${qs({ tenant, bot_id: options.botId })}`,
     );
   },
 

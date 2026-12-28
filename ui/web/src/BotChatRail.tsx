@@ -21,6 +21,7 @@ import { api } from "./api";
 import { useWorkspace } from "./WorkspaceContext";
 import { usePathname } from "./router";
 import { IClose, ISend } from "./icons3";
+import { A2AOrchestratorConsole } from "./A2AOrchestratorConsole";
 import { safeDisplayText } from "./harnessRail";
 import {
   BOT_MESSAGE_PAGE_SIZE,
@@ -809,6 +810,10 @@ export function BotChatRail() {
                 )}
               </details>
             </div>
+          )}
+
+          {effectiveBotId === "orchestrator" && (
+            <A2AOrchestratorConsole tenantId={selectedTenantId} />
           )}
 
           {selectedTenantId && effectiveBotId && (

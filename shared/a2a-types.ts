@@ -103,3 +103,74 @@ export interface A2AContractIssue {
 export type A2AContractResult<T> =
   | { ok: true; value: T }
   | { ok: false; issue: A2AContractIssue };
+
+
+export interface A2ATaskView {
+  task_id: string;
+  tenant_id: string;
+  from_bot_id: string;
+  to_bot_id: string;
+  status: A2ATaskStatus;
+  purpose: A2APurpose;
+  handoff_brief: string;
+  source_scope: Record<string, unknown> | null;
+  write_target: Record<string, unknown> | null;
+  requested_tools: string[];
+  requested_proposal_kinds: string[];
+  output_contract: A2AOutputContract | null;
+  artifact_grants: A2AArtifactGrant[];
+  budget: A2ABudget | null;
+  max_calls: number;
+  calls_started: number;
+  parent_task_id: string | null;
+  hop: number;
+  pending_proposal_id: string | null;
+  pending_job_id: string | null;
+  confirmed_by: string | null;
+  confirmed_at: string | null;
+  error_code: string | null;
+  created_at: string;
+  updated_at: string;
+  expires_at: string;
+}
+
+export interface A2AMessageView {
+  message_id: string;
+  task_id: string;
+  seq: number;
+  sender_bot_id: string;
+  kind: string;
+  content_text: string | null;
+  content_json: unknown;
+  reply_to: string | null;
+  created_at: string;
+}
+
+export interface A2AArtifactView {
+  artifact_id: string;
+  task_id: string;
+  direction: "input" | "output";
+  kind: string;
+  tenant_id: string;
+  brand_id: string | null;
+  campaign_id: string | null;
+  ref_id: string;
+  version_id: string;
+  sha256: string;
+  grant_source: "human_confirmed" | "recipient_scope";
+  created_at: string;
+}
+
+export interface A2ATaskListResponse {
+  ok: true;
+  a2aApiVersion: number;
+  tasks: A2ATaskView[];
+}
+
+export interface A2ATaskDetailResponse {
+  ok: true;
+  a2aApiVersion: number;
+  task: A2ATaskView;
+  messages: A2AMessageView[];
+  artifacts: A2AArtifactView[];
+}
