@@ -131,6 +131,20 @@ describe("Phase 3 A2A artifact 讀取授權與完整性", () => {
       }).ok,
     ).toBe(true);
 
+    const traversal = checkA2AArtifactRead({
+      tenantDir: f.tenantDir,
+      tenantId: "demo-tenant",
+      task: f.task,
+      artifact: {
+        ...f.artifact,
+        brand_id: "../../other-tenant/campaigns/B/C/artifacts",
+        campaign_id: "..",
+      },
+      db: f.db,
+    });
+    expect(traversal.ok).toBe(false);
+    if (!traversal.ok) expect(traversal.code).toBe("A2A_ARTIFACT_NOT_GRANTED");
+
     const outside = path.join(os.tmpdir(), `mango-outside-${crypto.randomUUID()}`);
     fs.writeFileSync(outside, Buffer.from("outside"));
     cleanups.push(() => fs.rmSync(outside, { force: true }));

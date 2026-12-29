@@ -20,10 +20,24 @@ function fail(code: string, message: string, policyDenied = false): A2AArtifactR
   return { ok: false, code, message, ...(policyDenied ? { policy_denied: true } : {}) };
 }
 
-function resolveInsideRoot(rootDir: string, relPath: string): string | null {
+function isSafePathSegment(value: string | null | undefined): boolean {
+  if (value === null || value === undefined || value === "") return true;
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value) && !value.includes("..");
+}
+
+function resolveInsideRoot(
+  rootDir: string,
+  relPath: string,
+  boundaryDir?: string,
+): string | null {
   if (!relPath || path.isAbsolute(relPath)) return null;
   if (!fs.existsSync(rootDir)) return null;
   const realRoot = fs.realpathSync(rootDir);
+  if (boundaryDir) {
+    if (!fs.existsSync(boundaryDir)) return null;
+    const realBoundary = fs.realpathSync(boundaryDir);
+    if (realRoot !== realBoundary && !realRoot.startsWith(realBoundary + path.sep)) return null;
+  }
   const lexical = path.resolve(realRoot, relPath);
   if (lexical !== realRoot && !lexical.startsWith(realRoot + path.sep)) return null;
   if (!fs.existsSync(lexical)) return null;
@@ -71,27 +85,51 @@ export function verifyA2AArtifactReference(input: {
   if (ref.tenant_id !== tenantId) {
     return fail("A2A_CROSS_TENANT", "artifact tenant 與目前 tenant 不一致");
   }
+  if (!isSafePathSegment(ref.brand_id) || !isSafePathSegment(ref.campaign_id)) {
+    return fail("A2A_ARTIFACT_NOT_GRANTED", "artifact scope 路徑不合法");
+  }
   let filePath: string | null = null;
   if (ref.kind === "asset_version") {
     const row = input.db
-      .prepare("SELECT file_path, sha256 FROM asset_versions WHERE version_id = ?")
-      .get(ref.version_id) as { file_path?: unknown; sha256?: unknown } | undefined;
+      .prepare(
+        `SELECT v.file_path, v.sha256, a.brand_id AS asset_brand_id,
+                a.campaign_id AS asset_campaign_id
+         FROM asset_versions v LEFT JOIN assets a ON a.id = v.asset_id
+         WHERE v.version_id = ?`,
+      )
+      .get(ref.version_id) as
+      | {
+          file_path?: unknown;
+          sha256?: unknown;
+          asset_brand_id?: unknown;
+          asset_campaign_id?: unknown;
+        }
+      | undefined;
     if (!row || typeof row.file_path !== "string" || typeof row.sha256 !== "string") {
       return fail("A2A_ARTIFACT_INTEGRITY_FAILED", "找不到 asset version 檔案");
+    }
+    const assetBrand = typeof row.asset_brand_id === "string" ? row.asset_brand_id : null;
+    const assetCampaign = typeof row.asset_campaign_id === "string" ? row.asset_campaign_id : null;
+    if ((ref.brand_id ?? null) !== assetBrand || (ref.campaign_id ?? null) !== assetCampaign) {
+      return fail("A2A_ARTIFACT_NOT_GRANTED", "asset version 的 brand／campaign 與 grant 不一致");
     }
     if (row.sha256.toLowerCase() !== ref.sha256.toLowerCase()) {
       return fail("A2A_ARTIFACT_INTEGRITY_FAILED", "asset version sha256 與 artifact 不一致");
     }
-    filePath = resolveInsideRoot(tenantDir, row.file_path);
+    filePath = resolveInsideRoot(tenantDir, row.file_path, tenantDir);
   } else {
     const root =
       ref.brand_id && ref.campaign_id
         ? path.join(tenantDir, "campaigns", ref.brand_id, ref.campaign_id, "artifacts")
         : path.join(tenantDir, "a2a", "artifacts");
-    filePath = resolveInsideRoot(root, ref.ref_id);
+    filePath = resolveInsideRoot(root, ref.ref_id, tenantDir);
   }
   if (!filePath) {
     return fail("A2A_ARTIFACT_INTEGRITY_FAILED", "artifact 檔案不存在或路徑不合法");
+  }
+  const stat = fs.statSync(filePath);
+  if (stat.size > 64 * 1024 * 1024) {
+    return fail("A2A_ARTIFACT_TOO_LARGE", "artifact 檔案超過 64MB 驗證上限");
   }
   const actual = crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
   if (actual !== ref.sha256.toLowerCase()) {

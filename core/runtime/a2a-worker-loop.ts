@@ -18,6 +18,7 @@ export interface A2AWorkerLoopOptions {
   autoStart?: boolean;
   onOutcome?: (target: A2AWorkerLoopTarget, outcome: A2AWorkerRunOutcome) => void;
   onError?: (target: A2AWorkerLoopTarget, error: unknown) => void;
+  reconcile?: () => void | Promise<void>;
 }
 
 export interface A2AWorkerLoopHandle {
@@ -49,6 +50,13 @@ export function createA2AWorkerLoop(options: A2AWorkerLoopOptions): A2AWorkerLoo
     ticking = true;
     let processed = 0;
     try {
+      if (options.reconcile) {
+        try {
+          await options.reconcile();
+        } catch (error) {
+          options.onError?.({ tenantId: "*", taskId: "*" }, error);
+        }
+      }
       let targets: A2AWorkerLoopTarget[] = [];
       try {
         targets = await options.listQueued();

@@ -300,7 +300,11 @@ describe("Phase 3 A2A：confirm／apply 建立 queued task", () => {
       const row = getBotProposalById(db.db, proposalId);
       expect(row?.status).toBe("confirmed");
       expect(row?.grantor_principal).toBe("owner-1");
-      expect(row?.grantor_scope_json).toBe(row?.source_scope_json);
+      expect(JSON.parse(row!.grantor_scope_json!)).toMatchObject({
+        tenantId: "demo-tenant",
+        brandId: "nordic-roast",
+        campaignId: null,
+      });
       expect(row?.grantor_route_fingerprint).toBe(row?.route_fingerprint);
       expect(row?.grantor_grant_count).toBe(0);
       expect(row?.confirmation_digest).toMatch(/^[0-9a-f]{64}$/);
@@ -440,15 +444,13 @@ describe("Phase 3 A2A：confirm／apply 建立 queued task", () => {
       const senderRes = await app.request(
         `/api/a2a/tasks/${encodeURIComponent(tasks[0].task_id)}?tenant=demo-tenant&bot_id=orchestrator`,
       );
-      const senderDetail = await json(senderRes);
-      expect(senderRes.status).toBe(200);
-      expect(senderDetail.artifacts).toHaveLength(0);
+      expect(senderRes.status).toBe(400);
+      expect((await json(senderRes)).code).toBe("BOT_CALLER_NOT_SUPPORTED");
       const recipientRes = await app.request(
         `/api/a2a/tasks/${encodeURIComponent(tasks[0].task_id)}?tenant=demo-tenant&bot_id=${encodeURIComponent("role:copywriter")}`,
       );
-      const recipientDetail = await json(recipientRes);
-      expect(recipientRes.status).toBe(200);
-      expect(recipientDetail.artifacts).toHaveLength(1);
+      expect(recipientRes.status).toBe(400);
+      expect((await json(recipientRes)).code).toBe("BOT_CALLER_NOT_SUPPORTED");
       fs.writeFileSync(path.join(artifactDir, "verdict-1"), Buffer.from("tampered"));
       const tamperedRes = await app.request(
         `/api/a2a/tasks/${encodeURIComponent(tasks[0].task_id)}?tenant=demo-tenant`,

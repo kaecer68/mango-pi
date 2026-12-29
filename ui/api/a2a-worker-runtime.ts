@@ -18,6 +18,7 @@ import {
   type A2AWorkerLoopHandle,
   type A2AWorkerLoopTarget,
 } from "../../core/runtime/a2a-worker-loop";
+import { reconcileA2ATaskWorkerState } from "../../core/runtime/a2a-broker";
 import {
   runA2ATaskWorkerOnce,
   type A2ATaskPrepareCall,
@@ -222,6 +223,26 @@ export function listQueuedA2ATasksForWorker(deps: ApiDeps): A2AWorkerLoopTarget[
   return targets;
 }
 
+export function reconcileA2ATasksForWorker(deps: ApiDeps): void {
+  if (!fs.existsSync(deps.tenantsRoot)) return;
+  for (const entry of fs.readdirSync(deps.tenantsRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const tenantDir = path.join(deps.tenantsRoot, entry.name);
+    if (!fs.existsSync(path.join(tenantDir, "tenant.yaml"))) continue;
+    if (!fs.existsSync(path.join(tenantDir, "assets", "catalog.db"))) continue;
+    try {
+      const db = CatalogDb.open(tenantDir);
+      try {
+        reconcileA2ATaskWorkerState(db.db, { tenantId: entry.name });
+      } finally {
+        db.close();
+      }
+    } catch {
+      // 壞 tenant 不阻擋其他 tenant
+    }
+  }
+}
+
 export function createA2AWorkerRuntimeLoop(
   deps: ApiDeps,
   options: { intervalMs?: number; maxPerTick?: number; signal?: AbortSignal; autoStart?: boolean } = {},
@@ -233,6 +254,7 @@ export function createA2AWorkerRuntimeLoop(
     throw apiError(409, "A2A worker responder 未設定", "A2A_RESPONDER_NOT_CONFIGURED");
   }
   return createA2AWorkerLoop({
+    reconcile: () => reconcileA2ATasksForWorker(deps),
     listQueued: () => listQueuedA2ATasksForWorker(deps),
     runTask: (target) =>
       runA2ATaskOnce(deps, { tenantId: target.tenantId, taskId: target.taskId }),

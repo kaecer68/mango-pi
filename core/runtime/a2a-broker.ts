@@ -124,6 +124,68 @@ export function claimA2ATaskWithGuards(
 }
 
 /** running 且 lease 已過期 → needs_reconcile（零自動重試）。回傳受影響列數。 */
+export function reconcileA2ATaskWorkerState(
+  db: DatabaseSync,
+  params: { tenantId?: string; now?: string } = {},
+): { expired_leases: number; orphaned_journals: number } {
+  const now = params.now ?? new Date().toISOString();
+  const expiredLeases = reconcileExpiredA2ATaskLeases(db, { ...params, now });
+  const tenantClause = params.tenantId ? "AND j.tenant_id = ?" : "";
+  const rows = db
+    .prepare(
+      `SELECT j.*, t.status AS task_status, t.lease_expires_at AS task_lease_expires_at
+       FROM bot_call_journal j
+       JOIN a2a_tasks t ON t.task_id = j.owner_id AND t.tenant_id = j.tenant_id
+       WHERE j.owner_type = 'a2a_task' AND j.status = 'started' ${tenantClause}`,
+    )
+    .all(...(params.tenantId ? [params.tenantId] : [])) as Array<Record<string, unknown>>;
+  let orphaned = 0;
+  for (const row of rows) {
+    const taskStatus = typeof row.task_status === "string" ? row.task_status : "";
+    const leaseExpired =
+      typeof row.task_lease_expires_at === "string" && row.task_lease_expires_at <= now;
+    if (taskStatus === "running" && !leaseExpired) continue;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const info = db
+        .prepare(
+          `UPDATE bot_call_journal
+           SET status = 'unknown', cost_unknown = 1,
+               error_code = COALESCE(error_code, 'A2A_CALL_INTERRUPTED'),
+               finished_at = COALESCE(finished_at, ?)
+           WHERE journal_id = ? AND status = 'started'`,
+        )
+        .run(now, String(row.journal_id ?? ""));
+      if (Number(info.changes) === 0) {
+        db.exec("ROLLBACK");
+        continue;
+      }
+      const usageId = insertA2AUsageLedgerRow(db, row, {
+        tenantId: String(row.tenant_id ?? params.tenantId ?? ""),
+        taskId: String(row.owner_id ?? row.task_id ?? ""),
+        usage: null,
+        costUnknown: true,
+        estimatedUsd: null,
+        now,
+      });
+      db.prepare("UPDATE bot_call_journal SET usage_ledger_id = ? WHERE journal_id = ?").run(
+        usageId,
+        String(row.journal_id ?? ""),
+      );
+      db.exec("COMMIT");
+      orphaned += 1;
+    } catch (error) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // 交易已回滾
+      }
+      throw error;
+    }
+  }
+  return { expired_leases: expiredLeases, orphaned_journals: orphaned };
+}
+
 export function reconcileExpiredA2ATaskLeases(
   db: DatabaseSync,
   params: { tenantId?: string; now?: string } = {},
