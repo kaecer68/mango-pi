@@ -2,6 +2,7 @@
  * Phase 3 A2A 唯讀 API（flag MANGO_A2A；預設不註冊）。
  *
  * v1 不提供公開 task 建立／claim／settle；只提供人類 console 的 tenant-scoped 唯讀視圖。
+ * 信任邊界＝單機 loopback 單一 owner（不做多使用者認證）；不接受 client 宣告 bot_id 當 bot caller 身分。
  * - GET /api/a2a/tasks?tenant=&bot_id=&status=&limit=
  * - GET /api/a2a/tasks/:taskId?tenant=
  */
@@ -138,18 +139,17 @@ export function registerA2ARoutes(app: Hono, deps: ApiDeps): void {
     if (!fs.existsSync(dbFile)) {
       throw apiError(404, "找不到 A2A task", "A2A_TASK_NOT_FOUND");
     }
-    const callerBotId = pickString(c.req.query("bot_id"), c.req.query("botId")) ?? null;
+    if (pickString(c.req.query("bot_id"), c.req.query("botId"))) {
+      throw apiError(
+        400,
+        "A2A 唯讀 API 僅供人類 console，不接受 bot_id caller 身分",
+        "BOT_CALLER_NOT_SUPPORTED",
+      );
+    }
     const db = CatalogDb.open(tenantDir);
     try {
       const task = getA2ATaskById(db.db, { taskId, tenantId: tenant });
       if (!task) throw apiError(404, "找不到 A2A task", "A2A_TASK_NOT_FOUND");
-      if (
-        callerBotId &&
-        callerBotId !== task.from_bot_id &&
-        callerBotId !== task.to_bot_id
-      ) {
-        throw apiError(404, "找不到 A2A task", "A2A_TASK_NOT_FOUND");
-      }
       const artifacts = listA2AArtifacts(db.db, { taskId, tenantId: tenant });
       const readableArtifacts = [];
       for (const artifact of artifacts) {
@@ -159,10 +159,8 @@ export function registerA2ARoutes(app: Hono, deps: ApiDeps): void {
           task,
           artifact,
           db: db.db,
-          callerBotId,
         });
         if (!checked.ok) {
-          if (callerBotId && checked.policy_denied) continue;
           throw apiError(409, checked.message, checked.code);
         }
         readableArtifacts.push(artifactView(artifact));

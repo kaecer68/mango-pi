@@ -1100,17 +1100,17 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
             if (grant.tenant_id !== tenant) {
               throw apiError(409, "artifact grant tenant 與目前 tenant 不一致", "A2A_CROSS_TENANT");
             }
-            if (grant.brand_id && sourceBrand && grant.brand_id !== sourceBrand) {
+            if ((grant.brand_id ?? null) !== (sourceBrand ?? null)) {
               throw apiError(
                 409,
-                "artifact grant brand 超出 grantor scope",
+                "artifact grant brand 與 grantor scope 不一致",
                 "A2A_GRANTOR_NOT_AUTHORIZED",
               );
             }
-            if (grant.campaign_id && sourceCampaign && grant.campaign_id !== sourceCampaign) {
+            if ((grant.campaign_id ?? null) !== (sourceCampaign ?? null)) {
               throw apiError(
                 409,
-                "artifact grant campaign 超出 grantor scope",
+                "artifact grant campaign 與 grantor scope 不一致",
                 "A2A_GRANTOR_NOT_AUTHORIZED",
               );
             }
@@ -1130,7 +1130,11 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
           }
           a2aExtension = extension.value;
           grantor = {
-            scopeJson: existing.source_scope_json,
+            scopeJson: JSON.stringify({
+              tenantId: tenant,
+              brandId: sourceBrand ?? null,
+              campaignId: sourceCampaign ?? null,
+            }),
             routeFingerprint: existing.route_fingerprint,
             grantCount: dispatchPayload.artifact_grants.length,
           };

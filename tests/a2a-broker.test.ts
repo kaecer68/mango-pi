@@ -8,6 +8,7 @@ import {
   A2ABrokerError,
   beginA2ATaskCall,
   claimA2ATaskWithGuards,
+  reconcileA2ATaskWorkerState,
   reconcileExpiredA2ATaskLeases,
   syncWaitingJobA2ATaskFromAssetJob,
   transitionWaitingApprovalA2ATask,
@@ -485,6 +486,62 @@ describe("Phase 3 A2A：task TTL 強制", () => {
         .prepare("SELECT COUNT(*) AS n FROM bot_call_journal WHERE task_id = ?")
         .get(taskId) as { n: number };
       expect(journals.n).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+
+describe("Phase 3 A2A：worker reconcile sweep", () => {
+  it("lease 過期 running task → needs_reconcile；started journal → unknown + usage_ledger cost_unknown", () => {
+    const db = makeDb();
+    try {
+      const taskId = insertA2ATask(db, taskInput({ idempotency_key: "idem-sweep-1" }));
+      const claimed = claimA2ATaskWithGuards(db, {
+        tenantId: "demo-tenant",
+        taskId,
+        attemptId: "att-1",
+        leaseOwner: "worker-1",
+        leaseExpiresAt: "2026-12-28T00:00:00.000Z",
+        guard: (task) => ({ ok: true, executionDigest: task.confirmation_digest }),
+        now: "2026-12-28T00:00:00.000Z",
+      });
+      if (claimed.outcome !== "claimed") throw new Error("not claimed");
+      const begun = beginA2ATaskCall(db, {
+        taskId,
+        tenantId: "demo-tenant",
+        attemptId: "att-1",
+        fenceToken: claimed.task.fence_token,
+        provider: "custom-openai",
+        model: "m-chat",
+        modelSource: "bot_binding",
+        now: "2026-12-28T00:00:00.000Z",
+      });
+      db.prepare("UPDATE a2a_tasks SET lease_expires_at = ? WHERE task_id = ?").run(
+        "2026-12-28T00:01:00.000Z",
+        taskId,
+      );
+      const swept = reconcileA2ATaskWorkerState(db, {
+        tenantId: "demo-tenant",
+        now: "2026-12-28T00:02:00.000Z",
+      });
+      expect(swept.expired_leases).toBe(1);
+      expect(swept.orphaned_journals).toBe(1);
+      const task = getA2ATaskById(db, { taskId })!;
+      expect(task.status).toBe("needs_reconcile");
+      expect(task.error_code).toBe("A2A_LEASE_EXPIRED");
+      const journal = db
+        .prepare("SELECT * FROM bot_call_journal WHERE journal_id = ?")
+        .get(begun.journalId) as Record<string, unknown>;
+      expect(journal.status).toBe("unknown");
+      expect(journal.cost_unknown).toBe(1);
+      expect(journal.usage_ledger_id).toBeTruthy();
+      const usage = db
+        .prepare("SELECT * FROM usage_ledger WHERE journal_id = ?")
+        .get(begun.journalId) as Record<string, unknown>;
+      expect(usage.cost_unknown).toBe(1);
+      expect(usage.a2a_task_id).toBe(taskId);
     } finally {
       db.close();
     }
