@@ -1748,41 +1748,97 @@ function buildConfirmation(
   }
   if (target.kind === "a2a_task") {
     let previewHop = 1;
+    const previewTenantDir = path.join(deps.tenantsRoot, scope.tenant);
     const parentTaskId =
       typeof payload.parent_task_id === "string" && payload.parent_task_id.trim()
         ? payload.parent_task_id.trim()
         : null;
-    if (parentTaskId) {
+    let previewDb: CatalogDb | null = null;
+    if (fs.existsSync(path.join(previewTenantDir, "assets", "catalog.db"))) {
       try {
-        const previewTenantDir = path.join(deps.tenantsRoot, scope.tenant);
-        if (fs.existsSync(path.join(previewTenantDir, "assets", "catalog.db"))) {
-          const previewDb = CatalogDb.open(previewTenantDir);
-          try {
-            const parent = getA2ATaskById(previewDb.db, {
-              taskId: parentTaskId,
-              tenantId: scope.tenant,
-            });
-            if (parent) previewHop = parent.hop + 1;
-          } finally {
-            previewDb.close();
-          }
-        }
+        previewDb = CatalogDb.open(previewTenantDir);
       } catch {
-        previewHop = 1;
+        previewDb = null;
       }
     }
-    const grants = Array.isArray(payload.artifact_grants)
-      ? payload.artifact_grants.map((raw) => {
-          const grant = isPlainObject(raw) ? raw : {};
-          return {
-            ...grant,
-            display_name: `${String(grant.kind ?? "artifact")} ${String(grant.ref_id ?? "")}`.trim(),
-            content_preview_unavailable: true,
-            content_preview_note:
-              "無法在此預覽附件內容；確認即授權此 immutable ref 的版本與 hash（sha256 只作輔助）",
-          };
-        })
-      : [];
+    let grants: Array<Record<string, unknown>> = [];
+    try {
+      if (parentTaskId && previewDb) {
+        try {
+          const parent = getA2ATaskById(previewDb.db, {
+            taskId: parentTaskId,
+            tenantId: scope.tenant,
+          });
+          if (parent) previewHop = parent.hop + 1;
+        } catch {
+          previewHop = 1;
+        }
+      }
+      grants = Array.isArray(payload.artifact_grants)
+        ? payload.artifact_grants.map((raw) => {
+            const grant = isPlainObject(raw) ? raw : {};
+            const kind = String(grant.kind ?? "artifact");
+            const refId = String(grant.ref_id ?? "");
+            let displayName = `${kind} ${refId}`.trim();
+            let resolvedAsset: Record<string, unknown> | null = null;
+            let previewNote =
+              "無法在此預覽附件內容；確認即授權此 immutable ref 的版本與 hash（sha256 只作輔助）";
+            if (kind === "asset_version" && previewDb && typeof grant.version_id === "string") {
+              const assetRow = previewDb.db
+                .prepare(
+                  `SELECT v.version_id, v.asset_id, v.version_number, v.file_path, v.media_type,
+                          v.width, v.height, v.sha256, v.status AS version_status,
+                          a.brand_id, a.campaign_id, a.asset_type, a.status AS asset_status
+                   FROM asset_versions v LEFT JOIN assets a ON a.id = v.asset_id
+                   WHERE v.version_id = ?`,
+                )
+                .get(grant.version_id) as Record<string, unknown> | undefined;
+              if (assetRow) {
+                const assetId = String(assetRow.asset_id ?? "");
+                const fileName = path.basename(String(assetRow.file_path ?? ""));
+                const resolvedRefId = `asset:${assetId}`;
+                const refMatches =
+                  refId === resolvedRefId || refId === assetId;
+                const shaMatches =
+                  typeof grant.sha256 === "string" &&
+                  String(assetRow.sha256 ?? "").toLowerCase() === grant.sha256.toLowerCase();
+                resolvedAsset = {
+                  asset_id: assetRow.asset_id ?? null,
+                  asset_ref: resolvedRefId,
+                  version_id: assetRow.version_id ?? null,
+                  version_number: assetRow.version_number ?? null,
+                  file_name: fileName || null,
+                  media_type: assetRow.media_type ?? null,
+                  width: assetRow.width ?? null,
+                  height: assetRow.height ?? null,
+                  brand_id: assetRow.brand_id ?? null,
+                  campaign_id: assetRow.campaign_id ?? null,
+                  asset_type: assetRow.asset_type ?? null,
+                  asset_status: assetRow.asset_status ?? null,
+                  version_status: assetRow.version_status ?? null,
+                  sha256_matches: shaMatches,
+                  ref_id_matches_asset: refMatches,
+                };
+                displayName = `資產版本 #${String(assetRow.version_number ?? "?")}：${fileName || resolvedRefId}（${resolvedRefId}）`;
+                previewNote =
+                  "已解析實際資產版本與檔名；內容仍需於 Assets 頁查看，確認即授權此 version_id 與 sha256。";
+              } else {
+                resolvedAsset = { resolution_error: "找不到此 asset version" };
+                displayName = `找不到資產版本 ${String(grant.version_id)}`;
+              }
+            }
+            return {
+              ...grant,
+              display_name: displayName,
+              resolved_asset: resolvedAsset,
+              content_preview_unavailable: true,
+              content_preview_note: previewNote,
+            };
+          })
+        : [];
+    } finally {
+      previewDb?.close();
+    }
     return {
       type: "json_preview",
       targetLabel: `分派 A2A 任務：${target.fromBotId} → ${target.toBotId}`,

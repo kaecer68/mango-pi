@@ -104,7 +104,7 @@ export function verifyA2AArtifactReference(input: {
   if (ref.kind === "asset_version") {
     const row = input.db
       .prepare(
-        `SELECT v.file_path, v.sha256, a.brand_id AS asset_brand_id,
+        `SELECT v.file_path, v.sha256, v.asset_id AS asset_id, a.brand_id AS asset_brand_id,
                 a.campaign_id AS asset_campaign_id
          FROM asset_versions v LEFT JOIN assets a ON a.id = v.asset_id
          WHERE v.version_id = ?`,
@@ -113,12 +113,23 @@ export function verifyA2AArtifactReference(input: {
       | {
           file_path?: unknown;
           sha256?: unknown;
+          asset_id?: unknown;
           asset_brand_id?: unknown;
           asset_campaign_id?: unknown;
         }
       | undefined;
     if (!row || typeof row.file_path !== "string" || typeof row.sha256 !== "string") {
       return fail("A2A_ARTIFACT_INTEGRITY_FAILED", "找不到 asset version 檔案");
+    }
+    const resolvedAssetId =
+      typeof row.asset_id === "number" || typeof row.asset_id === "string"
+        ? String(row.asset_id)
+        : "";
+    if (
+      !resolvedAssetId ||
+      (ref.ref_id !== `asset:${resolvedAssetId}` && ref.ref_id !== resolvedAssetId)
+    ) {
+      return fail("A2A_ARTIFACT_NOT_GRANTED", "asset_version ref_id 與 version 所屬 asset 不一致");
     }
     const assetBrand = typeof row.asset_brand_id === "string" ? row.asset_brand_id : null;
     const assetCampaign = typeof row.asset_campaign_id === "string" ? row.asset_campaign_id : null;
@@ -143,7 +154,32 @@ export function verifyA2AArtifactReference(input: {
   if (stat.size > 64 * 1024 * 1024) {
     return fail("A2A_ARTIFACT_TOO_LARGE", "artifact 檔案超過 64MB 驗證上限");
   }
-  const actual = crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
+  const hash = crypto.createHash("sha256");
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(filePath, "r");
+    const chunk = Buffer.allocUnsafe(1024 * 1024);
+    let total = 0;
+    let read = 0;
+    while ((read = fs.readSync(fd, chunk, 0, chunk.length, null)) > 0) {
+      total += read;
+      if (total > 64 * 1024 * 1024) {
+        return fail("A2A_ARTIFACT_TOO_LARGE", "artifact 檔案超過 64MB 驗證上限");
+      }
+      hash.update(chunk.subarray(0, read));
+    }
+  } catch {
+    return fail("A2A_ARTIFACT_INTEGRITY_FAILED", "artifact 檔案無法讀取");
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore close error
+      }
+    }
+  }
+  const actual = hash.digest("hex");
   if (actual !== ref.sha256.toLowerCase()) {
     return fail("A2A_ARTIFACT_INTEGRITY_FAILED", "artifact 內容 sha256 與紀錄不符");
   }
@@ -226,7 +262,9 @@ export function verifyA2AOutputArtifact(input: {
   }
   const recipientScope = recipientScopeForTask(task);
   const hasExplicitScope = (ref.brand_id ?? null) !== null || (ref.campaign_id ?? null) !== null;
-  if (hasExplicitScope) {
+  const hasRecipientScope =
+    recipientScope.brandId !== null || recipientScope.campaignId !== null;
+  if (hasExplicitScope || hasRecipientScope) {
     if (
       (ref.brand_id ?? null) !== recipientScope.brandId ||
       (ref.campaign_id ?? null) !== recipientScope.campaignId

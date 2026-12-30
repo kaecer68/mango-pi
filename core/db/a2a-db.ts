@@ -455,9 +455,9 @@ function isForbiddenJsonKey(key: string): boolean {
 function looksLikeEmbeddedSecret(value: string): boolean {
   if (value.includes("-----BEGIN ")) return true;
   if (/^data:[^;]+;base64,/i.test(value)) return true;
-  if (value.length >= 256 && /^[A-Za-z0-9+/=\s]+$/.test(value)) {
+  if (value.length >= 256 && /^[A-Za-z0-9+/=_-\s]+$/.test(value)) {
     const compact = value.replace(/\s+/g, "");
-    if (compact.length >= 256 && /^[A-Za-z0-9+/]+={0,2}$/.test(compact)) return true;
+    if (compact.length >= 256 && /^[A-Za-z0-9+/_-]+={0,2}$/.test(compact)) return true;
   }
   return false;
 }
@@ -511,6 +511,9 @@ export function appendA2AMessage(
   }
   if (contentText !== null && contentText.length > 8000) {
     throw new A2ADbError("A2A_MESSAGE_TOO_LONG", "A2A message 文字上限 8000 字");
+  }
+  if (contentText !== null && looksLikeEmbeddedSecret(contentText)) {
+    throw new A2ADbError("A2A_MESSAGE_CONTENT_FORBIDDEN", "content_text 不可含憑證或 base64");
   }
   if (contentJson !== null) {
     if (Buffer.byteLength(contentJson, "utf8") > A2A_MAX_MESSAGE_JSON_BYTES) {

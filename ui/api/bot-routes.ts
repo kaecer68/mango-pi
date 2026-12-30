@@ -1150,7 +1150,7 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
           ...(grantor ? { grantor } : {}),
           onExpired: (txDb, expiredRow) => {
             if (!expiredRow.a2a_task_id) return;
-            transitionWaitingApprovalA2ATask(txDb, {
+            const moved = transitionWaitingApprovalA2ATask(txDb, {
               tenantId: tenant,
               taskId: expiredRow.a2a_task_id,
               proposalId: expiredRow.proposal_id,
@@ -1158,6 +1158,15 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
               errorCode: "RECIPIENT_PROPOSAL_EXPIRED",
               fenceToken: linkedWaitingApprovalFenceToken(txDb, tenant, expiredRow.a2a_task_id),
             });
+            if (!moved && expiredRow.a2a_task_id) {
+              transitionWaitingApprovalA2ATask(txDb, {
+                tenantId: tenant,
+                taskId: expiredRow.a2a_task_id,
+                proposalId: expiredRow.proposal_id,
+                outcome: "failed",
+                errorCode: "RECIPIENT_PROPOSAL_EXPIRED",
+              });
+            }
           },
         });
         insertBotAuditLog(db.db, {
@@ -1343,7 +1352,7 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
             const syncLinkedTask = (
               txDb: DatabaseSync,
               proposalRow: BotProposalRow,
-              outcome: "completed" | "waiting_job" | "failed" | "stale",
+              outcome: "completed" | "waiting_job" | "needs_reconcile" | "failed" | "stale",
               errorCode?: string,
             ): boolean => {
               if (!linkedWaitingTaskId) return true;
@@ -1381,13 +1390,58 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
                 }
               },
               onStale: (txDb, staleRow) => {
-                syncLinkedTask(txDb, staleRow, "stale", "RECIPIENT_PROPOSAL_STALE");
+                const moved = syncLinkedTask(txDb, staleRow, "stale", "RECIPIENT_PROPOSAL_STALE");
+                if (!moved && linkedWaitingTaskId) {
+                  transitionWaitingApprovalA2ATask(txDb, {
+                    tenantId: tenant,
+                    taskId: linkedWaitingTaskId,
+                    proposalId: staleRow.proposal_id,
+                    outcome: "stale",
+                    errorCode: "RECIPIENT_PROPOSAL_STALE",
+                  });
+                }
               },
               onExpired: (txDb, expiredRow) => {
-                syncLinkedTask(txDb, expiredRow, "failed", "RECIPIENT_PROPOSAL_EXPIRED");
+                const moved = syncLinkedTask(txDb, expiredRow, "failed", "RECIPIENT_PROPOSAL_EXPIRED");
+                if (!moved && linkedWaitingTaskId) {
+                  transitionWaitingApprovalA2ATask(txDb, {
+                    tenantId: tenant,
+                    taskId: linkedWaitingTaskId,
+                    proposalId: expiredRow.proposal_id,
+                    outcome: "failed",
+                    errorCode: "RECIPIENT_PROPOSAL_EXPIRED",
+                  });
+                }
               },
               onFailed: (txDb, failedRow) => {
-                syncLinkedTask(txDb, failedRow, "failed", "RECIPIENT_PROPOSAL_FAILED");
+                const moved = syncLinkedTask(txDb, failedRow, "failed", "RECIPIENT_PROPOSAL_FAILED");
+                if (!moved && linkedWaitingTaskId) {
+                  transitionWaitingApprovalA2ATask(txDb, {
+                    tenantId: tenant,
+                    taskId: linkedWaitingTaskId,
+                    proposalId: failedRow.proposal_id,
+                    outcome: "failed",
+                    errorCode: "RECIPIENT_PROPOSAL_FAILED",
+                  });
+                }
+              },
+              onNeedsReconcile: (txDb, reconcileRow) => {
+                const errorCode = reconcileRow.error_code ?? "RECIPIENT_PROPOSAL_NEEDS_RECONCILE";
+                const moved = syncLinkedTask(
+                  txDb,
+                  reconcileRow,
+                  "needs_reconcile",
+                  errorCode,
+                );
+                if (!moved && linkedWaitingTaskId) {
+                  transitionWaitingApprovalA2ATask(txDb, {
+                    tenantId: tenant,
+                    taskId: linkedWaitingTaskId,
+                    proposalId: reconcileRow.proposal_id,
+                    outcome: "needs_reconcile",
+                    errorCode,
+                  });
+                }
               },
             });
             if (result.applied) {

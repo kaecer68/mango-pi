@@ -759,4 +759,52 @@ describe("Phase 3 A2A：Medium 修補（proposal applying retry、waiting_approv
       db.close();
     }
   });
+
+  it("cancel 遇到 linked proposal applying／applied 時拒絕；sweep 查到不存在的 job_id → needs_reconcile", () => {
+    const db = makeDb();
+    try {
+      const applyingTask = insertA2ATask(
+        db,
+        taskInput({
+          idempotency_key: "idem-cancel-applying",
+          status: "waiting_approval",
+          pending_proposal_id: "prop-applying",
+        }),
+      );
+      insertWaitingProposal(db, "prop-applying", applyingTask);
+      db.prepare("UPDATE bot_proposals SET status = 'applying' WHERE proposal_id = ?").run(
+        "prop-applying",
+      );
+      const refused = cancelA2ATask(db, {
+        tenantId: "demo-tenant",
+        taskId: applyingTask,
+      });
+      expect(refused.ok).toBe(false);
+      if (!refused.ok) expect(refused.code).toBe("A2A_TASK_NOT_CANCELLABLE");
+      expect(getA2ATaskById(db, { taskId: applyingTask })?.status).toBe("waiting_approval");
+
+      const bogusJobTask = insertA2ATask(
+        db,
+        taskInput({
+          idempotency_key: "idem-sweep-bogus-job",
+          status: "waiting_approval",
+          pending_proposal_id: "prop-bogus-job",
+        }),
+      );
+      insertWaitingProposal(db, "prop-bogus-job", bogusJobTask);
+      db.prepare(
+        "UPDATE bot_proposals SET status = 'applied', result_json = ? WHERE proposal_id = ?",
+      ).run(JSON.stringify({ job_id: "job-bogus" }), "prop-bogus-job");
+      const changed = reconcileWaitingApprovalA2ATasks(db, {
+        tenantId: "demo-tenant",
+        now: "2026-12-29T00:00:00.000Z",
+      });
+      expect(changed).toBe(1);
+      const bogusTask = getA2ATaskById(db, { taskId: bogusJobTask })!;
+      expect(bogusTask.status).toBe("needs_reconcile");
+      expect(bogusTask.error_code).toBe("RECIPIENT_PROPOSAL_JOB_MISSING");
+    } finally {
+      db.close();
+    }
+  });
 });

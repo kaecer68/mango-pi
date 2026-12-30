@@ -33,7 +33,7 @@
 
 ### Phase 3 A2A／Orchestrator
 - PR #11–#23（main `6369a5c`）已完成：dispatch issuance／confirm grantor+recipient snapshot／apply queued task、broker claim/fence/journal/usage、messages/artifacts 儲存與唯讀 API、worker model responder／背景 loop、recipient proposal waiting_approval、asset job waiting_job 狀態回寫、capability/snapshot revalidation、artifact realpath／sha／scope／大小驗證、Orchestrator console UI。旗艦安全修補含 M4 review High H-1/H-2/H-3（path traversal、grantor scope、API caller 身分）。
-- 本輪補 A2A Medium 修補：output artifact 存在／sha／scope／不得重用 input grant 驗證；confirmation 詳情單筆壞 artifact 回 `artifact_errors` 不 409；proposal↔task 同交易＋fence＋sweep＋cancel endpoint；proposal applying 的 claim 改 retryable 不標 stale；nested dispatch parent hop／visited 進 digest 與 guard＋parent 參與者檢查；content_json 32KB／深度 8／正規化 denylist＋base64 value 檢查；ref 長度／不安全 scope 檢查。
+- 本輪補 A2A Medium 修補：output artifact 存在／sha／scope／不得重用 input grant 驗證（scoped task 不得用 null brand/campaign 繞過）；confirmation 詳情單筆壞 artifact 回 `artifact_errors` 不 409；confirmation preview 解析實際 asset_version 名／檔名並拒絕 ref_id 與 asset 不一致；proposal↔task 同交易＋fence＋sweep＋cancel endpoint（cutover freeze／deployment lock／applying race 防護）；proposal applying 的 claim 改 retryable 不標 stale；nested dispatch parent hop／visited 進 digest 與 guard＋parent 參與者檢查；content_json 32KB／深度 8／正規化 denylist＋base64 value 檢查；ref 長度／不安全 scope 檢查；非 loopback A2A 路由需 --allow-remote-a2a；artifact hash 改串流；sweep 驗證 job_id 存在。
 - 尚未完成／待驗收：asset proposal kinds 仍回 501（`ASSET_PROPOSAL_NOT_IMPLEMENTED`），`waiting_job` 只有 broker／asset job 單元層，尚未從 production proposal apply 可達（需 Stage 4 asset executor 與 §7.6 job route/task 重驗接線）；fresh M4 re-review 待跑；A2A 需獨立 feature flag、staging／fresh review 與 UAT。
 
 ### Phase 4 Bot UI／Phase 5 退場

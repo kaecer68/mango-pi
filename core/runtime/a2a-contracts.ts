@@ -287,11 +287,12 @@ export function validateA2ADispatchTarget(
   const sender = senderEntry.bot;
   const recipient = recipientEntry.bot;
   const visited = [...new Set(input.visitedBots ?? [])];
-  if (visited.length > 8) {
-    return fail("A2A_HOP_LIMIT_EXCEEDED", "visited_bots 超過 8 個上限");
-  }
   if (visited.includes(recipient.id)) {
     return fail("A2A_LOOP_DETECTED", "recipient 已在 visited_bots 中，拒絕迴圈");
+  }
+  const finalVisited = [...new Set([sender.id, ...visited, recipient.id])];
+  if (finalVisited.length > 8) {
+    return fail("A2A_HOP_LIMIT_EXCEEDED", "visited_bots 超過 8 個上限");
   }
   const hop = (input.parentHop ?? 0) + 1;
   const maxHops = Math.min(sender.config.a2a.inbox.max_hops, 2);
