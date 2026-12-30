@@ -71,7 +71,11 @@ import {
   type BotProposalRow,
 } from "../../core/db/bot-db";
 import { getA2ATaskById, insertA2ATask, type A2ATaskRow } from "../../core/db/a2a-db";
-import type { A2ATaskSnapshotGuard, A2ATaskSnapshotGuardResult } from "../../core/runtime/a2a-broker";
+import {
+  resolveA2AParentDispatchContext,
+  type A2ATaskSnapshotGuard,
+  type A2ATaskSnapshotGuardResult,
+} from "../../core/runtime/a2a-broker";
 import type { A2ARecipientProposalSubmitter } from "../../core/runtime/a2a-worker";
 import {
   applyBotProposal,
@@ -1743,6 +1747,30 @@ function buildConfirmation(
     };
   }
   if (target.kind === "a2a_task") {
+    let previewHop = 1;
+    const parentTaskId =
+      typeof payload.parent_task_id === "string" && payload.parent_task_id.trim()
+        ? payload.parent_task_id.trim()
+        : null;
+    if (parentTaskId) {
+      try {
+        const previewTenantDir = path.join(deps.tenantsRoot, scope.tenant);
+        if (fs.existsSync(path.join(previewTenantDir, "assets", "catalog.db"))) {
+          const previewDb = CatalogDb.open(previewTenantDir);
+          try {
+            const parent = getA2ATaskById(previewDb.db, {
+              taskId: parentTaskId,
+              tenantId: scope.tenant,
+            });
+            if (parent) previewHop = parent.hop + 1;
+          } finally {
+            previewDb.close();
+          }
+        }
+      } catch {
+        previewHop = 1;
+      }
+    }
     const grants = Array.isArray(payload.artifact_grants)
       ? payload.artifact_grants.map((raw) => {
           const grant = isPlainObject(raw) ? raw : {};
@@ -1771,9 +1799,11 @@ function buildConfirmation(
         artifact_grants: grants,
         artifact_grant_count: grants.length,
         budget: payload.budget ?? null,
+        budget_enforcement_note:
+          "budget.max_calls 由 server broker 強制上限；budget.max_cost_usd 目前僅記錄與顯示，尚未強制。",
         ttl_sec: payload.ttl_sec ?? null,
-        parent_task_id: payload.parent_task_id ?? null,
-        hop: 1,
+        parent_task_id: parentTaskId,
+        hop: previewHop,
         recipient_snapshot: recipientSnapshot ?? null,
         grantor_note: "grantor 即此提案的確認者本人；不得由他人代理",
         grantor_grant_count: grants.length,
@@ -2891,11 +2921,18 @@ export function resolveA2ARecipientSnapshot(input: {
   }
 }
 
-/** Apply 前以當下 sender/recipient 狀態重建 dispatch extension；任何 snapshot／allow-list 漂移在此 fail closed。 */
-export function buildDurableDispatchExtension(deps: ApiDeps, row: BotProposalRow): A2AExtensionMaterial {
-  if (row.kind !== "dispatch_a2a_task") {
-    throw apiError(409, "proposal 不是 dispatch_a2a_task", "A2A_INVALID_PROPOSAL");
-  }
+export interface DurableDispatchTargetContext {
+  payload: A2ADispatchPayload;
+  target: Extract<ReturnType<typeof validateA2ADispatchTarget>, { ok: true }>;
+  visitedBots: string[];
+}
+
+/** confirm／apply／guard／enqueue 共用：解析 payload、parent hop／visited 與 target validation。 */
+export function resolveDurableDispatchTarget(
+  deps: ApiDeps,
+  row: BotProposalRow,
+  db?: DatabaseSync,
+): DurableDispatchTargetContext {
   let payloadRaw: unknown;
   try {
     payloadRaw = JSON.parse(row.payload_json) as unknown;
@@ -2906,24 +2943,62 @@ export function buildDurableDispatchExtension(deps: ApiDeps, row: BotProposalRow
   if (!parsed.ok) throw apiError(409, parsed.issue.message, parsed.issue.code);
   const payload = parsed.value;
   const tenantDir = path.join(deps.tenantsRoot, row.tenant_id);
+  let parentContext: { parentHop: number; visitedBots: string[] } = { parentHop: 0, visitedBots: [] };
+  if (payload.parent_task_id) {
+    if (db) {
+      const parent = resolveA2AParentDispatchContext(db, {
+        tenantId: row.tenant_id,
+        parentTaskId: payload.parent_task_id,
+        senderBotId: row.bot_id,
+      });
+      if (!parent.ok) throw apiError(409, parent.message, parent.code);
+      parentContext = { parentHop: parent.parentHop, visitedBots: parent.visitedBots };
+    } else {
+      throw apiError(
+        409,
+        "nested dispatch 需要 parent task 上下文；缺少資料庫連線",
+        "A2A_PARENT_CONTEXT_REQUIRED",
+      );
+    }
+  }
   const target = validateA2ADispatchTarget({
     payload,
     senderBotId: row.bot_id,
     tenant: row.tenant_id,
     registryDir: deps.registryDir,
     tenantDir,
+    parentHop: parentContext.parentHop,
+    visitedBots: parentContext.visitedBots,
   });
   if (!target.ok) throw apiError(409, target.issue.message, target.issue.code);
+  const visitedBots = [...new Set([row.bot_id, ...target.visitedBots])];
+  return { payload, target, visitedBots };
+}
+
+/** Apply 前以當下 sender/recipient 狀態重建 dispatch extension；任何 snapshot／allow-list 漂移在此 fail closed。 */
+export function buildDurableDispatchExtension(
+  deps: ApiDeps,
+  row: BotProposalRow,
+  db?: DatabaseSync,
+): A2AExtensionMaterial {
+  if (row.kind !== "dispatch_a2a_task") {
+    throw apiError(409, "proposal 不是 dispatch_a2a_task", "A2A_INVALID_PROPOSAL");
+  }
+  const context = resolveDurableDispatchTarget(deps, row, db);
   const recipient = resolveA2ARecipientSnapshot({
     deps,
     tenant: row.tenant_id,
-    toBotId: payload.to_bot_id,
-    purpose: payload.purpose,
-    sourceScope: payload.source_scope,
-    writeTarget: payload.write_target ?? null,
+    toBotId: context.payload.to_bot_id,
+    purpose: context.payload.purpose,
+    sourceScope: context.payload.source_scope,
+    writeTarget: context.payload.write_target ?? null,
     fromBotId: row.bot_id,
   });
-  const extension = buildA2AExtensionFromProposalRow(row, { recipient, hop: target.hop });
+  const extension = buildA2AExtensionFromProposalRow(row, {
+    recipient,
+    hop: context.target.hop,
+    visited_bots: context.visitedBots,
+  });
   if (!extension.ok) throw apiError(409, extension.issue.message, extension.issue.code);
   return extension.value;
 }
@@ -2944,7 +3019,18 @@ export function createA2ATaskSnapshotGuard(
         tenantId: task.tenant_id,
         taskId: task.task_id,
       });
-      if (!proposal || proposal.status !== "applied" || !proposal.confirmed_by) {
+      if (!proposal) {
+        return fail("A2A_TASK_STALE", "找不到已套用的來源 dispatch proposal。");
+      }
+      if (proposal.status === "applying") {
+        return {
+          ok: false,
+          code: "A2A_PROPOSAL_IN_PROGRESS",
+          message: "來源 dispatch proposal 尚在套用中；稍後重試，不標 stale。",
+          retryable: true,
+        };
+      }
+      if (proposal.status !== "applied" || !proposal.confirmed_by) {
         return fail("A2A_TASK_STALE", "找不到已套用的來源 dispatch proposal。");
       }
       if (proposal.kind !== "dispatch_a2a_task") {
@@ -2971,7 +3057,7 @@ export function createA2ATaskSnapshotGuard(
       if (!snapshot) {
         return fail("A2A_TASK_STALE", "目前 bot 或模型設定已改變，無法重算 sender snapshot。");
       }
-      const extension = buildDurableDispatchExtension(deps, proposal);
+      const extension = buildDurableDispatchExtension(deps, proposal, db);
       const checks: Array<[string, unknown, unknown]> = [
         ["from_bot_id", task.from_bot_id, proposal.bot_id],
         ["from_bot_digest", task.from_bot_digest, snapshot.effective_bot_digest],
@@ -2997,11 +3083,28 @@ export function createA2ATaskSnapshotGuard(
         ["output_contract_json", canonicalJson(JSON.parse(task.output_contract_json)), canonicalJson(extension.output_contract)],
         ["artifact_grants_json", canonicalJson(JSON.parse(task.artifact_grants_json)), canonicalJson(extension.artifact_grants)],
         ["budget_json", canonicalJson(JSON.parse(task.budget_json)), canonicalJson(extension.budget)],
+        ["grantor_grant_count", task.grantor_grant_count, proposal.grantor_grant_count],
+        ["parent_task_id", task.parent_task_id, extension.parent_task_id],
+        ["hop", task.hop, extension.hop],
+        [
+          "visited_bots_json",
+          canonicalJson([...(JSON.parse(task.visited_bots_json) as string[])].sort()),
+          canonicalJson(extension.visited_bots),
+        ],
       ];
       for (const [label, frozen, current] of checks) {
         if (frozen !== current) {
           return fail("A2A_TASK_STALE", `${label} 自確認後已改變。`);
         }
+      }
+      const createdMs = Date.parse(task.created_at);
+      const expiresMs = Date.parse(task.expires_at);
+      if (
+        !Number.isFinite(createdMs) ||
+        !Number.isFinite(expiresMs) ||
+        Math.abs(expiresMs - (createdMs + extension.ttl_sec * 1000)) > 2000
+      ) {
+        return fail("A2A_TASK_STALE", "expires_at 與凍結 TTL 不一致。");
       }
       const digest = computeBotProposalConfirmationDigest(
         proposal,
@@ -3256,36 +3359,11 @@ function enqueueA2ATaskFromProposal(deps: ApiDeps, row: BotProposalRow): Record<
   const tenantDir = path.join(deps.tenantsRoot, row.tenant_id);
   const db = CatalogDb.open(tenantDir);
   try {
-    let parentHop = 0;
-    let parentVisited: string[] = [];
-    if (payload.parent_task_id) {
-      const parent = getA2ATaskById(db.db, { taskId: payload.parent_task_id, tenantId: row.tenant_id });
-      if (!parent) {
-        throw apiError(409, "找不到 parent A2A task", "A2A_PARENT_NOT_FOUND");
-      }
-      parentHop = parent.hop;
-      try {
-        const parsedVisited = JSON.parse(parent.visited_bots_json) as unknown;
-        if (Array.isArray(parsedVisited)) {
-          parentVisited = parsedVisited.filter((item): item is string => typeof item === "string");
-        }
-      } catch {
-        parentVisited = [];
-      }
-    }
-    const target = validateA2ADispatchTarget({
-      payload,
-      senderBotId: row.bot_id,
-      tenant: row.tenant_id,
-      registryDir: deps.registryDir,
-      tenantDir,
-      parentHop,
-      visitedBots: parentVisited,
-    });
-    if (!target.ok) throw apiError(409, target.issue.message, target.issue.code);
+    const context = resolveDurableDispatchTarget(deps, row, db.db);
+    const target = context.target;
     const now = new Date().toISOString();
     const expiresAt = new Date(Date.now() + payload.ttl_sec * 1000).toISOString();
-    const visited = [...new Set([row.bot_id, ...target.visitedBots])];
+    const visited = [...context.visitedBots].sort();
     db.db.exec("BEGIN IMMEDIATE");
     try {
       const taskId = insertA2ATask(db.db, {
@@ -4212,7 +4290,12 @@ async function runFlagOnHarnessChatRequest(
         if (!isA2AEnabled(deps)) {
           throw apiError(409, "A2A 尚未啟用", "A2A_DISABLED");
         }
-        durableA2AExtension = buildDurableDispatchExtension(deps, durableRow);
+        const parentDb = CatalogDb.open(durableTenantDir);
+        try {
+          durableA2AExtension = buildDurableDispatchExtension(deps, durableRow, parentDb.db);
+        } finally {
+          parentDb.close();
+        }
       }
       const expectedDigest = durableRow.confirmation_digest ?? "";
       const actualDigest =

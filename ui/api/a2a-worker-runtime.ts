@@ -19,6 +19,8 @@ import {
   type A2AWorkerLoopTarget,
 } from "../../core/runtime/a2a-worker-loop";
 import { reconcileA2ATaskWorkerState } from "../../core/runtime/a2a-broker";
+import { verifyA2AOutputArtifact } from "../../core/runtime/a2a-artifact-read";
+import { reconcileBotProposals } from "../../core/runtime/bot-proposals";
 import {
   runA2ATaskWorkerOnce,
   type A2ATaskPrepareCall,
@@ -185,6 +187,14 @@ export async function runA2ATaskOnce(
       guard,
       prepareCall,
       responder,
+      verifyOutputArtifact: (task, ref) =>
+        verifyA2AOutputArtifact({
+          tenantDir,
+          tenantId: task.tenant_id,
+          db: db.db,
+          task,
+          ref,
+        }),
       submitProposal,
       ...(params.now ? { now: params.now } : {}),
     });
@@ -233,6 +243,7 @@ export function reconcileA2ATasksForWorker(deps: ApiDeps): void {
     try {
       const db = CatalogDb.open(tenantDir);
       try {
+        reconcileBotProposals(db.db);
         reconcileA2ATaskWorkerState(db.db, { tenantId: entry.name });
       } finally {
         db.close();

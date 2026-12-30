@@ -74,11 +74,14 @@ function canonicalStringSet(
   return { ok: true, value: [...new Set(cleaned)].sort() };
 }
 
+function isSafeScopeSegment(value: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value) && !value.includes("..");
+}
+
 function canonicalGrants(raw: unknown): A2AContractResult<A2AArtifactGrant[]> {
-  if (raw === undefined && raw !== null) {
+  if (raw === undefined || raw === null) {
     return fail("A2A_INVALID_BODY", "artifact_grants 必填（可空陣列）");
   }
-  if (raw === undefined || raw === null) return { ok: true, value: [] };
   if (!Array.isArray(raw)) return fail("A2A_INVALID_BODY", "artifact_grants 必須是陣列");
   if (raw.length > 20) return fail("A2A_INVALID_BODY", "artifact_grants 最多 20 筆");
   const grants: A2AArtifactGrant[] = [];
@@ -93,6 +96,9 @@ function canonicalGrants(raw: unknown): A2AContractResult<A2AArtifactGrant[]> {
     if (!tenantId || !refId || !versionId) {
       return fail("A2A_INVALID_BODY", "artifact_grants 缺少 tenant_id／ref_id／version_id");
     }
+    if (refId.length > 512 || versionId.length > 512) {
+      return fail("A2A_INVALID_BODY", "artifact_grants ref_id／version_id 長度上限 512");
+    }
     if (!/^[a-f0-9]{64}$/i.test(sha256)) {
       return fail("A2A_INVALID_BODY", "artifact_grants.sha256 必須是 64 位 hex");
     }
@@ -100,11 +106,19 @@ function canonicalGrants(raw: unknown): A2AContractResult<A2AArtifactGrant[]> {
     const campaignId = item.campaign_id === undefined || item.campaign_id === null ? null : item.campaign_id;
     if (brandId !== null && typeof brandId !== "string") return fail("A2A_INVALID_BODY", "brand_id 必須是字串");
     if (campaignId !== null && typeof campaignId !== "string") return fail("A2A_INVALID_BODY", "campaign_id 必須是字串");
+    const normalizedBrand = brandId === null ? null : brandId.trim() || null;
+    const normalizedCampaign = campaignId === null ? null : campaignId.trim() || null;
+    if (normalizedBrand !== null && !isSafeScopeSegment(normalizedBrand)) {
+      return fail("A2A_INVALID_BODY", "brand_id 不合法");
+    }
+    if (normalizedCampaign !== null && !isSafeScopeSegment(normalizedCampaign)) {
+      return fail("A2A_INVALID_BODY", "campaign_id 不合法");
+    }
     grants.push({
       kind: kind as A2AArtifactGrant["kind"],
       tenant_id: tenantId,
-      brand_id: brandId === null ? null : brandId.trim() || null,
-      campaign_id: campaignId === null ? null : campaignId.trim() || null,
+      brand_id: normalizedBrand,
+      campaign_id: normalizedCampaign,
       ref_id: refId,
       version_id: versionId,
       sha256: sha256.toLowerCase(),
@@ -204,10 +218,12 @@ export function validateA2ADispatchPayload(
     raw.expected_sha256 === undefined || raw.expected_sha256 === null
       ? null
       : typeof raw.expected_sha256 === "string" && raw.expected_sha256.trim()
-        ? raw.expected_sha256.trim()
+        ? raw.expected_sha256.trim().toLowerCase()
         : null;
-  if (raw.expected_sha256 !== undefined && raw.expected_sha256 !== null && expectedSha === null) {
-    return fail("A2A_INVALID_BODY", "expected_sha256 必須是非空字串或 null");
+  if (raw.expected_sha256 !== undefined && raw.expected_sha256 !== null) {
+    if (expectedSha === null || !/^[a-f0-9]{64}$/.test(expectedSha)) {
+      return fail("A2A_INVALID_BODY", "expected_sha256 必須是 64 位 hex 或 null");
+    }
   }
 
   return {
@@ -270,12 +286,15 @@ export function validateA2ADispatchTarget(
   }
   const sender = senderEntry.bot;
   const recipient = recipientEntry.bot;
-  const visited = [...(input.visitedBots ?? [])];
+  const visited = [...new Set(input.visitedBots ?? [])];
+  if (visited.length > 8) {
+    return fail("A2A_HOP_LIMIT_EXCEEDED", "visited_bots 超過 8 個上限");
+  }
   if (visited.includes(recipient.id)) {
     return fail("A2A_LOOP_DETECTED", "recipient 已在 visited_bots 中，拒絕迴圈");
   }
   const hop = (input.parentHop ?? 0) + 1;
-  const maxHops = sender.config.a2a.inbox.max_hops;
+  const maxHops = Math.min(sender.config.a2a.inbox.max_hops, 2);
   if (hop > maxHops) {
     return fail("A2A_HOP_LIMIT_EXCEEDED", `hop ${hop} 超過 max_hops ${maxHops}`);
   }

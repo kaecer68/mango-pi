@@ -117,5 +117,17 @@ describe("Phase 3 A2A：idempotency digest 與 extension material", () => {
       extension({ sender_policy_digest: "8".repeat(64) }),
     );
     expect(canonicalJson(m1)).not.toBe(canonicalJson(changedSender));
+    const visitedA = buildA2AExtensionMaterial(
+      extension({ visited_bots: ["orchestrator", "role:copywriter", "role:strategist"] }),
+    );
+    const visitedB = buildA2AExtensionMaterial(
+      extension({ visited_bots: ["role:strategist", "orchestrator", "role:copywriter"] }),
+    );
+    const visitedChanged = buildA2AExtensionMaterial(
+      extension({ visited_bots: ["orchestrator", "role:copywriter"] }),
+    );
+    expect(canonicalJson(visitedA)).toBe(canonicalJson(visitedB));
+    expect(visitedA.visited_bots).toEqual(["orchestrator", "role:copywriter", "role:strategist"]);
+    expect(canonicalJson(visitedA)).not.toBe(canonicalJson(visitedChanged));
   });
 });

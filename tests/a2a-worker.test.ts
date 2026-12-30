@@ -93,6 +93,7 @@ function baseParams(db: DatabaseSync, taskId: string, responder: A2ATaskResponde
     }),
     prepareCall: prepare,
     responder,
+    verifyOutputArtifact: () => ({ ok: true as const }),
   };
 }
 
@@ -159,6 +160,53 @@ describe("Phase 3 A2A worker：claim → model → call journal → responder �
         .prepare("SELECT COUNT(*) AS n FROM bot_audit_log WHERE action IN ('a2a_claimed','a2a_task_completed')")
         .get() as { n: number };
       expect(audit.n).toBe(2);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("output artifact 驗證失敗或缺少驗證器 → needs_reconcile、零 artifact、未完成的 task 不完成", async () => {
+    const db = makeDb();
+    try {
+      for (const [key, paramsOverride, expectedCode] of [
+        [
+          "missing",
+          { verifyOutputArtifact: undefined },
+          "A2A_ARTIFACT_VERIFY_UNAVAILABLE",
+        ],
+        [
+          "denied",
+          {
+            verifyOutputArtifact: () => ({
+              ok: false as const,
+              code: "A2A_ARTIFACT_INTEGRITY_FAILED",
+              message: "artifact 不存在或 sha 不符",
+            }),
+          },
+          "A2A_ARTIFACT_INTEGRITY_FAILED",
+        ],
+      ] as const) {
+        const taskId = insertA2ATask(db, taskInput({ idempotency_key: `idem-worker-verify-${key}` }));
+        const ran = await runA2ATaskWorkerOnce(db, {
+          ...baseParams(db, taskId, async () => ({
+            text: "完成",
+            artifacts: [
+              {
+                kind: "verdict",
+                ref_id: "verdict-missing",
+                version_id: "v1",
+                sha256: "e".repeat(64),
+              },
+            ],
+            usage: { input_tokens: 2, output_tokens: 3, estimated_usd: 0.01 },
+          })),
+          ...paramsOverride,
+        });
+        expect(ran.outcome).toBe("needs_reconcile");
+        if (ran.outcome === "needs_reconcile") expect(ran.code).toBe(expectedCode);
+        expect(getA2ATaskById(db, { taskId })?.status).toBe("needs_reconcile");
+        expect(listA2AArtifacts(db, { taskId, tenantId: "demo-tenant" })).toHaveLength(0);
+      }
     } finally {
       db.close();
     }

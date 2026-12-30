@@ -28,6 +28,7 @@ import {
   listA2AMessages,
 } from "../db/a2a-db";
 import { insertBotAuditLog } from "../db/bot-db";
+import type { A2AArtifactReadResult, A2AArtifactRefForVerify } from "./a2a-artifact-read";
 
 export class A2AWorkerReconcileError extends Error {
   code: string;
@@ -189,6 +190,7 @@ export async function runA2ATaskWorkerOnce(
     guard: A2ATaskSnapshotGuard;
     prepareCall: A2ATaskPrepareCall;
     responder: A2ATaskResponder;
+    verifyOutputArtifact?: (task: A2ATaskRow, ref: A2AArtifactRefForVerify) => A2AArtifactReadResult;
     submitProposal?: A2ARecipientProposalSubmitter;
     now?: string;
   },
@@ -417,12 +419,16 @@ export async function runA2ATaskWorkerOnce(
       }
     };
     ensureSnapshotBeforeSideEffect();
+    const replyText =
+      responderResult.text.length > 8000
+        ? `${responderResult.text.slice(0, 7999)}…`
+        : responderResult.text;
     const reply = appendA2AMessage(db, {
       taskId: task.task_id,
       tenantId: task.tenant_id,
       senderBotId: task.to_bot_id,
       kind: "reply",
-      contentText: responderResult.text,
+      contentText: replyText,
       replyTo: briefMessageId,
       now,
     });
@@ -499,6 +505,24 @@ export async function runA2ATaskWorkerOnce(
     const artifactIds: string[] = [];
     for (const artifact of artifacts) {
       ensureSnapshotBeforeSideEffect();
+      if (!params.verifyOutputArtifact) {
+        throw new A2AWorkerReconcileError(
+          "A2A_ARTIFACT_VERIFY_UNAVAILABLE",
+          "output artifact 缺少可用的完整性／scope 驗證器",
+        );
+      }
+      const verified = params.verifyOutputArtifact(call.task, {
+        kind: artifact.kind,
+        tenant_id: task.tenant_id,
+        brand_id: artifact.brand_id ?? null,
+        campaign_id: artifact.campaign_id ?? null,
+        ref_id: artifact.ref_id,
+        version_id: artifact.version_id,
+        sha256: artifact.sha256,
+      });
+      if (!verified.ok) {
+        throw new A2AWorkerReconcileError(verified.code, verified.message);
+      }
       const inserted = insertA2AArtifact(db, {
         taskId: task.task_id,
         tenantId: task.tenant_id,

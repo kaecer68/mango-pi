@@ -291,6 +291,66 @@ describe("Phase 3 A2A messages／artifacts DB", () => {
           grantSource: "recipient_scope",
         }),
       ).toThrowError(A2ADbError);
+      expect(() =>
+        insertA2AArtifact(db, {
+          taskId: limitTask,
+          tenantId: "demo-tenant",
+          direction: "output",
+          kind: "verdict",
+          refId: "x".repeat(513),
+          versionId: "v1",
+          sha256: "d".repeat(64),
+          grantSource: "recipient_scope",
+        }),
+      ).toThrowError(A2ADbError);
+      expect(() =>
+        insertA2AArtifact(db, {
+          taskId: limitTask,
+          tenantId: "demo-tenant",
+          direction: "output",
+          kind: "verdict",
+          brandId: "../escape",
+          refId: "verdict-bad-scope",
+          versionId: "v1",
+          sha256: "d".repeat(64),
+          grantSource: "recipient_scope",
+        }),
+      ).toThrowError(A2ADbError);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("content_json 大小／深度／denylist 與 base64 value 限制", () => {
+    const db = makeDb();
+    try {
+      const taskId = insertA2ATask(db, taskInput({ idempotency_key: "idem-msg-json-limits" }));
+      const codeOf = (contentJson: string): string => {
+        try {
+          appendA2AMessage(db, {
+            taskId,
+            tenantId: "demo-tenant",
+            senderBotId: "orchestrator",
+            kind: "reply",
+            contentJson,
+            now: "2026-12-27T00:00:00.000Z",
+          });
+        } catch (error) {
+          expect(error).toBeInstanceOf(A2ADbError);
+          return (error as A2ADbError).code;
+        }
+        throw new Error("expected A2ADbError");
+      };
+      expect(codeOf(JSON.stringify({ huge: "a".repeat(33000) }))).toBe("A2A_MESSAGE_TOO_LONG");
+      let deep: unknown = "leaf";
+      for (let i = 0; i < 1000; i += 1) deep = { nested: deep };
+      expect(codeOf(JSON.stringify(deep))).toBe("A2A_MESSAGE_JSON_TOO_DEEP");
+      for (const key of ["client_secret", "access_token", "filePath", "file-path", "password", "cookie"]) {
+        expect(codeOf(JSON.stringify({ [key]: "x" }))).toBe("A2A_MESSAGE_CONTENT_FORBIDDEN");
+      }
+      expect(codeOf(JSON.stringify({ nested: { value: `data:text/plain;base64,${"A".repeat(300)}` } }))).toBe(
+        "A2A_MESSAGE_CONTENT_FORBIDDEN",
+      );
     } finally {
       db.close();
     }
