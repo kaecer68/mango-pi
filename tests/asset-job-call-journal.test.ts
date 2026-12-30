@@ -417,4 +417,32 @@ describe("recordAssetJobCall：fail closed 與交易原子性", () => {
     expect(rawRows(db, "bot_call_journal")).toHaveLength(0);
     expect(db.getAssetJob(job.id)!.usage_recorded).toBe(false);
   });
+
+  it("guard CAS：job 狀態／fence 不符時仍記成本但不寫 staging patch", () => {
+    const { db } = setup();
+    const job = createJob(db, { id: "job-guard", idempotencyKey: "idem-guard" });
+    db.transitionAssetJob(job.id, ["planned"], "generating", {});
+    const ok = db.recordAssetJobCall(
+      job.id,
+      0,
+      {
+        provider: "image-test",
+        model: "m",
+        mediaUnits: 1,
+        estimatedUsd: 0.02,
+        costKnown: true,
+        guard: { status: "generating", fenceToken: 99 },
+      },
+      {
+        staging_files: ["assets/staging/job-guard/x.png"],
+        staging_manifest: [{ path: "assets/staging/job-guard/x.png", mimeType: "image/png" }],
+      },
+    );
+    expect(ok).toBe(true);
+    const after = db.getAssetJob(job.id)!;
+    expect(after.staging_files).toHaveLength(0);
+    expect(after.staging_manifest).toHaveLength(0);
+    expect(after.usage_recorded).toBe(true);
+    expect(after.actual_cost_usd).toBeCloseTo(0.02);
+  });
 });

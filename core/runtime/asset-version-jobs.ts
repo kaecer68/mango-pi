@@ -882,6 +882,32 @@ function prepareBlobAndVersionInput(args: {
   return inputs;
 }
 
+function hasImageMagicHeader(file: string): boolean {
+  try {
+    const fd = fs.openSync(file, "r");
+    try {
+      const head = Buffer.alloc(12);
+      const read = fs.readSync(fd, head, 0, 12, 0);
+      if (read < 4) return false;
+      if (head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47) return true;
+      if (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return true;
+      if (head.subarray(0, 4).toString("ascii") === "GIF8") return true;
+      if (
+        read >= 12 &&
+        head.subarray(0, 4).toString("ascii") === "RIFF" &&
+        head.subarray(8, 12).toString("ascii") === "WEBP"
+      ) {
+        return true;
+      }
+      return false;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
 function listFilesRecursive(dir: string): string[] {
   if (!fs.existsSync(dir)) return [];
   const out: string[] = [];
@@ -1288,7 +1314,13 @@ async function runAssetGenerationJobInner(
         | { kind: "ok"; job: AssetJobRecord } => {
         const beforeGenerated = stopIfNotRunnable("generating");
         if (beforeGenerated) return { kind: "stopped", result: beforeGenerated };
-        const generated = db.transitionAssetJob(job.id, ["generating"], "generated", {});
+        const generated = db.transitionAssetJob(
+          job.id,
+          ["generating"],
+          "generated",
+          {},
+          fence,
+        );
         if (!generated) return { kind: "failed", latest: db.getAssetJob(job.id)! };
         return { kind: "ok", job: generated };
       });
@@ -1714,7 +1746,7 @@ export function reconcileAssetJob(db: CatalogDb, jobId: string, tenantDir?: stri
       const found = listFilesRecursive(dirAbs).filter((file) => {
         if (!/\.(png|jpe?g|webp|gif)$/i.test(file)) return false;
         try {
-          return fs.statSync(file).size > 0;
+          return fs.statSync(file).size > 0 && hasImageMagicHeader(file);
         } catch {
           return false;
         }
@@ -1727,7 +1759,9 @@ export function reconcileAssetJob(db: CatalogDb, jobId: string, tenantDir?: stri
             ? "image/jpeg"
             : lower.endsWith(".webp")
               ? "image/webp"
-              : "image/png";
+              : lower.endsWith(".gif")
+                ? "image/gif"
+                : "image/png";
           return { path: relativeToTenant(tenantDir, file), mimeType };
         });
       }

@@ -3401,7 +3401,80 @@ async function executeAssetMetadataProposal(
   }
 }
 
+function classifyTransientDirectAssetJobFailure(
+  db: CatalogDb,
+  tenantDir: string,
+  jobId: string,
+  code: string,
+  message: string,
+): void {
+  if (code !== "CUTOVER_LOCK_BUSY" && code !== "A2A_PROPOSAL_IN_PROGRESS") return;
+  const latest = db.getAssetJob(jobId);
+  if (!latest) return;
+  if (latest.status === "planned") return;
+  if (
+    latest.status === "generating" &&
+    latest.actual_cost_usd === 0 &&
+    !latest.actual_cost_unknown &&
+    !latest.usage_recorded &&
+    latest.staging_files.length === 0 &&
+    latest.staging_manifest.length === 0
+  ) {
+    removeEmptyAttemptDir(tenantDir, latest.staging_dir);
+    db.transitionAssetJob(jobId, ["generating"], "planned", {
+      reconcile_from_status: null,
+      error_code: null,
+      error_message: null,
+      staging_dir: null,
+    });
+    return;
+  }
+  if (["committed", "quarantined", "failed", "cancelled"].includes(latest.status)) return;
+  db.markAssetJobNeedsReconcile(jobId, {
+    fromStatuses: ["planned", "staged", "generating", "generated", "qa", "needs_reconcile"],
+    errorCode: code,
+    errorMessage: message,
+    now: new Date().toISOString(),
+  });
+}
+
 const activeAssetProposalJobs = new Set<string>();
+const assetJobTransientRetryCounts = new Map<string, number>();
+
+function removeEmptyAttemptDir(tenantDir: string, stagingDir: string | null | undefined): void {
+  if (!stagingDir) return;
+  try {
+    const root = path.resolve(tenantDir);
+    const abs = path.resolve(root, stagingDir);
+    if (!abs.startsWith(`${root}${path.sep}`)) return;
+    const stat = fs.lstatSync(abs);
+    if (stat.isDirectory() && fs.readdirSync(abs).length === 0) {
+      fs.rmdirSync(abs);
+    }
+  } catch {
+    // 清理空目錄 best effort，失敗不阻擋狀態修復
+  }
+}
+
+function scheduleTransientAssetJobRetry(
+  deps: ApiDeps,
+  tenantId: string,
+  jobId: string,
+): void {
+  const key = `${tenantId}:${jobId}`;
+  const count = (assetJobTransientRetryCounts.get(key) ?? 0) + 1;
+  if (count > 10) {
+    assetJobTransientRetryCounts.delete(key);
+    return;
+  }
+  assetJobTransientRetryCounts.set(key, count);
+  scheduleAssetProposalJobExecution(
+    deps,
+    tenantId,
+    jobId,
+    Math.min(30_000, 1000 * 2 ** (count - 1)),
+  );
+}
 
 function isA2AAssetJobDriftCode(code: string): boolean {
   return (
@@ -3440,7 +3513,7 @@ export async function runAssetProposalJobById(
         latest.status === "planned"
       ) {
         // H2：鎖忙碌／來源 proposal applying 是暫時性錯誤；保持 planned，下個 worker tick／重試排程可接手。
-        scheduleAssetProposalJobExecution(deps, tenantId, jobId, 1000);
+        scheduleTransientAssetJobRetry(deps, tenantId, jobId);
         return;
       }
       if (
@@ -3453,6 +3526,7 @@ export async function runAssetProposalJobById(
         latest.staging_manifest.length === 0
       ) {
         // N2：第一次 claim 前的 lock busy（尚未有任何付費呼叫）→ 還原 planned 重試，不進 needs_reconcile。
+        removeEmptyAttemptDir(tenantDir, latest.staging_dir);
         const restored = db.transitionAssetJob(jobId, ["generating"], "planned", {
           reconcile_from_status: null,
           error_code: null,
@@ -3460,10 +3534,11 @@ export async function runAssetProposalJobById(
           staging_dir: null,
         });
         if (restored) {
-          scheduleAssetProposalJobExecution(deps, tenantId, jobId, 1000);
+          scheduleTransientAssetJobRetry(deps, tenantId, jobId);
           return;
         }
       }
+      assetJobTransientRetryCounts.delete(`${tenantId}:${jobId}`);
       const terminal = ["committed", "quarantined", "failed", "cancelled"];
       if (!terminal.includes(latest.status)) {
         const reconfirm =
@@ -3668,6 +3743,8 @@ export async function runAssetProposalJobById(
           "RECONFIRMATION_REQUIRED",
           result.message ?? "成本超過已確認上限，需重新確認",
         );
+      } else {
+        assetJobTransientRetryCounts.delete(`${tenantId}:${jobId}`);
       }
     } catch (error) {
       const maybeCode =
@@ -5052,6 +5129,27 @@ async function runFlagOnHarnessChatRequest(
       const planId =
         pickString(body.planId, body.plan_id, body.idempotencyKey, body.idempotency_key) ??
         `asset-plan-${crypto.randomUUID()}`;
+      const reconfirmRaw = body.reconfirmedCostLimitUsd ?? body.reconfirmed_cost_limit_usd;
+      const reconfirmedCostLimitUsd =
+        reconfirmRaw === undefined || reconfirmRaw === null || reconfirmRaw === ""
+          ? undefined
+          : Number(reconfirmRaw);
+      if (
+        reconfirmedCostLimitUsd !== undefined &&
+        (!Number.isFinite(reconfirmedCostLimitUsd) || reconfirmedCostLimitUsd < 0)
+      ) {
+        throw apiError(400, "reconfirmedCostLimitUsd 不合法", "INVALID_BODY");
+      }
+      if (
+        reconfirmedCostLimitUsd !== undefined &&
+        reconfirmedCostLimitUsd > ASSET_PROPOSAL_MAX_COST_CAP_USD
+      ) {
+        throw apiError(
+          400,
+          `reconfirmedCostLimitUsd 超過伺服器上限 ${ASSET_PROPOSAL_MAX_COST_CAP_USD}`,
+          "ASSET_COST_CAP_EXCEEDS_SERVER_MAX",
+        );
+      }
       const db = CatalogDb.open(tenantDir);
       try {
         const created = createAssetGenerationJob({
@@ -5074,38 +5172,35 @@ async function runFlagOnHarnessChatRequest(
           sourceVersionId: ctx.currentVersion!.version_id,
           proposalId: pickString(body.proposalId, body.proposal_id) ?? undefined,
         });
-        const reconfirmRaw = body.reconfirmedCostLimitUsd ?? body.reconfirmed_cost_limit_usd;
-        const reconfirmedCostLimitUsd =
-          reconfirmRaw === undefined || reconfirmRaw === null || reconfirmRaw === ""
-            ? undefined
-            : Number(reconfirmRaw);
-        if (
-          reconfirmedCostLimitUsd !== undefined &&
-          (!Number.isFinite(reconfirmedCostLimitUsd) || reconfirmedCostLimitUsd < 0)
-        ) {
-          throw apiError(400, "reconfirmedCostLimitUsd 不合法", "INVALID_BODY");
+        let result: Awaited<ReturnType<typeof runAssetGenerationJob>>;
+        try {
+          result = await runAssetGenerationJob({
+            db,
+            tenantDir,
+            jobId: created.job.id,
+            routeBinding: ctx.routeBinding,
+            refreshRouteBinding: () => assetActionInput(deps, body).routeBinding,
+            adapter,
+            confirmed: true,
+            ...(reconfirmedCostLimitUsd !== undefined ? { reconfirmedCostLimitUsd } : {}),
+            ...(deps.assetJobQa ? { qa: deps.assetJobQa } : {}),
+          });
+        } catch (error) {
+          if (
+            error instanceof AssetJobError &&
+            (error.code === "CUTOVER_LOCK_BUSY" ||
+              error.code === "A2A_PROPOSAL_IN_PROGRESS")
+          ) {
+            classifyTransientDirectAssetJobFailure(
+              db,
+              tenantDir,
+              created.job.id,
+              error.code,
+              error.message,
+            );
+          }
+          throw error;
         }
-        if (
-          reconfirmedCostLimitUsd !== undefined &&
-          reconfirmedCostLimitUsd > ASSET_PROPOSAL_MAX_COST_CAP_USD
-        ) {
-          throw apiError(
-            400,
-            `reconfirmedCostLimitUsd 超過伺服器上限 ${ASSET_PROPOSAL_MAX_COST_CAP_USD}`,
-            "ASSET_COST_CAP_EXCEEDS_SERVER_MAX",
-          );
-        }
-        const result = await runAssetGenerationJob({
-          db,
-          tenantDir,
-          jobId: created.job.id,
-          routeBinding: ctx.routeBinding,
-          refreshRouteBinding: () => assetActionInput(deps, body).routeBinding,
-          adapter,
-          confirmed: true,
-          ...(reconfirmedCostLimitUsd !== undefined ? { reconfirmedCostLimitUsd } : {}),
-          ...(deps.assetJobQa ? { qa: deps.assetJobQa } : {}),
-        });
         return c.json({
           ok: true,
           planId,

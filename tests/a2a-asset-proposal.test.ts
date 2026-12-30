@@ -1142,6 +1142,10 @@ describe("A2A asset proposal executor / waiting_job", { timeout: 150000 }, () =>
     const { taskId, recipientProposalId, deps } = await prepareRecipientWaitingApproval(f, app);
     const { res, body } = await applyRecipient(app, recipientProposalId);
     expect(res.status, JSON.stringify(body)).toBe(200);
+    const stagedPng = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      "base64",
+    );
     const db0 = CatalogDb.open(f.tenantDir);
     let jobId = "";
     try {
@@ -1152,7 +1156,8 @@ describe("A2A asset proposal executor / waiting_job", { timeout: 150000 }, () =>
       const stagingRel = `assets/staging/${jobId}/attempt-paid`;
       const stagingAbs = path.join(f.tenantDir, stagingRel);
       fs.mkdirSync(stagingAbs, { recursive: true });
-      fs.writeFileSync(path.join(stagingAbs, "variant_1.png"), Buffer.from("STAGED-PAID-BYTES"));
+      fs.writeFileSync(path.join(stagingAbs, "variant_1.png"), stagedPng);
+      fs.writeFileSync(path.join(stagingAbs, "junk.tmp"), "not-an-image");
       db0.db
         .prepare(
           `UPDATE asset_jobs
@@ -1208,7 +1213,11 @@ describe("A2A asset proposal executor / waiting_job", { timeout: 150000 }, () =>
       expect(
         versions.some((v) => {
           const p = path.join(f.tenantDir, v.file_path);
-          return fs.existsSync(p) && fs.readFileSync(p).toString() === "STAGED-PAID-BYTES";
+          return (
+            fs.existsSync(p) &&
+            fs.readFileSync(p).equals(stagedPng) &&
+            v.media_type === "image/png"
+          );
         }),
       ).toBe(true);
     } finally {

@@ -2006,6 +2006,7 @@ export class CatalogDb {
     fromStatuses: AssetJobStatus[],
     toStatus: AssetJobStatus,
     patch: Record<string, unknown> = {},
+    expectedFenceToken?: number,
   ): AssetJobRecord | null {
     if (fromStatuses.length === 0) return null;
     const now = new Date().toISOString();
@@ -2013,11 +2014,16 @@ export class CatalogDb {
     const assignments = ["status = ?", ...built.assignments];
     const values: Array<string | number | null> = [toStatus, ...built.values];
     const placeholders = fromStatuses.map(() => "?").join(", ");
+    const fenceClause =
+      expectedFenceToken !== undefined ? " AND COALESCE(fence_token, 0) = ?" : "";
+    const fenceValues =
+      expectedFenceToken !== undefined ? [expectedFenceToken] : [];
     const info = this.db
       .prepare(
-        `UPDATE asset_jobs SET ${assignments.join(", ")} WHERE id = ? AND status IN (${placeholders})`,
+        `UPDATE asset_jobs SET ${assignments.join(", ")}
+         WHERE id = ? AND status IN (${placeholders})${fenceClause}`,
       )
-      .run(...values, jobId, ...fromStatuses);
+      .run(...values, jobId, ...fromStatuses, ...fenceValues);
     if (Number(info.changes) === 0) return null;
     this.db
       .prepare("INSERT INTO asset_job_events (job_id, at, status, detail_json) VALUES (?, ?, ?, ?)")

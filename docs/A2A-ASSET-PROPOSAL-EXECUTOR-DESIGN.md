@@ -116,3 +116,13 @@
 - N15：補測 force gate、無 staging reconcile → failed/ORPHAN_RECONCILED、fresh updated_at 不殺、metadata preview adapter_id null 等。
 - N16：`/assets/plan|execute` 的 `costLimitUsd`／`reconfirmedCostLimitUsd` 也套用 1 USD server max，收斂 pre-existing execute 路徑。
 - N11 維持 fail-closed 文件說明。
+
+
+## 9. DSF r4 review 後加固（2026-12-30）
+
+- N17：`/assets/execute` 的 transient `CUTOVER_LOCK_BUSY`／`A2A_PROPOSAL_IN_PROGRESS` 也有 shared classifier：planned 保持／0 付費 generating 還原 planned（可同 idempotency 重試）／已付費 generating → needs_reconcile，不再 stranded generating。
+- N18：`/assets/execute` 先驗 `reconfirmedCostLimitUsd`（含 1 USD server max）再建立 job，失敗不留下 orphan planned job。
+- N19：reconcile staging 只收 image 延伸檔＋非空＋magic header（PNG/JPEG/GIF/WebP）；`.gif` manifest mime 正確為 image/gif。
+- N20：transient retry 指數 backoff（1s→30s，最多 10 次）；還原 planned 前會移除空 attempt staging 目錄。
+- N21：`finishGenerating` 的 generating→generated 加入 fence CAS；新增 recordAssetJobCall guard CAS 測試。
+- N17/N18/N19/N20/N21 均在 raw executor／提案 runner 共用防線；N11 fail-closed 相容說明不變。
