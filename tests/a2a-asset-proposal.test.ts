@@ -1336,4 +1336,120 @@ describe("A2A asset proposal executor / waiting_job", { timeout: 150000 }, () =>
       db1.close();
     }
   });
+
+  it("N24：無效 proposal_id 的 job reconcile 後保持 generated，不被 proposal runner 翻成 needs_reconcile", async () => {
+    const f = setup();
+    const app = makeApp(f);
+    const db0 = CatalogDb.open(f.tenantDir);
+    let jobId = "";
+    try {
+      const job = db0.createAssetJob({
+        id: "job-bogus-proposal-n24",
+        tenantId: "demo-tenant",
+        brandId: "nordic-roast",
+        assetId: f.asset.id,
+        operation: "revise_asset",
+        idempotencyKey: "bogus-proposal-n24",
+        proposalId: "prop-missing-n24",
+        prompt: "bogus provenance job",
+        width: 512,
+        height: 512,
+        routeFingerprint: "f".repeat(64),
+        profileId: "visual-asset-workspace",
+        profileRevision: 1,
+      });
+      jobId = job.id;
+      const stagingRel = `assets/staging/${jobId}/attempt-paid`;
+      const stagingAbs = path.join(f.tenantDir, stagingRel);
+      fs.mkdirSync(stagingAbs, { recursive: true });
+      fs.writeFileSync(
+        path.join(stagingAbs, "variant_1.png"),
+        Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+          "base64",
+        ),
+      );
+      db0.transitionAssetJob(job.id, ["planned"], "generating", { staging_dir: stagingRel });
+      db0.markAssetJobNeedsReconcile(job.id, {
+        fromStatuses: ["generating"],
+        errorCode: "CUTOVER_LOCK_BUSY",
+        errorMessage: "lock busy",
+        now: "2026-12-30T00:00:00.000Z",
+      });
+    } finally {
+      db0.close();
+    }
+    const recRes = await app.request(`/api/harness/v2/assets/jobs/${jobId}/reconcile`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", force: true }),
+    });
+    const recBody = await json(recRes);
+    expect(recRes.status, JSON.stringify(recBody)).toBe(200);
+    expect(recBody.job?.status).toBe("generated");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const db1 = CatalogDb.open(f.tenantDir);
+    try {
+      const job = db1.getAssetJob(jobId)!;
+      expect(job.status).toBe("generated");
+      expect(job.proposal_id).toBe("prop-missing-n24");
+      expect(job.error_code).toBeNull();
+      expect(f.adapter.calls).toBe(0);
+    } finally {
+      db1.close();
+    }
+  });
+
+  it("N27：TRANSIENT_RETRY_EXHAUSTED planned job 不被 worker scan 重踢；operator reconcile 可重啟", async () => {
+    const f = setup();
+    const app = makeApp(f, { assetJobAutoSchedule: false });
+    const { taskId, recipientProposalId, deps } = await prepareRecipientWaitingApproval(f, app);
+    const applied = await applyRecipient(app, recipientProposalId);
+    expect(applied.res.status, JSON.stringify(applied.body)).toBe(200);
+    const db0 = CatalogDb.open(f.tenantDir);
+    let jobId = "";
+    try {
+      const job = db0.db
+        .prepare("SELECT id FROM asset_jobs WHERE a2a_task_id = ?")
+        .get(taskId) as { id?: unknown };
+      jobId = String(job.id ?? "");
+      expect(jobId).toBeTruthy();
+      db0.updateAssetJob(jobId, {
+        error_code: "TRANSIENT_RETRY_EXHAUSTED",
+        error_message: "重試次數已用盡",
+      });
+    } finally {
+      db0.close();
+    }
+    reconcileAndListQueuedA2ATasksForWorker(deps);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    const db1 = CatalogDb.open(f.tenantDir);
+    try {
+      const job = db1.getAssetJob(jobId)!;
+      expect(job.status).toBe("planned");
+      expect(job.error_code).toBe("TRANSIENT_RETRY_EXHAUSTED");
+      expect(getA2ATaskById(db1.db, { taskId, tenantId: "demo-tenant" })?.status).toBe("waiting_job");
+      expect(f.adapter.calls).toBe(0);
+    } finally {
+      db1.close();
+    }
+    const recoveryApp = makeApp(f, { assetJobAutoSchedule: true });
+    const recRes = await recoveryApp.request(`/api/harness/v2/assets/jobs/${jobId}/reconcile`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", force: true }),
+    });
+    const recBody = await json(recRes);
+    expect(recRes.status, JSON.stringify(recBody)).toBe(200);
+    expect(await waitForTaskTerminal(f.tenantDir, taskId, 5000)).toBe("completed");
+    const db2 = CatalogDb.open(f.tenantDir);
+    try {
+      const job = db2.getAssetJob(jobId)!;
+      expect(job.status).toBe("committed");
+      expect(job.error_code).toBeNull();
+      expect(f.adapter.calls).toBe(1);
+    } finally {
+      db2.close();
+    }
+  });
 });
