@@ -30,6 +30,9 @@ import {
   syncWaitingJobA2ATaskFromAssetJob,
 } from "./a2a-broker";
 
+export const ASSET_JOB_DEFAULT_COST_CAP_USD = 0.5;
+export const ASSET_JOB_MAX_COST_CAP_USD = 1;
+
 export class AssetJobError extends Error {
   readonly code: string;
   readonly statusCode: number;
@@ -106,7 +109,9 @@ export interface RunAssetGenerationJobInput {
    */
   refreshA2ATaskAuthorization?: (
     job: AssetJobRecord,
-  ) => { ok: true } | { ok: false; code: string; message: string };
+  ) =>
+    | { ok: true }
+    | { ok: false; code: string; message: string; retryable?: boolean };
   adapter: RenderAdapter;
   confirmed?: boolean;
   reconfirmedCostLimitUsd?: number | null;
@@ -941,6 +946,10 @@ async function runAssetGenerationJobInner(
     if (!job.a2a_task_id || !input.refreshA2ATaskAuthorization) return;
     const checked = input.refreshA2ATaskAuthorization(job);
     if (checked.ok) return;
+    if (checked.retryable) {
+      // 可重試（例如來源 dispatch proposal 仍在 applying）：不標 stale／needs_reconcile，交給 runner 重試。
+      throw new AssetJobError(checked.code, checked.message, 409);
+    }
     const latest = db.getAssetJob(jobId);
     if (
       latest &&
@@ -1586,7 +1595,29 @@ function resumeAssetJobAfterCutoverReconcileInner(
   if (fromStatus === "generating") {
     throw new AssetJobError(
       "NEEDS_MANUAL_STAGING_RECONCILE",
-      "job 在 generating 中斷（付費結果未知）；不得自動重呼叫 provider。請人工對帳 staging 或另建 job（新 idempotency key）。",
+      "job 在 generating 中斷（付費結果未知）；不得自動重呼叫 provider。請先執行 staging 對帳或另建 job（新 idempotency key）。",
+      409,
+    );
+  }
+  const confirmedLimit =
+    input.reconfirmedCostLimitUsd !== undefined && input.reconfirmedCostLimitUsd !== null
+      ? input.reconfirmedCostLimitUsd
+      : job.cost_limit_usd;
+  if (
+    confirmedLimit === null ||
+    !Number.isFinite(confirmedLimit) ||
+    confirmedLimit <= 0
+  ) {
+    throw new AssetJobError(
+      "RECONFIRMATION_REQUIRED",
+      "恢復 needs_reconcile job 必須提供大於 0 的已確認成本上限。",
+      409,
+    );
+  }
+  if (confirmedLimit > ASSET_JOB_MAX_COST_CAP_USD) {
+    throw new AssetJobError(
+      "ASSET_COST_CAP_EXCEEDS_SERVER_MAX",
+      `成本上限超過伺服器上限 ${ASSET_JOB_MAX_COST_CAP_USD}。`,
       409,
     );
   }
@@ -1618,11 +1649,7 @@ function resumeAssetJobAfterCutoverReconcileInner(
     operation,
     ...(sourceAbsPath ? { sourceAbsPath } : {}),
   });
-  const confirmedLimit =
-    input.reconfirmedCostLimitUsd !== undefined && input.reconfirmedCostLimitUsd !== null
-      ? input.reconfirmedCostLimitUsd
-      : job.cost_limit_usd;
-  if (confirmedLimit !== null && reestimated > confirmedLimit) {
+  if (reestimated > confirmedLimit) {
     throw new AssetJobError(
       "RECONFIRMATION_REQUIRED",
       `成本重估 ${reestimated} 超過已確認上限 ${confirmedLimit}；需重新確認新上限。`,
@@ -1657,10 +1684,19 @@ function resumeAssetJobAfterCutoverReconcileInner(
   return { job: reopened, outcome: "reopened", from_status: fromStatus, estimated_cost_usd: reestimated };
 }
 
+export function isAssetJobActive(jobId: string): boolean {
+  return activeJobControllers.has(jobId);
+}
+
 export function reconcileAssetJob(db: CatalogDb, jobId: string, tenantDir?: string): AssetJobRecord {
   const job = db.getAssetJob(jobId);
   if (!job) throw new AssetJobError("JOB_NOT_FOUND", `找不到 asset job id=${jobId}`, 404);
-  if (job.status !== "generating") return job;
+  const reconcileGenerating =
+    job.status === "generating" ||
+    (job.status === "needs_reconcile" && job.reconcile_from_status === "generating");
+  if (!reconcileGenerating) return job;
+  const fromStatuses: Array<"generating" | "needs_reconcile"> =
+    job.status === "generating" ? ["generating"] : ["needs_reconcile"];
   let files = job.staging_files;
   let manifest = job.staging_manifest;
   if (files.length === 0 && tenantDir && job.staging_dir) {
@@ -1685,22 +1721,59 @@ export function reconcileAssetJob(db: CatalogDb, jobId: string, tenantDir?: stri
   }
   if (files.length > 0) {
     const generated =
-      db.transitionAssetJob(jobId, ["generating"], "generated", {
+      db.transitionAssetJob(jobId, fromStatuses, "generated", {
         staging_files: files,
         staging_manifest: manifest,
+        reconcile_from_status: null,
+        error_code: null,
+        error_message: null,
       }) ?? db.getAssetJob(jobId)!;
     syncWaitingJobTaskForAssetJob(db, generated);
     return generated;
   }
   const failed =
-    db.transitionAssetJob(jobId, ["generating"], "failed", {
+    db.transitionAssetJob(jobId, fromStatuses, "failed", {
       error_code: "ORPHAN_RECONCILED",
       error_message: "generating 中斷且無 staging 輸出；未重複呼叫付費 adapter",
       actual_cost_unknown: 1,
       finished_at: nowIso(),
+      reconcile_from_status: null,
     }) ?? db.getAssetJob(jobId)!;
   syncWaitingJobTaskForAssetJob(db, failed);
   return failed;
+}
+
+export function reconcileAssetJobWithGuards(input: {
+  db: CatalogDb;
+  jobId: string;
+  tenantDir: string;
+  force?: boolean;
+}): AssetJobRecord {
+  const job = input.db.getAssetJob(input.jobId);
+  if (!job) throw new AssetJobError("JOB_NOT_FOUND", `找不到 asset job id=${input.jobId}`, 404);
+  if (isAssetJobActive(input.jobId)) {
+    throw new AssetJobError("JOB_IN_PROGRESS", "asset job 正在本 process 執行中，不得對帳。", 409);
+  }
+  if (job.status === "generating" && input.force !== true) {
+    throw new AssetJobError(
+      "JOB_MAY_BE_ACTIVE",
+      "asset job 仍在 generating；若確定沒有其他 process 在執行，請帶 force=true 再對帳。",
+      409,
+    );
+  }
+  const tenantsRoot = tenantsRootForTenantDir(input.tenantDir);
+  try {
+    return withDeploymentLock(
+      tenantsRoot,
+      () => {
+        assertAssetJobMutationAllowed(input.tenantDir);
+        return reconcileAssetJob(input.db, input.jobId, input.tenantDir);
+      },
+      { waitMs: 10_000 },
+    );
+  } catch (error) {
+    assetLockBusy(error);
+  }
 }
 
 

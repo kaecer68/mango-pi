@@ -10,6 +10,7 @@ import {
   reconcileAndListQueuedA2ATasksForWorker,
   runA2ATaskOnce,
 } from "../ui/api/a2a-worker-runtime";
+import { runAssetProposalJobById } from "../ui/api/harness-v2-routes";
 import { runBotProjectionSeed } from "../core/runtime/bot-projection";
 import type { RenderAdapter, RenderCapabilities, RenderRequest, RenderResult } from "../adapters/base";
 import {
@@ -649,7 +650,10 @@ describe("A2A asset proposal executor / waiting_job", { timeout: 150000 }, () =>
     const app = makeApp(f);
     const { taskId, recipientProposalId } = await prepareRecipientWaitingApproval(f, app, {
       kind: "update_asset_metadata",
-      payload: { note: "暖色主視覺", labels: ["warm", "hero"] },
+      payload: {
+        note: "暖色主視覺 <b>hero</b>",
+        labels: ["warm", "<script>x</script>"],
+      },
     });
     const { res, body } = await applyRecipient(app, recipientProposalId);
     expect(res.status, JSON.stringify(body)).toBe(200);
@@ -660,8 +664,8 @@ describe("A2A asset proposal executor / waiting_job", { timeout: 150000 }, () =>
       expect(task.pending_job_id).toBeNull();
       expect(task.error_code).toBeNull();
       const asset = db.getAssetById(f.asset.id)!;
-      expect(asset.human_notes).toBe("暖色主視覺");
-      expect(asset.vlm_tags).toEqual(["warm", "hero"]);
+      expect(asset.human_notes).toBe("暖色主視覺 ‹b›hero‹/b›");
+      expect(asset.vlm_tags).toEqual(["warm", "‹script›x‹/script›"]);
       expect(db.listAssetVersions(f.asset.id)).toHaveLength(1);
       const jobs = db.db
         .prepare("SELECT * FROM asset_jobs WHERE a2a_task_id = ?")
@@ -794,6 +798,19 @@ describe("A2A asset proposal executor / waiting_job", { timeout: 150000 }, () =>
     } finally {
       db.close();
     }
+    // N1：resume 不得繞過 server 1 USD 上限。
+    const tooHighRes = await app.request(`/api/harness/v2/assets/jobs/${jobId}/resume`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        tenant: "demo-tenant",
+        confirmed: true,
+        reconfirmedCostLimitUsd: 50,
+      }),
+    });
+    const tooHighBody = await json(tooHighRes);
+    expect(tooHighRes.status, JSON.stringify(tooHighBody)).toBe(400);
+    expect(tooHighBody.code).toBe("ASSET_COST_CAP_EXCEEDS_SERVER_MAX");
     // H2/H3：operator resume 以目前 route＋明確重確認成本上限恢復 job，並回復 task waiting_job 後完成。
     const resumeRes = await app.request(`/api/harness/v2/assets/jobs/${jobId}/resume`, {
       method: "POST",
@@ -1017,8 +1034,10 @@ describe("A2A asset proposal executor / waiting_job", { timeout: 150000 }, () =>
         .get(taskId) as Record<string, unknown>;
       jobId = String(job.id);
       db0.db
-        .prepare("UPDATE asset_jobs SET status = 'generated', error_code = NULL WHERE id = ?")
-        .run(jobId);
+        .prepare(
+          "UPDATE asset_jobs SET status = 'generated', error_code = NULL, updated_at = ? WHERE id = ?",
+        )
+        .run("2000-01-01T00:00:00.000Z", jobId);
       db0.db
         .prepare("UPDATE a2a_tasks SET expires_at = ? WHERE task_id = ? AND tenant_id = ?")
         .run("2000-01-01T00:00:00.000Z", taskId, "demo-tenant");
@@ -1040,6 +1059,125 @@ describe("A2A asset proposal executor / waiting_job", { timeout: 150000 }, () =>
       expect(f.adapter.calls).toBe(0);
     } finally {
       db.close();
+    }
+  });
+
+  it("worker recovery scan 接手 direct（非 A2A）proposal planned job", async () => {
+    const f = setup();
+    const app = makeApp(f, {
+      assetJobAutoSchedule: false,
+      harnessResponder: async () => ({
+        reply: "已提出資產修改",
+        usage: { input_tokens: 10, output_tokens: 20, estimated_usd: 0.01 },
+        proposal: {
+          kind: "revise_asset",
+          payload: { instructions: "把主視覺調成暖色調", width: 512, height: 512 },
+        },
+      }),
+    });
+    const chat = await assetsChat(app, f);
+    expect(chat.status, JSON.stringify(chat.body)).toBe(200);
+    const proposalId = chat.body.proposal.proposalId as string;
+    const confirmRes = await app.request(
+      proposalUrl("role:art-director", proposalId, "confirm"),
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tenant: "demo-tenant", confirmed_by: "owner-1" }),
+      },
+    );
+    expect(confirmRes.status).toBe(200);
+    const applyRes = await app.request(proposalUrl("role:art-director", proposalId, "apply"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", operator: "owner-1" }),
+    });
+    expect(applyRes.status).toBe(200);
+    const db0 = CatalogDb.open(f.tenantDir);
+    let jobId = "";
+    try {
+      const job = db0.db
+        .prepare("SELECT id FROM asset_jobs WHERE proposal_id = ?")
+        .get(proposalId) as { id?: unknown };
+      jobId = String(job.id ?? "");
+      expect(jobId).toBeTruthy();
+    } finally {
+      db0.close();
+    }
+    reconcileAndListQueuedA2ATasksForWorker(workerDeps(f));
+    expect(await waitForAssetJobTerminal(f.tenantDir, jobId, 5000)).toBe("committed");
+    expect(f.adapter.calls).toBe(1);
+  });
+
+  it("reconcile route 可回收 needs_reconcile(from generating) 的 staged paid output", async () => {
+    const f = setup();
+    const app = makeApp(f, { assetJobAutoSchedule: false });
+    const { taskId, recipientProposalId, deps } = await prepareRecipientWaitingApproval(f, app);
+    const { res, body } = await applyRecipient(app, recipientProposalId);
+    expect(res.status, JSON.stringify(body)).toBe(200);
+    const db0 = CatalogDb.open(f.tenantDir);
+    let jobId = "";
+    try {
+      const job = db0.db
+        .prepare("SELECT id FROM asset_jobs WHERE a2a_task_id = ?")
+        .get(taskId) as Record<string, unknown>;
+      jobId = String(job.id);
+      const stagingRel = `assets/staging/${jobId}/attempt-paid`;
+      const stagingAbs = path.join(f.tenantDir, stagingRel);
+      fs.mkdirSync(stagingAbs, { recursive: true });
+      fs.writeFileSync(path.join(stagingAbs, "variant_1.png"), Buffer.from("STAGED-PAID-BYTES"));
+      db0.db
+        .prepare(
+          `UPDATE asset_jobs
+           SET status = 'needs_reconcile', reconcile_from_status = 'generating',
+               staging_dir = ?, staging_files_json = '[]', staging_manifest_json = '[]',
+               error_code = 'CUTOVER_LOCK_BUSY', updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(stagingRel, "2000-01-01T00:00:00.000Z", jobId);
+      db0.db
+        .prepare(
+          `UPDATE a2a_tasks
+           SET status = 'needs_reconcile', error_code = 'CUTOVER_LOCK_BUSY', pending_job_id = ?
+           WHERE task_id = ? AND tenant_id = ?`,
+        )
+        .run(jobId, taskId, "demo-tenant");
+    } finally {
+      db0.close();
+    }
+    const recRes = await app.request(`/api/harness/v2/assets/jobs/${jobId}/reconcile`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant" }),
+    });
+    const recBody = await json(recRes);
+    expect(recRes.status, JSON.stringify(recBody)).toBe(200);
+    expect(recBody.job?.status).toBe("generated");
+    const db1 = CatalogDb.open(f.tenantDir);
+    try {
+      const task = getA2ATaskById(db1.db, { taskId, tenantId: "demo-tenant" })!;
+      expect(task.status).toBe("waiting_job");
+      expect(task.pending_job_id).toBe(jobId);
+    } finally {
+      db1.close();
+    }
+    await runAssetProposalJobById(deps, "demo-tenant", jobId);
+    expect(await waitForTaskTerminal(f.tenantDir, taskId, 5000)).toBe("completed");
+    const db2 = CatalogDb.open(f.tenantDir);
+    try {
+      const job = db2.getAssetJob(jobId)!;
+      expect(job.status).toBe("committed");
+      expect(f.adapter.calls).toBe(0);
+      const versions = db2.listAssetVersions(f.asset.id);
+      expect(versions.length).toBeGreaterThanOrEqual(2);
+      expect(
+        versions.some((v) => {
+          const p = path.join(f.tenantDir, v.file_path);
+          return fs.existsSync(p) && fs.readFileSync(p).toString() === "STAGED-PAID-BYTES";
+        }),
+      ).toBe(true);
+    } finally {
+      db2.close();
     }
   });
 });
