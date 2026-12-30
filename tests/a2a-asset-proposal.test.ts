@@ -1,0 +1,861 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { createUiApp } from "../ui/server";
+import { CatalogDb } from "../core/db/catalog-db";
+import { getBotProposalById } from "../core/db/bot-db";
+import { getA2ATaskById, listA2ATasks } from "../core/db/a2a-db";
+import {
+  reconcileAndListQueuedA2ATasksForWorker,
+  runA2ATaskOnce,
+} from "../ui/api/a2a-worker-runtime";
+import { runBotProjectionSeed } from "../core/runtime/bot-projection";
+import type { RenderAdapter, RenderCapabilities, RenderRequest, RenderResult } from "../adapters/base";
+import {
+  json,
+  makeTempConfig,
+  makeTempRegistryCopy,
+  makeTempTenants,
+  writeTenantBotOverride,
+  writeTenantRoleOverride,
+} from "./helpers/bot-test-utils";
+import { createCampaignStub } from "./helpers/bot-test-utils";
+
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  for (const fn of cleanups.splice(0)) fn();
+});
+
+class TestAssetAdapter implements RenderAdapter {
+  readonly name = "image-test";
+  readonly capabilities: RenderCapabilities = {
+    mediaTypes: ["image/png"],
+    strategies: ["direct_image"],
+    operations: ["text_to_image", "image_edit", "variant"],
+    supportsAbortSignal: true,
+    supportsIdempotency: false,
+  };
+  calls = 0;
+  readonly bytes = Buffer.from("A2A-REVISED-ASSET-BYTES");
+  healthCheck() {
+    return { ok: true };
+  }
+  estimateCost() {
+    return 0.02;
+  }
+  async execute(req: RenderRequest): Promise<RenderResult> {
+    this.calls += 1;
+    fs.mkdirSync(req.outputDir, { recursive: true });
+    const out = path.join(req.outputDir, req.outputFileName);
+    fs.writeFileSync(out, this.bytes);
+    return {
+      adapter: this.name,
+      mediaUnits: 1,
+      estimatedCostUsd: 0.02,
+      outputFiles: [{ path: out, width: req.width, height: req.height, mimeType: "image/png" }],
+    };
+  }
+}
+
+function setup() {
+  const registryDir = makeTempRegistryCopy(cleanups);
+  const tenants = makeTempTenants(cleanups);
+  const tenantsRoot = tenants.tenantsRoot;
+  const tenantDir = path.join(tenantsRoot, "demo-tenant");
+  const campaignId = "camp-test";
+  createCampaignStub(tenantsRoot, "demo-tenant", "nordic-roast", campaignId);
+  const adapter = new TestAssetAdapter();
+
+  const configPath = makeTempConfig(cleanups, {
+    models: ["m-chat", "m-exec", "m-review"],
+    assistant_model: { provider: "custom-openai", model: "m-chat" },
+  });
+  const credentialsPath = path.join(tenants.tempRoot, "credentials.yaml");
+  fs.writeFileSync(
+    credentialsPath,
+    [
+      "version: 1",
+      "providers:",
+      "  custom-openai:",
+      "    api_key: sk-test-not-a-real-key",
+      '    updated_at: "2026-12-27T00:00:00.000Z"',
+      "",
+    ].join("\n"),
+    { mode: 0o600 },
+  );
+  writeTenantBotOverride(tenantsRoot, "demo-tenant", "orchestrator", [
+    "model_binding:",
+    "  provider: custom-openai",
+    "  model: m-chat",
+    "  thinking: off",
+  ]);
+  writeTenantRoleOverride(tenantsRoot, "demo-tenant", "art-director", {
+    provider: "custom-openai",
+    model: "m-chat",
+    thinking: "off",
+  });
+
+  const assetDir = path.join(tenantDir, "assets");
+  fs.mkdirSync(assetDir, { recursive: true });
+  const originalBytes = Buffer.from("ORIGINAL-ASSET-BYTES");
+  const originalSha = crypto.createHash("sha256").update(originalBytes).digest("hex");
+  fs.writeFileSync(path.join(assetDir, "original.png"), originalBytes);
+  const db = CatalogDb.open(tenantDir);
+  let asset: ReturnType<CatalogDb["insertAsset"]>;
+  let version: ReturnType<CatalogDb["getCurrentAssetVersion"]>;
+  try {
+    asset = db.insertAsset({
+      sha256: originalSha,
+      tenant_id: "demo-tenant",
+      brand_id: "nordic-roast",
+      campaign_id: campaignId,
+      file_path: "assets/original.png",
+      media_type: "image/png",
+      asset_type: "poster",
+      aspect_ratio: "1:1",
+      width: 512,
+      height: 512,
+      status: "approved",
+      license_type: "owned",
+      commercial_cleared: true,
+      lineage_json: JSON.stringify({ role_id: "art-director" }),
+      created_at: "2026-12-25T00:00:00.000Z",
+    });
+    version = db.getCurrentAssetVersion(asset.id);
+  } finally {
+    db.close();
+  }
+  const seed = runBotProjectionSeed({ registryDir, tenantsRoot, configPath });
+  expect(seed.verified).toBe(true);
+  return {
+    registryDir,
+    tenantsRoot,
+    tenantDir,
+    configPath,
+    credentialsPath,
+    adapter,
+    asset,
+    version: version!,
+    campaignId,
+  };
+}
+
+function makeApp(
+  f: ReturnType<typeof setup>,
+  options: { harnessResponder?: any; assetJobQa?: any } = {},
+) {
+  return createUiApp({
+    tenantsRoot: f.tenantsRoot,
+    registryDir: f.registryDir,
+    configPath: f.configPath,
+    credentialsPath: f.credentialsPath,
+    providerCenterEnv: {},
+    serveSpa: false,
+    botRouterEnabled: true,
+    a2aEnabled: true,
+    assetImageAdapter: f.adapter,
+    assetJobQa: options.assetJobQa ?? (() => ({ verdict: "pass", summary: "ok" })),
+    harnessResponder:
+      options.harnessResponder ??
+      ((async () => ({
+      reply: "已準備分派資產修改",
+      proposal: {
+        kind: "dispatch_a2a_task",
+        title: "分派資產修改",
+        payload: {
+          to_bot_id: "role:art-director",
+          source_scope: {
+            tenant: "demo-tenant",
+            page: "/assets",
+            brand: "nordic-roast",
+            campaignId: f.campaignId,
+            roleId: "art-director",
+            mode: "collab",
+            assetId: String(f.asset.id),
+          },
+          write_target: {
+            tenantId: "demo-tenant",
+            brandId: "nordic-roast",
+            campaignId: f.campaignId,
+          },
+          handoff_brief: "請把主視覺調成暖色調",
+          requested_tools: [],
+          requested_proposal_kinds: [
+            "revise_asset",
+            "regenerate_asset",
+            "create_asset_variant",
+            "update_asset_metadata",
+          ],
+          output_contract: { kind: "proposal", max_items: 1 },
+          artifact_grants: [],
+          purpose: "execute",
+          budget: { max_cost_usd: 1, max_calls: 1 },
+          ttl_sec: 3600,
+          parent_task_id: null,
+          expected_sha256: null,
+        },
+      },
+    })) as any),
+  });
+}
+
+async function issueDispatch(app: ReturnType<typeof createUiApp>): Promise<string> {
+  const ctxRes = await app.request(
+    `/api/harness/v2/bot/context?${new URLSearchParams({
+      tenant: "demo-tenant",
+      brand: "nordic-roast",
+      page: "/home",
+      mode: "collab",
+      botId: "orchestrator",
+    }).toString()}`,
+  );
+  const ctx = await json(ctxRes);
+  expect(ctxRes.status).toBe(200);
+  const chatRes = await app.request("/api/harness/v2/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      scopeVersion: 2,
+      tenant: "demo-tenant",
+      brand: "nordic-roast",
+      page: "/home",
+      mode: "collab",
+      message: "請角色執行資產修改",
+      history: [],
+      botId: "orchestrator",
+      sourceScope: ctx.scope,
+      contextKey: ctx.contextKey,
+    }),
+  });
+  const chat = await json(chatRes);
+  if (chatRes.status !== 200) throw new Error(`chat status ${chatRes.status}: ${JSON.stringify(chat)}`);
+  if (!chat.proposal) throw new Error(`no proposal: ${JSON.stringify(chat)}`);
+  return chat.proposal.proposalId as string;
+}
+
+function proposalUrl(botId: string, proposalId: string, action: "confirm" | "apply"): string {
+  return `/api/bots/${encodeURIComponent(botId)}/proposals/${encodeURIComponent(proposalId)}/${action}`;
+}
+
+async function waitForTaskTerminal(tenantDir: string, taskId: string, ms = 5000): Promise<string> {
+  const start = Date.now();
+  while (Date.now() - start < ms) {
+    const db = CatalogDb.open(tenantDir);
+    try {
+      const task = getA2ATaskById(db.db, { taskId, tenantId: "demo-tenant" });
+      if (task && ["completed", "failed", "needs_reconcile", "stale", "cancelled"].includes(task.status)) {
+        return task.status;
+      }
+    } finally {
+      db.close();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  const db = CatalogDb.open(tenantDir);
+  try {
+    return getA2ATaskById(db.db, { taskId, tenantId: "demo-tenant" })?.status ?? "missing";
+  } finally {
+    db.close();
+  }
+}
+
+
+function workerDeps(
+  f: ReturnType<typeof setup>,
+  overrides: Record<string, unknown> = {},
+) {
+  return {
+    tenantsRoot: f.tenantsRoot,
+    registryDir: f.registryDir,
+    configPath: f.configPath,
+    credentialsPath: f.credentialsPath,
+    providerCenterEnv: {},
+    botRouterEnabled: true,
+    a2aEnabled: true,
+    assetImageAdapter: f.adapter,
+    assetJobQa: () => ({ verdict: "pass", summary: "ok" }),
+    ...overrides,
+  } as any;
+}
+
+async function prepareRecipientWaitingApproval(
+  f: ReturnType<typeof setup>,
+  app: ReturnType<typeof createUiApp>,
+  opts: {
+    kind?: string;
+    payload?: Record<string, unknown>;
+    depsOverrides?: Record<string, unknown>;
+  } = {},
+): Promise<{ taskId: string; recipientProposalId: string; deps: any }> {
+  const dispatchId = await issueDispatch(app);
+  const dc = await app.request(proposalUrl("orchestrator", dispatchId, "confirm"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ tenant: "demo-tenant", confirmed_by: "owner-1" }),
+  });
+  expect(dc.status).toBe(200);
+  const da = await app.request(proposalUrl("orchestrator", dispatchId, "apply"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ tenant: "demo-tenant", operator: "owner-1" }),
+  });
+  expect(da.status).toBe(200);
+  const db0 = CatalogDb.open(f.tenantDir);
+  let taskId = "";
+  try {
+    taskId = listA2ATasks(db0.db, { tenantId: "demo-tenant" })[0]!.task_id;
+  } finally {
+    db0.close();
+  }
+  const deps = workerDeps(f, opts.depsOverrides);
+  const worker = await runA2ATaskOnce(deps, {
+    tenantId: "demo-tenant",
+    taskId,
+    responder: async () => ({
+      text: "已提出資產修改建議",
+      usage: { input_tokens: 10, output_tokens: 20, estimated_usd: 0.01 },
+      proposal: {
+        kind: opts.kind ?? "revise_asset",
+        payload: opts.payload ?? {
+          instructions: "把主視覺背景調成暖色調",
+          width: 512,
+          height: 512,
+        },
+      },
+    }),
+  });
+  if (worker.outcome !== "waiting_approval") throw new Error(JSON.stringify(worker));
+  expect(worker.outcome).toBe("waiting_approval");
+  const db1 = CatalogDb.open(f.tenantDir);
+  let recipientProposalId = "";
+  try {
+    const task = getA2ATaskById(db1.db, { taskId, tenantId: "demo-tenant" });
+    recipientProposalId = task!.pending_proposal_id!;
+  } finally {
+    db1.close();
+  }
+  const confirm = await app.request(
+    proposalUrl("role:art-director", recipientProposalId, "confirm"),
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", confirmed_by: "owner-1" }),
+    },
+  );
+  const confirmBody = await json(confirm);
+  expect(confirm.status, JSON.stringify(confirmBody)).toBe(200);
+  return { taskId, recipientProposalId, deps };
+}
+
+async function applyRecipient(
+  app: ReturnType<typeof createUiApp>,
+  recipientProposalId: string,
+): Promise<{ res: Response; body: any }> {
+  const res = await app.request(
+    proposalUrl("role:art-director", recipientProposalId, "apply"),
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", operator: "owner-1" }),
+    },
+  );
+  return { res, body: await json(res) };
+}
+
+function assetsQuery(f: ReturnType<typeof setup>, botId = "role:art-director"): string {
+  return new URLSearchParams({
+    tenant: "demo-tenant",
+    brand: "nordic-roast",
+    page: "/assets",
+    campaignId: "camp-test",
+    roleIntent: "art-director",
+    mode: "collab",
+    assetId: String(f.asset.id),
+    writeTargetTenant: "demo-tenant",
+    writeTargetBrand: "nordic-roast",
+    writeTargetCampaignId: "camp-test",
+    botId,
+  }).toString();
+}
+
+async function assetsChat(
+  app: ReturnType<typeof createUiApp>,
+  f: ReturnType<typeof setup>,
+): Promise<{ status: number; body: any }> {
+  const ctxRes = await app.request(`/api/harness/v2/bot/context?${assetsQuery(f)}`);
+  const ctx = await json(ctxRes);
+  expect(ctxRes.status, JSON.stringify(ctx)).toBe(200);
+  const chatRes = await app.request("/api/harness/v2/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      scopeVersion: 2,
+      tenant: "demo-tenant",
+      brand: "nordic-roast",
+      page: "/assets",
+      campaignId: "camp-test",
+      roleIntent: "art-director",
+      mode: "collab",
+      assetId: String(f.asset.id),
+      writeTarget: {
+        tenantId: "demo-tenant",
+        brandId: "nordic-roast",
+        campaignId: "camp-test",
+      },
+      message: "請修改主視覺",
+      history: [],
+      botId: "role:art-director",
+      sourceScope: ctx.scope,
+      contextKey: ctx.contextKey,
+    }),
+  });
+  return { status: chatRes.status, body: await json(chatRes) };
+}
+
+describe("A2A asset proposal executor / waiting_job", () => {
+  it("recipient bot 提出 revise_asset → confirm → apply → waiting_job → job committed → task completed", async () => {
+    const f = setup();
+    const app = makeApp(f);
+    const dispatchId = await issueDispatch(app);
+    const dConfirm = await app.request(proposalUrl("orchestrator", dispatchId, "confirm"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", confirmed_by: "owner-1" }),
+    });
+    expect(dConfirm.status).toBe(200);
+    const dApply = await app.request(proposalUrl("orchestrator", dispatchId, "apply"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", operator: "owner-1" }),
+    });
+    expect(dApply.status).toBe(200);
+
+    const db0 = CatalogDb.open(f.tenantDir);
+    let taskId = "";
+    try {
+      const tasks = listA2ATasks(db0.db, { tenantId: "demo-tenant" });
+      expect(tasks).toHaveLength(1);
+      taskId = tasks[0]!.task_id;
+    } finally {
+      db0.close();
+    }
+
+    const deps = {
+      tenantsRoot: f.tenantsRoot,
+      registryDir: f.registryDir,
+      configPath: f.configPath,
+      credentialsPath: f.credentialsPath,
+      providerCenterEnv: {},
+      botRouterEnabled: true,
+      a2aEnabled: true,
+      assetImageAdapter: f.adapter,
+      assetJobQa: () => ({ verdict: "pass", summary: "ok" }),
+    } as any;
+    const worker = await runA2ATaskOnce(deps, {
+      tenantId: "demo-tenant",
+      taskId,
+      responder: async () => ({
+        text: "已提出資產修改建議",
+        usage: { input_tokens: 10, output_tokens: 20, estimated_usd: 0.01 },
+        proposal: {
+          kind: "revise_asset",
+          payload: {
+            instructions: "把主視覺背景調成暖色調",
+            width: 512,
+            height: 512,
+          },
+        },
+      }),
+    });
+    if (worker.outcome !== "waiting_approval") throw new Error(JSON.stringify(worker));
+    expect(worker.outcome).toBe("waiting_approval");
+
+    const db1 = CatalogDb.open(f.tenantDir);
+    let recipientProposalId = "";
+    try {
+      const task = getA2ATaskById(db1.db, { taskId, tenantId: "demo-tenant" });
+      expect(task?.pending_proposal_id).toBeTruthy();
+      recipientProposalId = task!.pending_proposal_id!;
+      const row = getBotProposalById(db1.db, recipientProposalId);
+      expect(row?.kind).toBe("revise_asset");
+      expect(row?.target_json).toContain("asset_action");
+    } finally {
+      db1.close();
+    }
+
+    const confirmRes = await app.request(
+      proposalUrl("role:art-director", recipientProposalId, "confirm"),
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tenant: "demo-tenant", confirmed_by: "owner-1" }),
+      },
+    );
+    const confirmBody = await json(confirmRes);
+    expect(confirmRes.status, JSON.stringify(confirmBody)).toBe(200);
+    const applyRes = await app.request(
+      proposalUrl("role:art-director", recipientProposalId, "apply"),
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tenant: "demo-tenant", operator: "owner-1" }),
+      },
+    );
+    const applyBody = await json(applyRes);
+    expect(applyRes.status, JSON.stringify(applyBody)).toBe(200);
+    expect(applyBody.applied).toBe(true);
+
+    const db2 = CatalogDb.open(f.tenantDir);
+    try {
+      const waiting = getA2ATaskById(db2.db, { taskId, tenantId: "demo-tenant" })!;
+      expect(waiting.status).toBe("waiting_job");
+      expect(waiting.pending_job_id).toBeTruthy();
+    } finally {
+      db2.close();
+    }
+
+    const finalStatus = await waitForTaskTerminal(f.tenantDir, taskId, 5000);
+    expect(finalStatus).toBe("completed");
+    const db3 = CatalogDb.open(f.tenantDir);
+    try {
+      const task = getA2ATaskById(db3.db, { taskId, tenantId: "demo-tenant" })!;
+      expect(task.pending_job_id).toBeNull();
+      expect(task.error_code).toBeNull();
+      const versions = db3.listAssetVersions(f.asset.id);
+      expect(versions.length).toBeGreaterThanOrEqual(2);
+      expect(versions.some((v) => v.operation === "revise_asset" || v.operation === "image_edit")).toBe(true);
+      const jobs = db3.db
+        .prepare("SELECT * FROM asset_jobs WHERE a2a_task_id = ?")
+        .all(taskId) as Array<Record<string, unknown>>;
+      expect(jobs).toHaveLength(1);
+      expect(jobs[0]!.status).toBe("committed");
+      expect(jobs[0]!.proposal_id).toBe(recipientProposalId);
+      expect(f.adapter.calls).toBe(1);
+    } finally {
+      db3.close();
+    }
+  });
+
+  it("direct role bot chat on /assets 提出 revise_asset → confirm → apply → durable job committed", async () => {
+    const f = setup();
+    const app = makeApp(f, {
+      harnessResponder: async () => ({
+        reply: "已提出資產修改",
+        usage: { input_tokens: 10, output_tokens: 20, estimated_usd: 0.01 },
+        proposal: {
+          kind: "revise_asset",
+          payload: { instructions: "把主視覺調成暖色調", width: 512, height: 512 },
+        },
+      }),
+    });
+    const chat = await assetsChat(app, f);
+    expect(chat.status, JSON.stringify(chat.body)).toBe(200);
+    expect(chat.body.proposal?.kind).toBe("revise_asset");
+    expect(chat.body.proposal?.target?.kind).toBe("asset_action");
+    expect(String(chat.body.proposal?.payload?.asset_id)).toBe(String(f.asset.id));
+    expect(chat.body.proposal?.payload?.version_id).toBe(f.version.version_id);
+    expect(chat.body.proposal?.payload?.expected_sha256).toBe(f.version.sha256);
+    const proposalId = chat.body.proposal.proposalId as string;
+
+    const confirmRes = await app.request(
+      proposalUrl("role:art-director", proposalId, "confirm"),
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tenant: "demo-tenant", confirmed_by: "owner-1" }),
+      },
+    );
+    const confirmBody = await json(confirmRes);
+    expect(confirmRes.status, JSON.stringify(confirmBody)).toBe(200);
+    const applyRes = await app.request(proposalUrl("role:art-director", proposalId, "apply"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", operator: "owner-1" }),
+    });
+    const applyBody = await json(applyRes);
+    expect(applyRes.status, JSON.stringify(applyBody)).toBe(200);
+    expect(applyBody.applied).toBe(true);
+
+    const db = CatalogDb.open(f.tenantDir);
+    try {
+      expect(db.listAssetVersions(f.asset.id).length).toBeGreaterThanOrEqual(2);
+      const jobs = db.db
+        .prepare("SELECT * FROM asset_jobs WHERE proposal_id = ?")
+        .all(proposalId) as Array<Record<string, unknown>>;
+      expect(jobs).toHaveLength(1);
+      expect(jobs[0]!.status).toBe("committed");
+      expect(jobs[0]!.a2a_task_id).toBeNull();
+      expect(listA2ATasks(db.db, { tenantId: "demo-tenant" })).toHaveLength(0);
+      expect(f.adapter.calls).toBe(1);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("recipient bot 提出 update_asset_metadata → confirm → apply 只更新白名單欄位且不呼叫 adapter", async () => {
+    const f = setup();
+    const app = makeApp(f);
+    const { taskId, recipientProposalId } = await prepareRecipientWaitingApproval(f, app, {
+      kind: "update_asset_metadata",
+      payload: { note: "暖色主視覺", labels: ["warm", "hero"] },
+    });
+    const { res, body } = await applyRecipient(app, recipientProposalId);
+    expect(res.status, JSON.stringify(body)).toBe(200);
+    expect(await waitForTaskTerminal(f.tenantDir, taskId, 5000)).toBe("completed");
+    const db = CatalogDb.open(f.tenantDir);
+    try {
+      const task = getA2ATaskById(db.db, { taskId, tenantId: "demo-tenant" })!;
+      expect(task.pending_job_id).toBeNull();
+      expect(task.error_code).toBeNull();
+      const asset = db.getAssetById(f.asset.id)!;
+      expect(asset.human_notes).toBe("暖色主視覺");
+      expect(asset.vlm_tags).toEqual(["warm", "hero"]);
+      expect(db.listAssetVersions(f.asset.id)).toHaveLength(1);
+      const jobs = db.db
+        .prepare("SELECT * FROM asset_jobs WHERE a2a_task_id = ?")
+        .all(taskId) as Array<Record<string, unknown>>;
+      expect(jobs).toHaveLength(0);
+      expect(f.adapter.calls).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("update_asset_metadata 非法 links 欄位被拒，不核發提案", async () => {
+    const f = setup();
+    const app = makeApp(f, {
+      harnessResponder: async () => ({
+        reply: "已提出 metadata 修改",
+        proposal: {
+          kind: "update_asset_metadata",
+          payload: { links: ["https://example.invalid/a"] },
+        },
+      }),
+    });
+    const chat = await assetsChat(app, f);
+    expect(chat.status, JSON.stringify(chat.body)).toBe(200);
+    expect(chat.body.proposal).toBeUndefined();
+    expect(String(chat.body.reply)).toContain("links");
+    expect(f.adapter.calls).toBe(0);
+    const db = CatalogDb.open(f.tenantDir);
+    try {
+      expect(db.listAssetVersions(f.asset.id)).toHaveLength(1);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("adapter 缺 image_edit → revise_asset 不在 route，chat 不核發 asset proposal", async () => {
+    const f = setup();
+    f.adapter.capabilities.operations = ["text_to_image", "variant"];
+    const app = makeApp(f, {
+      harnessResponder: async () => ({
+        reply: "已提出修改",
+        proposal: {
+          kind: "revise_asset",
+          payload: { instructions: "把主視覺調成暖色調", width: 512, height: 512 },
+        },
+      }),
+    });
+    const ctxRes = await app.request(`/api/harness/v2/bot/context?${assetsQuery(f)}`);
+    const ctx = await json(ctxRes);
+    expect(ctxRes.status, JSON.stringify(ctx)).toBe(200);
+    expect(ctx.resolved_route.proposal_kinds).not.toContain("revise_asset");
+    expect(ctx.resolved_route.denied.some((item: any) => item.reason === "adapter_missing:image_edit")).toBe(true);
+    const chat = await assetsChat(app, f);
+    expect(chat.status, JSON.stringify(chat.body)).toBe(200);
+    expect(chat.body.proposal).toBeUndefined();
+    expect(String(chat.body.reply)).toContain("超出此 route 能力");
+    expect(f.adapter.calls).toBe(0);
+  });
+
+  it("A2A waiting_job 後 task snapshot 漂移：job needs_reconcile、task stale、零 adapter 呼叫", async () => {
+    const f = setup();
+    const app = makeApp(f);
+    const { taskId, recipientProposalId } = await prepareRecipientWaitingApproval(f, app);
+    const applyRes = await app.request(
+      proposalUrl("role:art-director", recipientProposalId, "apply"),
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tenant: "demo-tenant", operator: "owner-1" }),
+      },
+    );
+    const db0 = CatalogDb.open(f.tenantDir);
+    try {
+      db0.db
+        .prepare("UPDATE a2a_tasks SET confirmed_by = ? WHERE task_id = ? AND tenant_id = ?")
+        .run("owner-2", taskId, "demo-tenant");
+    } finally {
+      db0.close();
+    }
+    const applyBody = await json(applyRes);
+    expect(applyRes.status, JSON.stringify(applyBody)).toBe(200);
+    const status = await waitForTaskTerminal(f.tenantDir, taskId, 5000);
+    expect(status).toBe("stale");
+    const db = CatalogDb.open(f.tenantDir);
+    try {
+      const task = getA2ATaskById(db.db, { taskId, tenantId: "demo-tenant" })!;
+      expect(task.error_code).toBe("A2A_TASK_STALE");
+      const job = db.db
+        .prepare("SELECT * FROM asset_jobs WHERE a2a_task_id = ?")
+        .get(taskId) as Record<string, unknown>;
+      expect(job.status).toBe("needs_reconcile");
+      expect(job.error_code).toBe("A2A_TASK_STALE");
+      expect(db.listAssetVersions(f.asset.id)).toHaveLength(1);
+      expect(f.adapter.calls).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("成本超過 payload 上限：A2A job needs_reconcile／task needs_reconcile，零 adapter 呼叫", async () => {
+    const f = setup();
+    const app = makeApp(f);
+    const { taskId, recipientProposalId } = await prepareRecipientWaitingApproval(f, app, {
+      payload: {
+        instructions: "把主視覺調成暖色調",
+        width: 512,
+        height: 512,
+        cost_cap_usd: 0.001,
+      },
+    });
+    const { res, body } = await applyRecipient(app, recipientProposalId);
+    expect(res.status, JSON.stringify(body)).toBe(200);
+    const status = await waitForTaskTerminal(f.tenantDir, taskId, 5000);
+    expect(status).toBe("needs_reconcile");
+    const db = CatalogDb.open(f.tenantDir);
+    try {
+      const task = getA2ATaskById(db.db, { taskId, tenantId: "demo-tenant" })!;
+      expect(task.error_code).toBe("RECONFIRMATION_REQUIRED");
+      const job = db.db
+        .prepare("SELECT * FROM asset_jobs WHERE a2a_task_id = ?")
+        .get(taskId) as Record<string, unknown>;
+      expect(job.status).toBe("needs_reconcile");
+      expect(job.error_code).toBe("RECONFIRMATION_REQUIRED");
+      expect(f.adapter.calls).toBe(0);
+      expect(db.listAssetVersions(f.asset.id)).toHaveLength(1);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("QA block：job quarantined、task failed、不產生新 asset version", async () => {
+    const f = setup();
+    const app = makeApp(f, {
+      assetJobQa: () => ({ verdict: "block", summary: "視覺檢查未通過" }),
+    });
+    const { taskId, recipientProposalId } = await prepareRecipientWaitingApproval(f, app);
+    const { res, body } = await applyRecipient(app, recipientProposalId);
+    expect(res.status, JSON.stringify(body)).toBe(200);
+    const status = await waitForTaskTerminal(f.tenantDir, taskId, 5000);
+    expect(status).toBe("failed");
+    const db = CatalogDb.open(f.tenantDir);
+    try {
+      const task = getA2ATaskById(db.db, { taskId, tenantId: "demo-tenant" })!;
+      expect(task.error_code).toBe("JOB_QA_BLOCKED");
+      const job = db.db
+        .prepare("SELECT * FROM asset_jobs WHERE a2a_task_id = ?")
+        .get(taskId) as Record<string, unknown>;
+      expect(job.status).toBe("quarantined");
+      expect(f.adapter.calls).toBe(1);
+      expect(db.listAssetVersions(f.asset.id)).toHaveLength(1);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("worker reconcile 掃描 planned A2A asset job 可接手（不重複建立 job）", async () => {
+    const f = setup();
+    const app = makeApp(f);
+    const { taskId, recipientProposalId, deps } = await prepareRecipientWaitingApproval(f, app);
+    const realSetTimeout = globalThis.setTimeout;
+    const deferred: Array<() => void> = [];
+    (globalThis as any).setTimeout = ((fn: any, ms?: number, ...args: any[]) => {
+      if (ms === 0) {
+        deferred.push(() => fn(...args));
+        return { unref() {} } as any;
+      }
+      return (realSetTimeout as any)(fn, ms, ...args);
+    }) as typeof setTimeout;
+    let applyRes: Response;
+    try {
+      applyRes = await app.request(
+        proposalUrl("role:art-director", recipientProposalId, "apply"),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ tenant: "demo-tenant", operator: "owner-1" }),
+        },
+      );
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+    }
+    const applyBody = await json(applyRes);
+    expect(applyRes.status, JSON.stringify(applyBody)).toBe(200);
+    expect(deferred.length).toBeGreaterThan(0);
+    reconcileAndListQueuedA2ATasksForWorker(deps);
+    expect(await waitForTaskTerminal(f.tenantDir, taskId, 5000)).toBe("completed");
+    const db = CatalogDb.open(f.tenantDir);
+    try {
+      const jobs = db.db
+        .prepare("SELECT * FROM asset_jobs WHERE a2a_task_id = ?")
+        .all(taskId) as Array<Record<string, unknown>>;
+      expect(jobs).toHaveLength(1);
+      expect(jobs[0]!.status).toBe("committed");
+      expect(f.adapter.calls).toBe(1);
+      expect(db.listAssetVersions(f.asset.id).length).toBeGreaterThanOrEqual(2);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("A2A waiting_job 後 asset current version 漂移：job needs_reconcile、task stale、零 adapter 呼叫", async () => {
+    const f = setup();
+    const app = makeApp(f);
+    const { taskId, recipientProposalId } = await prepareRecipientWaitingApproval(f, app);
+    const applyRes = await app.request(
+      proposalUrl("role:art-director", recipientProposalId, "apply"),
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tenant: "demo-tenant", operator: "owner-1" }),
+      },
+    );
+    const driftBytes = Buffer.from("DRIFT-ASSET-BYTES");
+    const driftSha = crypto.createHash("sha256").update(driftBytes).digest("hex");
+    fs.writeFileSync(path.join(f.tenantDir, "assets", "drift.png"), driftBytes);
+    const db0 = CatalogDb.open(f.tenantDir);
+    try {
+      db0.createAssetVersion({
+        assetId: f.asset.id,
+        sha256: driftSha,
+        filePath: "assets/drift.png",
+        mediaType: "image/png",
+        operation: "revise_asset",
+        width: 512,
+        height: 512,
+      });
+    } finally {
+      db0.close();
+    }
+    const applyBody = await json(applyRes);
+    expect(applyRes.status, JSON.stringify(applyBody)).toBe(200);
+    expect(await waitForTaskTerminal(f.tenantDir, taskId, 5000)).toBe("stale");
+    const db = CatalogDb.open(f.tenantDir);
+    try {
+      const task = getA2ATaskById(db.db, { taskId, tenantId: "demo-tenant" })!;
+      expect(task.error_code).toBe("STALE_ASSET_VERSION");
+      const job = db.db
+        .prepare("SELECT * FROM asset_jobs WHERE a2a_task_id = ?")
+        .get(taskId) as Record<string, unknown>;
+      expect(job.status).toBe("needs_reconcile");
+      expect(job.error_code).toBe("STALE_ASSET_VERSION");
+      expect(db.listAssetVersions(f.asset.id)).toHaveLength(2);
+      expect(f.adapter.calls).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+});
