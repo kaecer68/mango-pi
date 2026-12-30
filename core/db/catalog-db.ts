@@ -2040,6 +2040,7 @@ export class CatalogDb {
       estimatedUsd?: number | null;
       costKnown?: boolean;
       timestamp?: string;
+      guard?: { status: "generating"; fenceToken: number };
     },
     patch: Record<string, unknown> = {},
   ): boolean {
@@ -2163,7 +2164,16 @@ export class CatalogDb {
       this.db
         .prepare("UPDATE bot_call_journal SET usage_ledger_id = ? WHERE journal_id = ?")
         .run(usageId, journalId);
-      const extra = buildAssetJobUpdate(patch, now);
+      const currentJob = this.db
+        .prepare("SELECT status, COALESCE(fence_token, 0) AS fence_token FROM asset_jobs WHERE id = ?")
+        .get(jobId) as { status?: string; fence_token?: number } | undefined;
+      const guardSatisfied =
+        !entry.guard ||
+        (currentJob?.status === entry.guard.status &&
+          Number(currentJob?.fence_token) === entry.guard.fenceToken);
+      // N13：late adapter 結果若 job 已被 drain／TTL sweep 改狀態或 fence 變更，只記實際成本，
+      // 不把 staging patch 寫到 failed／needs_reconcile job 上。
+      const extra = buildAssetJobUpdate(guardSatisfied ? patch : {}, now);
       this.db
         .prepare(
           `UPDATE asset_jobs SET usage_recorded = 1,
