@@ -949,7 +949,9 @@ describe("Stage 4A：第二輪驗收修正（migration / step route 重驗 / 付
 });
 
 
-describe("Stage 4A：asset job 與 A2A waiting_job 關聯", () => {
+// NOTE: 這裡是 broker／asset job 單元層關聯測試；asset proposal executor 尚未實作（501），
+// 所以 waiting_job 目前不能從 /api/bots proposal apply 的 production 路徑觸發。
+describe("Stage 4A：asset job 與 A2A waiting_job 關聯（內部單元層；production 尚未接線）", () => {
   it("createAssetGenerationJob 寫入 a2a_task_id；cancelAssetJob 回寫 linked task failed JOB_CANCELLED", () => {
     const f = makeFixture();
     const adapter = new TestAdapter();

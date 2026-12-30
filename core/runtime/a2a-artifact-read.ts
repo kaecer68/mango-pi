@@ -85,6 +85,18 @@ export function verifyA2AArtifactReference(input: {
   if (ref.tenant_id !== tenantId) {
     return fail("A2A_CROSS_TENANT", "artifact tenant 與目前 tenant 不一致");
   }
+  if (typeof ref.ref_id !== "string" || typeof ref.version_id !== "string" || typeof ref.sha256 !== "string") {
+    return fail("A2A_INVALID_ARTIFACT_REF", "artifact ref 欄位型別不合法");
+  }
+  if (ref.ref_id.trim() === "" || ref.version_id.trim() === "") {
+    return fail("A2A_INVALID_ARTIFACT_REF", "artifact ref_id／version_id 必填");
+  }
+  if (ref.ref_id.length > 512 || ref.version_id.length > 512) {
+    return fail("A2A_INVALID_ARTIFACT_REF", "artifact ref 長度超過 512");
+  }
+  if (!/^[a-f0-9]{64}$/i.test(ref.sha256)) {
+    return fail("A2A_INVALID_ARTIFACT_REF", "artifact sha256 必須是 64 位 hex");
+  }
   if (!isSafePathSegment(ref.brand_id) || !isSafePathSegment(ref.campaign_id)) {
     return fail("A2A_ARTIFACT_NOT_GRANTED", "artifact scope 路徑不合法");
   }
@@ -136,6 +148,93 @@ export function verifyA2AArtifactReference(input: {
     return fail("A2A_ARTIFACT_INTEGRITY_FAILED", "artifact 內容 sha256 與紀錄不符");
   }
   return { ok: true };
+}
+
+function parseScopeRecord(raw: string | null): Record<string, unknown> | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function scopeValue(record: Record<string, unknown> | null, keys: string[]): string | null {
+  if (!record) return null;
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return null;
+}
+
+function recipientScopeForTask(task: A2ATaskRow): { brandId: string | null; campaignId: string | null } {
+  const writeTarget = parseScopeRecord(task.write_target_json);
+  const source = parseScopeRecord(task.source_scope_json);
+  const brandId =
+    scopeValue(writeTarget, ["brandId", "brand_id", "brand"]) ??
+    scopeValue(source, ["brandId", "brand_id", "brand"]);
+  const campaignId =
+    scopeValue(writeTarget, ["campaignId", "campaign_id", "campaign"]) ??
+    scopeValue(source, ["campaignId", "campaign_id", "campaign"]);
+  return { brandId, campaignId };
+}
+
+/**
+ * output artifact 驗證：完整性（存在／realpath／sha／大小）＋ recipient scope＋不得重用 input grant。
+ * output 仍必須由 recipient 在自己 scope 產生；沒有 human grant 或跨 scope 一律拒絕。
+ */
+export function verifyA2AOutputArtifact(input: {
+  tenantDir: string;
+  tenantId: string;
+  db: DatabaseSync;
+  task: A2ATaskRow;
+  ref: A2AArtifactRefForVerify;
+}): A2AArtifactReadResult {
+  const { tenantDir, tenantId, task, db, ref } = input;
+  if (task.tenant_id !== tenantId || ref.tenant_id !== tenantId) {
+    return fail("A2A_CROSS_TENANT", "output artifact tenant 與目前 tenant 不一致");
+  }
+  const outputKey = normalizedGrantKey({
+    kind: ref.kind,
+    tenant_id: ref.tenant_id,
+    brand_id: ref.brand_id ?? null,
+    campaign_id: ref.campaign_id ?? null,
+    ref_id: ref.ref_id,
+    version_id: ref.version_id,
+    sha256: ref.sha256,
+  });
+  let grants: unknown[] = [];
+  try {
+    const parsed = JSON.parse(task.artifact_grants_json) as unknown;
+    if (Array.isArray(parsed)) grants = parsed;
+  } catch {
+    grants = [];
+  }
+  if (grants.some((grant) => normalizedGrantKey(grant) === outputKey)) {
+    return fail("A2A_ARTIFACT_NOT_GRANTED", "output artifact 不得重用 input artifact grant");
+  }
+  const inputRows = db
+    .prepare("SELECT kind, tenant_id, brand_id, campaign_id, ref_id, version_id, sha256 FROM a2a_artifacts WHERE task_id = ? AND direction = 'input'")
+    .all(task.task_id) as Array<Record<string, unknown>>;
+  const reusedInput = inputRows.some((row) => normalizedGrantKey(row) === outputKey);
+  if (reusedInput) {
+    return fail("A2A_ARTIFACT_NOT_GRANTED", "output artifact 不得重用既有 input artifact");
+  }
+  const recipientScope = recipientScopeForTask(task);
+  const hasExplicitScope = (ref.brand_id ?? null) !== null || (ref.campaign_id ?? null) !== null;
+  if (hasExplicitScope) {
+    if (
+      (ref.brand_id ?? null) !== recipientScope.brandId ||
+      (ref.campaign_id ?? null) !== recipientScope.campaignId
+    ) {
+      return fail("A2A_ARTIFACT_NOT_GRANTED", "output artifact 超出 recipient scope");
+    }
+  }
+  return verifyA2AArtifactReference({ tenantDir, tenantId, db, ref });
 }
 
 export function checkA2AArtifactRead(input: {
@@ -190,18 +289,18 @@ export function checkA2AArtifactRead(input: {
     return fail("A2A_ARTIFACT_NOT_GRANTED", "output artifact 必須是 recipient_scope");
   }
 
-  return verifyA2AArtifactReference({
-    tenantDir,
-    tenantId,
-    db: input.db,
-    ref: {
-      kind: artifact.kind,
-      tenant_id: artifact.tenant_id,
-      brand_id: artifact.brand_id,
-      campaign_id: artifact.campaign_id,
-      ref_id: artifact.ref_id,
-      version_id: artifact.version_id,
-      sha256: artifact.sha256,
-    },
-  });
+  const ref = {
+    kind: artifact.kind,
+    tenant_id: artifact.tenant_id,
+    brand_id: artifact.brand_id,
+    campaign_id: artifact.campaign_id,
+    ref_id: artifact.ref_id,
+    version_id: artifact.version_id,
+    sha256: artifact.sha256,
+  };
+  if (artifact.direction === "output") {
+    return verifyA2AOutputArtifact({ tenantDir, tenantId, db: input.db, task, ref });
+  }
+  // input artifact 必須是同 tenant 且明確被 grant 的 immutable ref；再做完整性檢查。
+  return verifyA2AArtifactReference({ tenantDir, tenantId, db: input.db, ref });
 }

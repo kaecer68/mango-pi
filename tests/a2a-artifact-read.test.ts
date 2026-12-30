@@ -5,7 +5,8 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import type { A2AArtifactRow, A2ATaskRow } from "../core/db/a2a-db";
-import { checkA2AArtifactRead } from "../core/runtime/a2a-artifact-read";
+import { checkA2AArtifactRead, verifyA2AOutputArtifact } from "../core/runtime/a2a-artifact-read";
+import { repoRoot } from "./helpers/test-utils";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -21,6 +22,7 @@ function setup() {
   const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
   fs.writeFileSync(path.join(artifactDir, "verdict-1"), bytes);
   const db = new DatabaseSync(":memory:");
+  db.exec(fs.readFileSync(path.join(repoRoot(), "core", "db", "schema.sql"), "utf8"));
   cleanups.push(() => db.close());
   const task = {
     task_id: "task-1",
@@ -164,5 +166,61 @@ describe("Phase 3 A2A artifact 讀取授權與完整性", () => {
     });
     expect(escaped.ok).toBe(false);
     if (!escaped.ok) expect(escaped.code).toBe("A2A_ARTIFACT_INTEGRITY_FAILED");
+  });
+
+  it("output artifact 必須在 recipient scope、不得重用 input grant；跨 scope 與重用都拒絕", () => {
+    const f = setup();
+    const campaignDir = path.join(f.tenantDir, "campaigns", "nordic-roast", "cmp-1", "artifacts");
+    fs.mkdirSync(campaignDir, { recursive: true });
+    const bytes = Buffer.from("campaign-output");
+    const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
+    fs.writeFileSync(path.join(campaignDir, "out-1"), bytes);
+    const task = {
+      ...f.task,
+      source_scope_json: JSON.stringify({ tenant: "demo-tenant", brand: "nordic-roast", campaign: "cmp-1" }),
+      write_target_json: JSON.stringify({ tenantId: "demo-tenant", brandId: "nordic-roast", campaignId: "cmp-1" }),
+    } as unknown as A2ATaskRow;
+    const ref = {
+      kind: "verdict",
+      tenant_id: "demo-tenant",
+      brand_id: "nordic-roast",
+      campaign_id: "cmp-1",
+      ref_id: "out-1",
+      version_id: "v1",
+      sha256,
+    };
+    expect(
+      verifyA2AOutputArtifact({
+        tenantDir: f.tenantDir,
+        tenantId: "demo-tenant",
+        db: f.db,
+        task,
+        ref,
+      }).ok,
+    ).toBe(true);
+
+    const crossScope = verifyA2AOutputArtifact({
+      tenantDir: f.tenantDir,
+      tenantId: "demo-tenant",
+      db: f.db,
+      task,
+      ref: { ...ref, brand_id: "other-brand" },
+    });
+    expect(crossScope.ok).toBe(false);
+    if (!crossScope.ok) expect(crossScope.code).toBe("A2A_ARTIFACT_NOT_GRANTED");
+
+    const reusedTask = {
+      ...task,
+      artifact_grants_json: JSON.stringify([ref]),
+    } as unknown as A2ATaskRow;
+    const reused = verifyA2AOutputArtifact({
+      tenantDir: f.tenantDir,
+      tenantId: "demo-tenant",
+      db: f.db,
+      task: reusedTask,
+      ref,
+    });
+    expect(reused.ok).toBe(false);
+    if (!reused.ok) expect(reused.code).toBe("A2A_ARTIFACT_NOT_GRANTED");
   });
 });

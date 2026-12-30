@@ -8,6 +8,7 @@
  * - 全部 API 必須明確 tenant + bot_id；不開任何 A2A endpoint。
  */
 import crypto from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
 import path from "node:path";
 import type { Context, Hono } from "hono";
@@ -49,9 +50,11 @@ import {
   listBotMessages,
   listBotProposals,
   listBotRevisions,
+  markBotProposalStale,
   updateBotConversationStatus,
   type BotProposalRow,
 } from "../../core/db/bot-db";
+import { getA2ATaskById } from "../../core/db/a2a-db";
 import {
   BotProposalError,
   BotProposalNeedsReconcileError,
@@ -73,10 +76,7 @@ import { requireBotId } from "../../core/runtime/bot-id";
 import { isBotRouterEnabled, isA2AEnabled } from "../../shared/feature-flags";
 import { buildA2AExtensionFromProposalRow } from "../../core/runtime/a2a-digest";
 import { transitionWaitingApprovalA2ATask } from "../../core/runtime/a2a-broker";
-import {
-  validateA2ADispatchPayload,
-  validateA2ADispatchTarget,
-} from "../../core/runtime/a2a-contracts";
+import { validateA2ADispatchPayload } from "../../core/runtime/a2a-contracts";
 import { verifyA2AArtifactReference } from "../../core/runtime/a2a-artifact-read";
 import {
   assertBotStoreWriteAllowed,
@@ -91,6 +91,7 @@ import {
   buildDurableDispatchExtension,
   buildDurableProposalExecutionSnapshot,
   executeDurableBotProposal,
+  resolveDurableDispatchTarget,
 } from "./harness-v2-routes";
 import { buildHarnessBotView } from "../../core/runtime/bot-router-context";
 
@@ -116,6 +117,15 @@ function linkedJobIdFromProposalResult(result: BotProposalRow): string | null {
     // ignore malformed result
   }
   return null;
+}
+
+function linkedWaitingApprovalFenceToken(
+  db: DatabaseSync,
+  tenantId: string,
+  taskId: string,
+): number | undefined {
+  const task = getA2ATaskById(db, { taskId, tenantId });
+  return task?.status === "waiting_approval" ? task.fence_token : undefined;
 }
 
 function tenantFromRequest(c: Context, body?: Record<string, unknown>): string {
@@ -1035,13 +1045,11 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
     if (!fs.existsSync(dbFile)) throw apiError(404, "找不到 proposal", "PROPOSAL_NOT_FOUND");
     const db = CatalogDb.open(tenantDir);
     try {
-      let linkedTaskId: string | null = null;
       try {
         const existing = getBotProposalById(db.db, proposalId);
         if (!existing || existing.tenant_id !== tenant || existing.bot_id !== botId) {
           throw apiError(404, "找不到 proposal", "PROPOSAL_NOT_FOUND");
         }
-        linkedTaskId = existing.a2a_task_id ?? null;
         let a2aExtension: unknown = undefined;
         let grantor:
           | { scopeJson: string; routeFingerprint?: string | null; grantCount: number }
@@ -1061,16 +1069,7 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
             throw apiError(409, payloadParsed.issue.message, payloadParsed.issue.code);
           }
           const dispatchPayload = payloadParsed.value;
-          const targetCheck = validateA2ADispatchTarget({
-            payload: dispatchPayload,
-            senderBotId: existing.bot_id,
-            tenant,
-            registryDir: deps.registryDir,
-            tenantDir,
-          });
-          if (!targetCheck.ok) {
-            throw apiError(409, targetCheck.issue.message, targetCheck.issue.code);
-          }
+          const targetCheck = resolveDurableDispatchTarget(deps, existing, db.db);
           let sourceScope: Record<string, unknown> = {};
           try {
             const parsedSource = JSON.parse(existing.source_scope_json) as unknown;
@@ -1124,7 +1123,10 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
               throw apiError(409, verified.message, "A2A_ARTIFACT_NOT_GRANTED");
             }
           }
-          const extension = buildA2AExtensionFromProposalRow(existing);
+          const extension = buildA2AExtensionFromProposalRow(existing, {
+            hop: targetCheck.target.hop,
+            visited_bots: targetCheck.visitedBots,
+          });
           if (!extension.ok) {
             throw apiError(409, extension.issue.message, extension.issue.code);
           }
@@ -1146,6 +1148,17 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
           confirmedBy,
           ...(a2aExtension !== undefined ? { a2aExtension } : {}),
           ...(grantor ? { grantor } : {}),
+          onExpired: (txDb, expiredRow) => {
+            if (!expiredRow.a2a_task_id) return;
+            transitionWaitingApprovalA2ATask(txDb, {
+              tenantId: tenant,
+              taskId: expiredRow.a2a_task_id,
+              proposalId: expiredRow.proposal_id,
+              outcome: "failed",
+              errorCode: "RECIPIENT_PROPOSAL_EXPIRED",
+              fenceToken: linkedWaitingApprovalFenceToken(txDb, tenant, expiredRow.a2a_task_id),
+            });
+          },
         });
         insertBotAuditLog(db.db, {
           tenant_id: tenant,
@@ -1166,15 +1179,6 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
         return c.json({ ok: true, botApiVersion: BOT_API_VERSION, proposal: proposalView(row) });
       } catch (error) {
         if (error instanceof BotProposalError) {
-          if (error.code === "PROPOSAL_EXPIRED" && linkedTaskId) {
-            transitionWaitingApprovalA2ATask(db.db, {
-              tenantId: tenant,
-              taskId: linkedTaskId,
-              proposalId,
-              outcome: "failed",
-              errorCode: "RECIPIENT_PROPOSAL_EXPIRED",
-            });
-          }
           throw apiError(error.status, error.message, error.code);
         }
         throw error;
@@ -1208,16 +1212,25 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
           botId,
           rejectedBy,
           ...(reason ? { reason } : {}),
+          onRejected: (txDb, rejectedRow) => {
+            if (!rejectedRow.a2a_task_id) return;
+            const moved = transitionWaitingApprovalA2ATask(txDb, {
+              tenantId: tenant,
+              taskId: rejectedRow.a2a_task_id,
+              proposalId: rejectedRow.proposal_id,
+              outcome: "failed",
+              errorCode: "RECIPIENT_PROPOSAL_REJECTED",
+              fenceToken: linkedWaitingApprovalFenceToken(txDb, tenant, rejectedRow.a2a_task_id),
+            });
+            if (!moved) {
+              throw new BotProposalError(
+                409,
+                "A2A_TASK_SYNC_FAILED",
+                "A2A task 狀態或 fence 已改變，無法同步提案拒絕結果。",
+              );
+            }
+          },
         });
-        if (row.a2a_task_id) {
-          transitionWaitingApprovalA2ATask(db.db, {
-            tenantId: tenant,
-            taskId: row.a2a_task_id,
-            proposalId: row.proposal_id,
-            outcome: "failed",
-            errorCode: "RECIPIENT_PROPOSAL_REJECTED",
-          });
-        }
         insertBotAuditLog(db.db, {
           tenant_id: tenant,
           bot_id: botId,
@@ -1287,22 +1300,64 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
           if (row.kind === "dispatch_a2a_task" && !isA2AEnabled(deps)) {
             throw apiError(409, "A2A 尚未啟用", "A2A_DISABLED");
           }
+          const linkedWaitingTaskId = row.a2a_task_id ?? null;
+          const linkedTaskFence = linkedWaitingTaskId
+            ? linkedWaitingApprovalFenceToken(db.db, tenant, linkedWaitingTaskId)
+            : undefined;
           const snapshot = buildDurableProposalExecutionSnapshot(deps, row);
           if (!snapshot) {
-            if (row.a2a_task_id) {
-              transitionWaitingApprovalA2ATask(db.db, {
-                tenantId: tenant,
-                taskId: row.a2a_task_id,
+            db.db.exec("BEGIN IMMEDIATE");
+            try {
+              markBotProposalStale(db.db, {
                 proposalId: row.proposal_id,
-                outcome: "stale",
-                errorCode: "RECIPIENT_PROPOSAL_STALE",
+                tenantId: tenant,
+                botId,
+                errorCode: "PROPOSAL_STALE",
               });
+              if (row.a2a_task_id) {
+                transitionWaitingApprovalA2ATask(db.db, {
+                  tenantId: tenant,
+                  taskId: row.a2a_task_id,
+                  proposalId: row.proposal_id,
+                  outcome: "stale",
+                  errorCode: "RECIPIENT_PROPOSAL_STALE",
+                  ...(linkedTaskFence !== undefined ? { fenceToken: linkedTaskFence } : {}),
+                });
+              }
+              db.db.exec("COMMIT");
+            } catch (error) {
+              try {
+                db.db.exec("ROLLBACK");
+              } catch {
+                // 交易已回滾
+              }
+              throw error;
             }
             throw apiError(409, "目前 bot 或模型設定已改變，請重新產生提案。", "PROPOSAL_STALE");
           }
           const a2aExtension =
-            row.kind === "dispatch_a2a_task" ? buildDurableDispatchExtension(deps, row) : undefined;
+            row.kind === "dispatch_a2a_task"
+              ? buildDurableDispatchExtension(deps, row, db.db)
+              : undefined;
           try {
+            const syncLinkedTask = (
+              txDb: DatabaseSync,
+              proposalRow: BotProposalRow,
+              outcome: "completed" | "waiting_job" | "failed" | "stale",
+              errorCode?: string,
+            ): boolean => {
+              if (!linkedWaitingTaskId) return true;
+              const jobId = outcome === "waiting_job" ? linkedJobIdFromProposalResult(proposalRow) : null;
+              return transitionWaitingApprovalA2ATask(txDb, {
+                tenantId: tenant,
+                taskId: linkedWaitingTaskId,
+                proposalId: proposalRow.proposal_id,
+                outcome: outcome === "waiting_job" && !jobId ? "completed" : outcome,
+                ...(jobId ? { jobId } : {}),
+                ...(errorCode ? { errorCode } : {}),
+                ...(linkedTaskFence !== undefined ? { fenceToken: linkedTaskFence } : {}),
+              });
+            };
             const result = await applyBotProposal(db.db, {
               proposalId,
               tenantId: tenant,
@@ -1314,18 +1369,28 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
               leaseExpiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
               ...(a2aExtension !== undefined ? { a2aExtension } : {}),
               handler: async (proposal) => executeDurableBotProposal(deps, proposal),
+              onApplied: (txDb, appliedRow) => {
+                if (!linkedWaitingTaskId) return;
+                const jobId = linkedJobIdFromProposalResult(appliedRow);
+                const moved = syncLinkedTask(txDb, appliedRow, jobId ? "waiting_job" : "completed");
+                if (!moved) {
+                  throw new BotProposalNeedsReconcileError(
+                    "A2A task 狀態或 fence 已改變，無法同步提案結果。",
+                    "A2A_TASK_SYNC_FAILED",
+                  );
+                }
+              },
+              onStale: (txDb, staleRow) => {
+                syncLinkedTask(txDb, staleRow, "stale", "RECIPIENT_PROPOSAL_STALE");
+              },
+              onExpired: (txDb, expiredRow) => {
+                syncLinkedTask(txDb, expiredRow, "failed", "RECIPIENT_PROPOSAL_EXPIRED");
+              },
+              onFailed: (txDb, failedRow) => {
+                syncLinkedTask(txDb, failedRow, "failed", "RECIPIENT_PROPOSAL_FAILED");
+              },
             });
             if (result.applied) {
-              if (result.proposal.a2a_task_id) {
-                const jobId = linkedJobIdFromProposalResult(result.proposal);
-                transitionWaitingApprovalA2ATask(db.db, {
-                  tenantId: tenant,
-                  taskId: result.proposal.a2a_task_id,
-                  proposalId: result.proposal.proposal_id,
-                  outcome: jobId ? "waiting_job" : "completed",
-                  ...(jobId ? { jobId } : {}),
-                });
-              }
               insertBotAuditLog(db.db, {
                 tenant_id: tenant,
                 bot_id: botId,
@@ -1352,23 +1417,6 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
             });
           } catch (error) {
             if (error instanceof BotProposalError) {
-              if (row.a2a_task_id && error.code === "PROPOSAL_STALE") {
-                transitionWaitingApprovalA2ATask(db.db, {
-                  tenantId: tenant,
-                  taskId: row.a2a_task_id,
-                  proposalId: row.proposal_id,
-                  outcome: "stale",
-                  errorCode: "RECIPIENT_PROPOSAL_STALE",
-                });
-              } else if (row.a2a_task_id && error.code === "PROPOSAL_EXPIRED") {
-                transitionWaitingApprovalA2ATask(db.db, {
-                  tenantId: tenant,
-                  taskId: row.a2a_task_id,
-                  proposalId: row.proposal_id,
-                  outcome: "failed",
-                  errorCode: "RECIPIENT_PROPOSAL_EXPIRED",
-                });
-              }
               throw apiError(error.status, error.message, error.code);
             }
             if (error instanceof BotProposalNeedsReconcileError) {

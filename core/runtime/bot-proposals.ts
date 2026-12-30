@@ -142,6 +142,7 @@ export function confirmBotProposal(
     };
     a2aExtension?: unknown;
     now?: string;
+    onExpired?: (db: DatabaseSync, row: BotProposalRow) => void;
   },
 ): BotProposalRow {
   const now = params.now ?? new Date().toISOString();
@@ -155,7 +156,19 @@ export function confirmBotProposal(
   }
   if (row.status === "pending") {
     if (row.expires_at < now) {
-      markBotProposalExpiredByTimeout(db, { proposalId: row.proposal_id, now });
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        markBotProposalExpiredByTimeout(db, { proposalId: row.proposal_id, now });
+        params.onExpired?.(db, row);
+        db.exec("COMMIT");
+      } catch (error) {
+        try {
+          db.exec("ROLLBACK");
+        } catch {
+          // 交易已回滾
+        }
+        throw error;
+      }
       throw new BotProposalError(409, "PROPOSAL_EXPIRED", "proposal 已過期，請重新產生。");
     }
     const rowForDigest = params.grantor
@@ -231,6 +244,7 @@ export function rejectBotProposal(
     rejectedBy: string;
     reason?: string;
     now?: string;
+    onRejected?: (db: DatabaseSync, row: BotProposalRow) => void;
   },
 ): BotProposalRow {
   const row = assertTenantBot(
@@ -242,18 +256,32 @@ export function rejectBotProposal(
   if (row.status !== "pending") {
     throw new BotProposalError(409, "PROPOSAL_NOT_PENDING", `proposal 狀態為 ${row.status}，不可拒絕。`);
   }
-  const changed = markBotProposalRejected(db, {
-    proposalId: row.proposal_id,
-    tenantId: row.tenant_id,
-    botId: row.bot_id,
-    rejectedBy: params.rejectedBy,
-    ...(params.reason ? { reason: params.reason } : {}),
-    ...(params.now ? { now: params.now } : {}),
-  });
-  if (!changed) {
-    throw new BotProposalError(409, "PROPOSAL_CONFLICT", "proposal 狀態已改變，請重新整理。");
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const changed = markBotProposalRejected(db, {
+      proposalId: row.proposal_id,
+      tenantId: row.tenant_id,
+      botId: row.bot_id,
+      rejectedBy: params.rejectedBy,
+      ...(params.reason ? { reason: params.reason } : {}),
+      ...(params.now ? { now: params.now } : {}),
+    });
+    if (!changed) {
+      db.exec("ROLLBACK");
+      throw new BotProposalError(409, "PROPOSAL_CONFLICT", "proposal 狀態已改變，請重新整理。");
+    }
+    const updated = getBotProposalById(db, row.proposal_id)!;
+    params.onRejected?.(db, updated);
+    db.exec("COMMIT");
+    return updated;
+  } catch (error) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // 交易可能已回滾
+    }
+    throw error;
   }
-  return getBotProposalById(db, row.proposal_id)!;
 }
 
 export interface ApplyBotProposalResult {
@@ -280,6 +308,11 @@ export async function applyBotProposal(
     a2aExtension?: unknown;
     now?: string;
     handler: (proposal: BotProposalRow) => Promise<unknown>;
+    onApplied?: (db: DatabaseSync, proposal: BotProposalRow, resultJson: string | null) => void;
+    onStale?: (db: DatabaseSync, row: BotProposalRow) => void;
+    onExpired?: (db: DatabaseSync, row: BotProposalRow) => void;
+    onFailed?: (db: DatabaseSync, row: BotProposalRow) => void;
+    onNeedsReconcile?: (db: DatabaseSync, row: BotProposalRow) => void;
   },
 ): Promise<ApplyBotProposalResult> {
   const now = params.now ?? new Date().toISOString();
@@ -314,17 +347,41 @@ export async function applyBotProposal(
     params.a2aExtension,
   );
   if (executionDigest !== confirmationDigest) {
-    markBotProposalStale(db, {
-      proposalId: row.proposal_id,
-      tenantId: row.tenant_id,
-      botId: row.bot_id,
-      errorCode: "PROPOSAL_STALE",
-      now,
-    });
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      markBotProposalStale(db, {
+        proposalId: row.proposal_id,
+        tenantId: row.tenant_id,
+        botId: row.bot_id,
+        errorCode: "PROPOSAL_STALE",
+        now,
+      });
+      params.onStale?.(db, row);
+      db.exec("COMMIT");
+    } catch (error) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // 交易已回滾
+      }
+      throw error;
+    }
     throw new BotProposalError(409, "PROPOSAL_STALE", "提案確認後設定已改變，請重新產生提案。");
   }
   if (row.expires_at < now) {
-    markBotProposalExpiredByTimeout(db, { proposalId: row.proposal_id, now });
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      markBotProposalExpiredByTimeout(db, { proposalId: row.proposal_id, now });
+      params.onExpired?.(db, row);
+      db.exec("COMMIT");
+    } catch (error) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // 交易已回滾
+      }
+      throw error;
+    }
     throw new BotProposalError(409, "PROPOSAL_EXPIRED", "proposal 已過期，請重新產生。");
   }
   const claimed = claimBotProposalForApply(db, {
@@ -350,33 +407,77 @@ export async function applyBotProposal(
   try {
     const result = await params.handler(claimedRow!);
     const resultJson = result === undefined ? null : JSON.stringify(result);
-    const done = completeBotProposalApply(db, {
-      proposalId: row.proposal_id,
-      fenceToken,
-      resultJson,
-      now: params.now ?? new Date().toISOString(),
-    });
-    if (!done) {
-      throw new BotProposalError(409, "PROPOSAL_FENCE_MISMATCH", "proposal 已被其他操作接手。");
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const done = completeBotProposalApply(db, {
+        proposalId: row.proposal_id,
+        fenceToken,
+        resultJson,
+        now: params.now ?? new Date().toISOString(),
+      });
+      if (!done) {
+        db.exec("ROLLBACK");
+        throw new BotProposalError(409, "PROPOSAL_FENCE_MISMATCH", "proposal 已被其他操作接手。");
+      }
+      const appliedRow = getBotProposalById(db, row.proposal_id)!;
+      params.onApplied?.(db, appliedRow, resultJson);
+      db.exec("COMMIT");
+      return { applied: true, proposal: getBotProposalById(db, row.proposal_id)! };
+    } catch (error) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // 交易可能已回滾
+      }
+      throw error;
     }
-    return { applied: true, proposal: getBotProposalById(db, row.proposal_id)! };
   } catch (error) {
     if (error instanceof BotProposalError && error.code === "PROPOSAL_FENCE_MISMATCH") throw error;
     if (error instanceof BotProposalNeedsReconcileError) {
-      markBotProposalNeedsReconcile(db, {
-        proposalId: row.proposal_id,
-        fenceToken,
-        errorCode: error.code,
-        now: params.now ?? new Date().toISOString(),
-      });
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const changed = markBotProposalNeedsReconcile(db, {
+          proposalId: row.proposal_id,
+          fenceToken,
+          errorCode: error.code,
+          now: params.now ?? new Date().toISOString(),
+        });
+        if (changed) {
+          const updated = getBotProposalById(db, row.proposal_id);
+          if (updated) params.onNeedsReconcile?.(db, updated);
+        }
+        db.exec("COMMIT");
+      } catch (syncError) {
+        try {
+          db.exec("ROLLBACK");
+        } catch {
+          // 交易已回滾
+        }
+        throw syncError;
+      }
       throw error;
     }
-    failBotProposalApply(db, {
-      proposalId: row.proposal_id,
-      fenceToken,
-      errorCode: "PROPOSAL_APPLY_FAILED",
-      now: params.now ?? new Date().toISOString(),
-    });
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const changed = failBotProposalApply(db, {
+        proposalId: row.proposal_id,
+        fenceToken,
+        errorCode: "PROPOSAL_APPLY_FAILED",
+        now: params.now ?? new Date().toISOString(),
+      });
+      if (changed) {
+        const updated = getBotProposalById(db, row.proposal_id);
+        if (updated) params.onFailed?.(db, updated);
+      }
+      db.exec("COMMIT");
+    } catch (syncError) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // 交易已回滾
+      }
+      throw syncError;
+    }
     throw error;
   }
 }

@@ -45,6 +45,84 @@ function statusLabel(status: string): string {
   }
 }
 
+function botLabel(botId: string): string {
+  if (botId === "orchestrator") return "總控 Orchestrator";
+  if (botId === "workspace-assistant") return "AI 工作區助理";
+  if (botId.startsWith("role:")) return `角色：${botId.slice(5)}`;
+  return botId;
+}
+
+function purposeLabel(purpose: string): string {
+  switch (purpose) {
+    case "a2a_summary":
+      return "任務彙整";
+    case "execute":
+      return "執行";
+    case "review":
+      return "審查";
+    default:
+      return "任務";
+  }
+}
+
+function messageKindLabel(kind: string): string {
+  switch (kind) {
+    case "brief":
+      return "任務簡報";
+    case "reply":
+      return "回覆";
+    case "evidence":
+      return "證據";
+    case "rejection":
+      return "拒絕";
+    case "reconcile_note":
+      return "對帳備註";
+    default:
+      return "訊息";
+  }
+}
+
+function artifactKindLabel(kind: string): string {
+  switch (kind) {
+    case "asset_version":
+      return "資產版本";
+    case "campaign_artifact":
+      return "專案成果";
+    case "brief":
+      return "簡報";
+    case "verdict":
+      return "審查結論";
+    default:
+      return "附件";
+  }
+}
+
+function errorLabel(errorCode: string | null): string {
+  if (!errorCode) return "";
+  switch (errorCode) {
+    case "A2A_TASK_EXPIRED":
+      return "任務已超過有效期限。";
+    case "A2A_TASK_STALE":
+    case "RECIPIENT_PROPOSAL_STALE":
+      return "設定已變更，請重新建立分派。";
+    case "RECIPIENT_PROPOSAL_EXPIRED":
+      return "提案已過期，請重新產生。";
+    case "RECIPIENT_PROPOSAL_REJECTED":
+      return "提案已被拒絕。";
+    case "A2A_TASK_CANCELLED":
+      return "任務已取消。";
+    case "JOB_FAILED":
+    case "JOB_CANCELLED":
+    case "JOB_QA_BLOCKED":
+      return "背景工作未完成。";
+    case "A2A_ARTIFACT_NOT_GRANTED":
+    case "A2A_ARTIFACT_INTEGRITY_FAILED":
+      return "附件目前無法驗證或讀取。";
+    default:
+      return "任務未完成，請查看技術資訊。";
+  }
+}
+
 function messageRows(message: A2AMessageView): string {
   if (message.content_text && message.content_text.trim()) return message.content_text;
   if (message.content_json) {
@@ -59,7 +137,8 @@ function messageRows(message: A2AMessageView): string {
 
 function artifactRows(artifact: A2AArtifactView): string {
   const direction = artifact.direction === "input" ? "輸入" : "產出";
-  return `${direction}／${artifact.kind}／${artifact.ref_id}（${artifact.version_id}，${artifact.sha256.slice(0, 8)}…）`;
+  const scope = [artifact.brand_id, artifact.campaign_id].filter(Boolean).join("／");
+  return `${direction}／${artifactKindLabel(artifact.kind)}／${artifact.ref_id}（${artifact.version_id}${scope ? `，${scope}` : ""}）`;
 }
 
 function TaskDetail(props: {
@@ -73,7 +152,7 @@ function TaskDetail(props: {
     <div className="stack" data-a2a-task-detail={task.task_id} style={{ gap: 6 }}>
       <div className="between">
         <strong style={{ fontSize: 12.5 }}>
-          {task.from_bot_id} → {task.to_bot_id}
+          {botLabel(task.from_bot_id)} → {botLabel(task.to_bot_id)}
         </strong>
         <span className="row" style={{ gap: 5 }}>
           <span className="pill">{statusLabel(task.status)}</span>
@@ -84,12 +163,12 @@ function TaskDetail(props: {
       </div>
       <div className="tiny">{safeDisplayText(task.handoff_brief)}</div>
       {task.pending_proposal_id && (
-        <div className="tiny">等待提案：{task.pending_proposal_id}</div>
+        <div className="tiny">已送出提案，等待人工核准。</div>
       )}
-      {task.pending_job_id && <div className="tiny">等待工作：{task.pending_job_id}</div>}
+      {task.pending_job_id && <div className="tiny">已啟動背景工作，等待完成。</div>}
       {task.error_code && (
         <div className="tiny" style={{ color: "var(--amber)" }}>
-          {safeDisplayText(task.error_code)}
+          {errorLabel(task.error_code)}
         </div>
       )}
       <div className="tiny">訊息（{detail.messages.length}）</div>
@@ -102,7 +181,7 @@ function TaskDetail(props: {
           style={{ gap: 2, paddingTop: 4, borderTop: "1px solid var(--border)" }}
         >
           <div className="tiny">
-            #{message.seq} · {message.sender_bot_id} · {message.kind}
+            #{message.seq} · {botLabel(message.sender_bot_id)} · {messageKindLabel(message.kind)}
           </div>
           <div className="tiny">{safeDisplayText(messageRows(message))}</div>
         </div>
@@ -118,6 +197,11 @@ function TaskDetail(props: {
           {artifactRows(artifact)}
         </div>
       ))}
+      {(detail.artifact_errors?.length ?? 0) > 0 && (
+        <div className="tiny" style={{ color: "var(--amber)" }}>
+          {detail.artifact_errors!.length} 筆附件目前無法驗證或讀取。
+        </div>
+      )}
     </div>
   );
 }
@@ -223,7 +307,7 @@ export function A2AOrchestratorConsole(props: { tenantId: string | null }) {
         >
           <div className="between">
             <span className="tiny">
-              {task.to_bot_id} · {task.purpose}
+              {botLabel(task.to_bot_id)} · {purposeLabel(task.purpose)}
             </span>
             <span className="pill">{statusLabel(task.status)}</span>
           </div>

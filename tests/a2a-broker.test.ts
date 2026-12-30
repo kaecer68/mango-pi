@@ -7,12 +7,16 @@ import { getA2ATaskById, insertA2ATask, type A2ATaskInsertInput } from "../core/
 import {
   A2ABrokerError,
   beginA2ATaskCall,
+  cancelA2ATask,
   claimA2ATaskWithGuards,
   reconcileA2ATaskWorkerState,
   reconcileExpiredA2ATaskLeases,
+  reconcileWaitingApprovalA2ATasks,
+  resolveA2AParentDispatchContext,
   syncWaitingJobA2ATaskFromAssetJob,
   transitionWaitingApprovalA2ATask,
 } from "../core/runtime/a2a-broker";
+import { getBotProposalById, insertBotProposal } from "../core/db/bot-db";
 
 const schemaSql = fs.readFileSync(
   path.join(repoRoot(), "core", "db", "schema.sql"),
@@ -65,6 +69,37 @@ function taskInput(overrides: Partial<A2ATaskInsertInput> = {}): A2ATaskInsertIn
     expires_at: "2099-01-01T00:00:00.000Z",
     ...overrides,
   };
+}
+
+function insertWaitingProposal(
+  db: DatabaseSync,
+  proposalId: string,
+  taskId: string,
+  expiresAt = "2099-01-01T00:00:00.000Z",
+): string {
+  return insertBotProposal(db, {
+    proposal_id: proposalId,
+    tenant_id: "demo-tenant",
+    bot_id: "role:copywriter",
+    bot_revision: 1,
+    effective_bot_digest: "a".repeat(64),
+    role_execution_context_digest: "b".repeat(64),
+    policy_digest: "c".repeat(64),
+    kind: "update_s4_copy",
+    scope_key: "scope-a2a",
+    source_scope_json: JSON.stringify({ tenant: "demo-tenant", page: "/verify" }),
+    profile_id: "content-collab",
+    profile_revision: 2,
+    route_fingerprint: "d".repeat(64),
+    target_json: JSON.stringify({ kind: "campaign_artifact" }),
+    payload_json: JSON.stringify({}),
+    confirmation_json: JSON.stringify({ type: "json_preview" }),
+    idempotency_digest: "e".repeat(64),
+    idempotency_key: `idem-${proposalId}`,
+    expires_at: expiresAt,
+    status: "pending",
+    a2a_task_id: taskId,
+  });
 }
 
 describe("Phase 3 A2A broker：claim guard、call inbox 與 lease reconcile", () => {
@@ -542,6 +577,184 @@ describe("Phase 3 A2A：worker reconcile sweep", () => {
         .get(begun.journalId) as Record<string, unknown>;
       expect(usage.cost_unknown).toBe(1);
       expect(usage.a2a_task_id).toBe(taskId);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("Phase 3 A2A：Medium 修補（proposal applying retry、waiting_approval sweep、cancel、fence）", () => {
+  it("parent context 必須存在且 sender 是 parent 參與 bot，才回傳 hop／visited", () => {
+    const db = makeDb();
+    try {
+      const parentId = insertA2ATask(
+        db,
+        taskInput({
+          idempotency_key: "idem-parent-ctx",
+          hop: 1,
+          visited_bots_json: JSON.stringify(["orchestrator", "role:copywriter"]),
+        }),
+      );
+      const ok = resolveA2AParentDispatchContext(db, {
+        tenantId: "demo-tenant",
+        parentTaskId: parentId,
+        senderBotId: "orchestrator",
+      });
+      expect(ok).toMatchObject({
+        ok: true,
+        parentHop: 1,
+        visitedBots: ["orchestrator", "role:copywriter"],
+      });
+      const notParticipant = resolveA2AParentDispatchContext(db, {
+        tenantId: "demo-tenant",
+        parentTaskId: parentId,
+        senderBotId: "role:strategist",
+      });
+      expect(notParticipant.ok).toBe(false);
+      if (!notParticipant.ok) expect(notParticipant.code).toBe("A2A_PARENT_NOT_PARTICIPANT");
+      const missing = resolveA2AParentDispatchContext(db, {
+        tenantId: "demo-tenant",
+        parentTaskId: "task-missing",
+        senderBotId: "orchestrator",
+      });
+      expect(missing.ok).toBe(false);
+      if (!missing.ok) expect(missing.code).toBe("A2A_PARENT_NOT_FOUND");
+    } finally {
+      db.close();
+    }
+  });
+
+  it("guard retryable（proposal applying）→ not_claimable，task 保持 queued 不標 stale", () => {
+    const db = makeDb();
+    try {
+      const taskId = insertA2ATask(db, taskInput({ idempotency_key: "idem-retryable" }));
+      let calls = 0;
+      const result = claimA2ATaskWithGuards(db, {
+        tenantId: "demo-tenant",
+        taskId,
+        attemptId: "att-1",
+        leaseOwner: "worker-1",
+        leaseExpiresAt: "2099-01-01T00:05:00.000Z",
+        guard: () => {
+          calls += 1;
+          return {
+            ok: false,
+            code: "A2A_PROPOSAL_IN_PROGRESS",
+            message: "proposal 套用中",
+            retryable: true,
+          };
+        },
+      });
+      expect(result.outcome).toBe("not_claimable");
+      expect(calls).toBe(1);
+      const row = getA2ATaskById(db, { taskId })!;
+      expect(row.status).toBe("queued");
+      expect(row.fence_token).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("waiting_approval sweep：linked proposal 過期 → failed RECIPIENT_PROPOSAL_EXPIRED；task TTL 過期 → expired", () => {
+    const db = makeDb();
+    try {
+      const propTask = insertA2ATask(
+        db,
+        taskInput({
+          idempotency_key: "idem-wait-prop-exp",
+          status: "waiting_approval",
+          pending_proposal_id: "prop-expired",
+        }),
+      );
+      insertWaitingProposal(db, "prop-expired", propTask, "2026-12-28T00:00:00.000Z");
+      const ttlTask = insertA2ATask(
+        db,
+        taskInput({
+          idempotency_key: "idem-wait-task-exp",
+          status: "waiting_approval",
+          pending_proposal_id: "prop-ttl",
+          expires_at: "2020-01-01T00:00:00.000Z",
+        }),
+      );
+      insertWaitingProposal(db, "prop-ttl", ttlTask);
+      const changed = reconcileWaitingApprovalA2ATasks(db, {
+        tenantId: "demo-tenant",
+        now: "2026-12-29T00:00:00.000Z",
+      });
+      expect(changed).toBe(2);
+      const propRow = getA2ATaskById(db, { taskId: propTask })!;
+      expect(propRow.status).toBe("failed");
+      expect(propRow.error_code).toBe("RECIPIENT_PROPOSAL_EXPIRED");
+      expect(getBotProposalById(db, "prop-expired")?.status).toBe("expired");
+      const ttlRow = getA2ATaskById(db, { taskId: ttlTask })!;
+      expect(ttlRow.status).toBe("expired");
+      expect(ttlRow.error_code).toBe("A2A_TASK_EXPIRED");
+      expect(getBotProposalById(db, "prop-ttl")?.status).toBe("stale");
+    } finally {
+      db.close();
+    }
+  });
+
+  it("transitionWaitingApproval 驗 fence；cancel 只允許 queued／waiting_approval，並同步 linked proposal", () => {
+    const db = makeDb();
+    try {
+      const queuedId = insertA2ATask(db, taskInput({ idempotency_key: "idem-cancel-queued" }));
+      const queuedCancel = cancelA2ATask(db, {
+        tenantId: "demo-tenant",
+        taskId: queuedId,
+        actor: "owner-1",
+      });
+      expect(queuedCancel.ok).toBe(true);
+      expect(getA2ATaskById(db, { taskId: queuedId })?.status).toBe("cancelled");
+
+      const runningId = insertA2ATask(
+        db,
+        taskInput({ idempotency_key: "idem-cancel-running", status: "running", fence_token: 1 }),
+      );
+      const runningCancel = cancelA2ATask(db, {
+        tenantId: "demo-tenant",
+        taskId: runningId,
+      });
+      expect(runningCancel.ok).toBe(false);
+      if (!runningCancel.ok) expect(runningCancel.code).toBe("A2A_TASK_NOT_CANCELLABLE");
+
+      const waitId = insertA2ATask(
+        db,
+        taskInput({
+          idempotency_key: "idem-cancel-wait",
+          status: "waiting_approval",
+          pending_proposal_id: "prop-cancel",
+          fence_token: 2,
+        }),
+      );
+      insertWaitingProposal(db, "prop-cancel", waitId);
+      expect(
+        transitionWaitingApprovalA2ATask(db, {
+          tenantId: "demo-tenant",
+          taskId: waitId,
+          proposalId: "prop-cancel",
+          outcome: "failed",
+          fenceToken: 1,
+        }),
+      ).toBe(false);
+      const badFence = cancelA2ATask(db, {
+        tenantId: "demo-tenant",
+        taskId: waitId,
+        fenceToken: 1,
+      });
+      expect(badFence.ok).toBe(false);
+      const goodCancel = cancelA2ATask(db, {
+        tenantId: "demo-tenant",
+        taskId: waitId,
+        fenceToken: 2,
+        actor: "owner-1",
+      });
+      expect(goodCancel.ok).toBe(true);
+      expect(getA2ATaskById(db, { taskId: waitId })?.status).toBe("cancelled");
+      expect(getA2ATaskById(db, { taskId: waitId })?.pending_proposal_id).toBeNull();
+      const proposal = getBotProposalById(db, "prop-cancel")!;
+      expect(proposal.status).toBe("stale");
+      expect(proposal.error_code).toBe("A2A_TASK_CANCELLED");
     } finally {
       db.close();
     }

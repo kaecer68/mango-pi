@@ -424,30 +424,66 @@ const A2A_ARTIFACT_KINDS_SET = new Set([
   "brief",
   "verdict",
 ]);
-const FORBIDDEN_JSON_KEYS = new Set([
-  "file_path",
+const A2A_MAX_MESSAGE_JSON_BYTES = 32 * 1024;
+const A2A_MAX_MESSAGE_JSON_DEPTH = 8;
+const FORBIDDEN_JSON_KEY_FRAGMENTS = [
+  "filepath",
   "base64",
-  "api_key",
   "apikey",
   "password",
+  "passwd",
   "secret",
+  "token",
   "authorization",
   "cookie",
-]);
+  "credential",
+  "privatekey",
+  "accesskey",
+];
+const FORBIDDEN_JSON_EXACT_KEYS = new Set(["key", "auth", "filepath"]);
 
-function assertNoForbiddenJsonKeys(value: unknown, path = ""): void {
+function normalizeJsonKey(key: string): string {
+  return key.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function isForbiddenJsonKey(key: string): boolean {
+  const normalized = normalizeJsonKey(key);
+  if (FORBIDDEN_JSON_EXACT_KEYS.has(normalized)) return true;
+  return FORBIDDEN_JSON_KEY_FRAGMENTS.some((fragment) => normalized.includes(fragment));
+}
+
+function looksLikeEmbeddedSecret(value: string): boolean {
+  if (value.includes("-----BEGIN ")) return true;
+  if (/^data:[^;]+;base64,/i.test(value)) return true;
+  if (value.length >= 256 && /^[A-Za-z0-9+/=\s]+$/.test(value)) {
+    const compact = value.replace(/\s+/g, "");
+    if (compact.length >= 256 && /^[A-Za-z0-9+/]+={0,2}$/.test(compact)) return true;
+  }
+  return false;
+}
+
+function assertNoForbiddenJsonKeys(value: unknown, path = "", depth = 0): void {
+  if (depth > A2A_MAX_MESSAGE_JSON_DEPTH) {
+    throw new A2ADbError("A2A_MESSAGE_JSON_TOO_DEEP", "content_json 巢狀深度超過上限");
+  }
+  if (typeof value === "string") {
+    if (looksLikeEmbeddedSecret(value)) {
+      throw new A2ADbError("A2A_MESSAGE_CONTENT_FORBIDDEN", `content_json value 不可含憑證或 base64（${path || "root"}）`);
+    }
+    return;
+  }
   if (Array.isArray(value)) {
     for (let index = 0; index < value.length; index += 1) {
-      assertNoForbiddenJsonKeys(value[index], `${path}[${index}]`);
+      assertNoForbiddenJsonKeys(value[index], `${path}[${index}]`, depth + 1);
     }
     return;
   }
   if (value && typeof value === "object") {
     for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
-      if (FORBIDDEN_JSON_KEYS.has(key.toLowerCase())) {
+      if (isForbiddenJsonKey(key)) {
         throw new A2ADbError("A2A_MESSAGE_CONTENT_FORBIDDEN", `content_json 不得含 ${path}${key}`);
       }
-      assertNoForbiddenJsonKeys(nested, `${path}${key}.`);
+      assertNoForbiddenJsonKeys(nested, `${path}${key}.`, depth + 1);
     }
   }
 }
@@ -477,6 +513,9 @@ export function appendA2AMessage(
     throw new A2ADbError("A2A_MESSAGE_TOO_LONG", "A2A message 文字上限 8000 字");
   }
   if (contentJson !== null) {
+    if (Buffer.byteLength(contentJson, "utf8") > A2A_MAX_MESSAGE_JSON_BYTES) {
+      throw new A2ADbError("A2A_MESSAGE_TOO_LONG", "content_json 上限 32KB");
+    }
     let parsed: unknown;
     try {
       parsed = JSON.parse(contentJson) as unknown;
@@ -565,6 +604,11 @@ export interface A2AArtifactInput {
   now?: string;
 }
 
+function isSafeArtifactScope(value: string | null): boolean {
+  if (value === null) return true;
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value) && !value.includes("..");
+}
+
 export function insertA2AArtifact(db: DatabaseSync, input: A2AArtifactInput): A2AArtifactRow {
   if (!A2A_ARTIFACT_KINDS_SET.has(input.kind)) {
     throw new A2ADbError("A2A_INVALID_ARTIFACT_KIND", `未知 A2A artifact kind：${input.kind}`);
@@ -581,8 +625,18 @@ export function insertA2AArtifact(db: DatabaseSync, input: A2AArtifactInput): A2
   if (input.direction === "output" && input.grantSource !== "recipient_scope") {
     throw new A2ADbError("A2A_ARTIFACT_GRANT_SOURCE_INVALID", "output artifact 必須是 recipient_scope");
   }
-  if (!input.refId.trim() || !input.versionId.trim()) {
+  const refId = input.refId.trim();
+  const versionId = input.versionId.trim();
+  if (!refId || !versionId) {
     throw new A2ADbError("A2A_INVALID_ARTIFACT_REF", "artifact ref_id／version_id 必填");
+  }
+  if (refId.length > 512 || versionId.length > 512) {
+    throw new A2ADbError("A2A_INVALID_ARTIFACT_REF", "artifact ref 長度上限 512");
+  }
+  const normalizedBrandId = input.brandId?.trim() || null;
+  const normalizedCampaignId = input.campaignId?.trim() || null;
+  if (!isSafeArtifactScope(normalizedBrandId) || !isSafeArtifactScope(normalizedCampaignId)) {
+    throw new A2ADbError("A2A_INVALID_ARTIFACT_REF", "artifact scope 路徑不合法");
   }
   const now = input.now ?? new Date().toISOString();
   const sha256 = input.sha256.toLowerCase();
@@ -593,8 +647,8 @@ export function insertA2AArtifact(db: DatabaseSync, input: A2AArtifactInput): A2
     if (input.tenantId !== task.tenant_id) {
       throw new A2ADbError("A2A_CROSS_TENANT", "artifact tenant 必須與 task tenant 相同");
     }
-    const brandId = input.brandId?.trim() || null;
-    const campaignId = input.campaignId?.trim() || null;
+    const brandId = normalizedBrandId;
+    const campaignId = normalizedCampaignId;
     if (input.direction === "input") {
       let grants: Array<Record<string, unknown>> = [];
       try {
@@ -609,8 +663,8 @@ export function insertA2AArtifact(db: DatabaseSync, input: A2AArtifactInput): A2
           grant.tenant_id === input.tenantId &&
           (grant.brand_id ?? null) === brandId &&
           (grant.campaign_id ?? null) === campaignId &&
-          grant.ref_id === input.refId &&
-          grant.version_id === input.versionId &&
+          grant.ref_id === refId &&
+          grant.version_id === versionId &&
           String(grant.sha256 ?? "").toLowerCase() === sha256
         );
       });
@@ -638,8 +692,8 @@ export function insertA2AArtifact(db: DatabaseSync, input: A2AArtifactInput): A2
       input.tenantId,
       brandId,
       campaignId,
-      input.refId,
-      input.versionId,
+      refId,
+      versionId,
       sha256,
       input.grantSource,
       now,
@@ -653,8 +707,8 @@ export function insertA2AArtifact(db: DatabaseSync, input: A2AArtifactInput): A2
       tenant_id: input.tenantId,
       brand_id: brandId,
       campaign_id: campaignId,
-      ref_id: input.refId,
-      version_id: input.versionId,
+      ref_id: refId,
+      version_id: versionId,
       sha256,
       grant_source: input.grantSource,
       created_at: now,

@@ -11,7 +11,12 @@ import {
   getA2ATaskById,
   type A2ATaskRow,
 } from "../db/a2a-db";
-import { insertBotCallJournal } from "../db/bot-db";
+import {
+  getBotProposalById,
+  insertBotCallJournal,
+  markBotProposalExpiredByTimeout,
+  markBotProposalStale,
+} from "../db/bot-db";
 
 export class A2ABrokerError extends Error {
   status: number;
@@ -26,7 +31,7 @@ export class A2ABrokerError extends Error {
 
 export type A2ATaskSnapshotGuardResult =
   | { ok: true; executionDigest: string }
-  | { ok: false; code: string; message: string };
+  | { ok: false; code: string; message: string; retryable?: boolean };
 
 export type A2ATaskSnapshotGuard = (task: A2ATaskRow) => A2ATaskSnapshotGuardResult;
 
@@ -47,6 +52,41 @@ function markTaskStale(
      WHERE task_id = ? AND tenant_id = ? AND status = 'queued'`,
   ).run(params.code, params.now, params.taskId, params.tenantId);
   return getA2ATaskById(db, { taskId: params.taskId, tenantId: params.tenantId });
+}
+
+export type A2AParentDispatchContextResult =
+  | { ok: true; parentHop: number; visitedBots: string[] }
+  | { ok: false; code: string; message: string };
+
+/** nested dispatch 共用解析：parent 必須同 tenant 存在，sender 必須是 parent task 的參與 bot。 */
+export function resolveA2AParentDispatchContext(
+  db: DatabaseSync,
+  params: { tenantId: string; parentTaskId: string; senderBotId: string },
+): A2AParentDispatchContextResult {
+  const parent = getA2ATaskById(db, {
+    taskId: params.parentTaskId,
+    tenantId: params.tenantId,
+  });
+  if (!parent) {
+    return { ok: false, code: "A2A_PARENT_NOT_FOUND", message: "找不到 parent A2A task" };
+  }
+  if (parent.from_bot_id !== params.senderBotId && parent.to_bot_id !== params.senderBotId) {
+    return {
+      ok: false,
+      code: "A2A_PARENT_NOT_PARTICIPANT",
+      message: "sender 不是 parent A2A task 的參與 bot",
+    };
+  }
+  let visitedBots: string[] = [];
+  try {
+    const parsed = JSON.parse(parent.visited_bots_json) as unknown;
+    if (Array.isArray(parsed)) {
+      visitedBots = parsed.filter((item): item is string => typeof item === "string");
+    }
+  } catch {
+    visitedBots = [];
+  }
+  return { ok: true, parentHop: parent.hop, visitedBots };
 }
 
 export function claimA2ATaskWithGuards(
@@ -77,6 +117,9 @@ export function claimA2ATaskWithGuards(
   }
   const checked = params.guard(task);
   if (!checked.ok) {
+    if (checked.retryable) {
+      return { outcome: "not_claimable", task };
+    }
     const stale = markTaskStale(db, {
       taskId: task.task_id,
       tenantId: task.tenant_id,
@@ -123,13 +166,176 @@ export function claimA2ATaskWithGuards(
   return { outcome: "claimed", task: claimed, executionDigest: checked.executionDigest };
 }
 
+function jobIdFromProposalResult(resultJson: string | null): string | null {
+  if (!resultJson) return null;
+  try {
+    const parsed = JSON.parse(resultJson) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const record = parsed as Record<string, unknown>;
+    for (const key of ["job_id", "asset_job_id", "pending_job_id"]) {
+      const value = record[key];
+      if (typeof value === "string" && value.trim()) return value.trim();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * waiting_approval sweep：linked proposal 已到終態或 task 已過 TTL 時同步 task。
+ * 不自動重試、不執行 proposal；只把停滯狀態收斂成可稽核終態。
+ */
+export function reconcileWaitingApprovalA2ATasks(
+  db: DatabaseSync,
+  params: { tenantId?: string; now?: string } = {},
+): number {
+  const now = params.now ?? new Date().toISOString();
+  const where = ["status = 'waiting_approval'"];
+  const args: string[] = [];
+  if (params.tenantId) {
+    where.push("tenant_id = ?");
+    args.push(params.tenantId);
+  }
+  const rows = db
+    .prepare(`SELECT * FROM a2a_tasks WHERE ${where.join(" AND ")} ORDER BY created_at ASC`)
+    .all(...(args as never[])) as Array<Record<string, unknown>>;
+  let changed = 0;
+  for (const raw of rows) {
+    const task = getA2ATaskById(db, {
+      taskId: String(raw.task_id ?? ""),
+      tenantId: String(raw.tenant_id ?? ""),
+    });
+    if (!task || task.status !== "waiting_approval") continue;
+    if (task.expires_at <= now) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const info = db
+          .prepare(
+            `UPDATE a2a_tasks
+             SET status = 'expired', pending_proposal_id = NULL, error_code = 'A2A_TASK_EXPIRED',
+                 lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
+             WHERE task_id = ? AND tenant_id = ? AND status = 'waiting_approval'`,
+          )
+          .run(now, task.task_id, task.tenant_id);
+        if (Number(info.changes) > 0 && task.pending_proposal_id) {
+          const proposal = getBotProposalById(db, task.pending_proposal_id);
+          if (proposal && (proposal.status === "pending" || proposal.status === "confirmed")) {
+            markBotProposalStale(db, {
+              proposalId: proposal.proposal_id,
+              tenantId: proposal.tenant_id,
+              botId: proposal.bot_id,
+              errorCode: "A2A_TASK_EXPIRED",
+              now,
+            });
+          }
+        }
+        db.exec("COMMIT");
+        if (Number(info.changes) > 0) changed += 1;
+      } catch (error) {
+        try {
+          db.exec("ROLLBACK");
+        } catch {
+          // 交易已回滾
+        }
+        throw error;
+      }
+      continue;
+    }
+    if (!task.pending_proposal_id) {
+      const info = db
+        .prepare(
+          `UPDATE a2a_tasks
+           SET status = 'failed', error_code = 'RECIPIENT_PROPOSAL_MISSING',
+               lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
+           WHERE task_id = ? AND tenant_id = ? AND status = 'waiting_approval'`,
+        )
+        .run(now, task.task_id, task.tenant_id);
+      if (Number(info.changes) > 0) changed += 1;
+      continue;
+    }
+    let proposal = getBotProposalById(db, task.pending_proposal_id);
+    if (!proposal || proposal.tenant_id !== task.tenant_id) {
+      const info = db
+        .prepare(
+          `UPDATE a2a_tasks
+           SET status = 'failed', pending_proposal_id = NULL, error_code = 'RECIPIENT_PROPOSAL_MISSING',
+               lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
+           WHERE task_id = ? AND tenant_id = ? AND status = 'waiting_approval'
+             AND pending_proposal_id = ?`,
+        )
+        .run(now, task.task_id, task.tenant_id, task.pending_proposal_id);
+      if (Number(info.changes) > 0) changed += 1;
+      continue;
+    }
+    if (proposal.status === "pending" && proposal.expires_at < now) {
+      markBotProposalExpiredByTimeout(db, { proposalId: proposal.proposal_id, now });
+      proposal = getBotProposalById(db, proposal.proposal_id);
+    }
+    if (!proposal) continue;
+    if (
+      proposal.status === "pending" ||
+      proposal.status === "confirmed" ||
+      proposal.status === "applying"
+    ) {
+      continue;
+    }
+    if (proposal.status === "needs_reconcile") {
+      const info = db
+        .prepare(
+          `UPDATE a2a_tasks
+           SET status = 'needs_reconcile', pending_proposal_id = NULL,
+               error_code = COALESCE(error_code, 'RECIPIENT_PROPOSAL_NEEDS_RECONCILE'),
+               lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
+           WHERE task_id = ? AND tenant_id = ? AND status = 'waiting_approval'
+             AND pending_proposal_id = ?`,
+        )
+        .run(now, task.task_id, task.tenant_id, task.pending_proposal_id);
+      if (Number(info.changes) > 0) changed += 1;
+      continue;
+    }
+    let outcome: "completed" | "waiting_job" | "failed" | "stale" | null = null;
+    let errorCode: string | null = null;
+    let jobId: string | null = null;
+    if (proposal.status === "applied") {
+      jobId = jobIdFromProposalResult(proposal.result_json);
+      outcome = jobId ? "waiting_job" : "completed";
+    } else if (proposal.status === "expired") {
+      outcome = "failed";
+      errorCode = "RECIPIENT_PROPOSAL_EXPIRED";
+    } else if (proposal.status === "rejected") {
+      outcome = "failed";
+      errorCode = "RECIPIENT_PROPOSAL_REJECTED";
+    } else if (proposal.status === "stale") {
+      outcome = "stale";
+      errorCode = "RECIPIENT_PROPOSAL_STALE";
+    } else if (proposal.status === "failed") {
+      outcome = "failed";
+      errorCode = "RECIPIENT_PROPOSAL_FAILED";
+    }
+    if (!outcome) continue;
+    const synced = transitionWaitingApprovalA2ATask(db, {
+      tenantId: task.tenant_id,
+      taskId: task.task_id,
+      proposalId: task.pending_proposal_id,
+      outcome,
+      ...(jobId ? { jobId } : {}),
+      ...(errorCode ? { errorCode } : {}),
+      now,
+    });
+    if (synced) changed += 1;
+  }
+  return changed;
+}
+
 /** running 且 lease 已過期 → needs_reconcile（零自動重試）。回傳受影響列數。 */
 export function reconcileA2ATaskWorkerState(
   db: DatabaseSync,
   params: { tenantId?: string; now?: string } = {},
-): { expired_leases: number; orphaned_journals: number } {
+): { expired_leases: number; orphaned_journals: number; waiting_approval_synced: number } {
   const now = params.now ?? new Date().toISOString();
   const expiredLeases = reconcileExpiredA2ATaskLeases(db, { ...params, now });
+  const waitingApprovalSynced = reconcileWaitingApprovalA2ATasks(db, { ...params, now });
   const tenantClause = params.tenantId ? "AND j.tenant_id = ?" : "";
   const rows = db
     .prepare(
@@ -183,7 +389,7 @@ export function reconcileA2ATaskWorkerState(
       throw error;
     }
   }
-  return { expired_leases: expiredLeases, orphaned_journals: orphaned };
+  return { expired_leases: expiredLeases, orphaned_journals: orphaned, waiting_approval_synced: waitingApprovalSynced };
 }
 
 export function reconcileExpiredA2ATaskLeases(
@@ -557,6 +763,7 @@ export function transitionWaitingApprovalA2ATask(
     taskId: string;
     proposalId: string;
     outcome: "completed" | "waiting_job" | "failed" | "stale" | "cancelled";
+    fenceToken?: number;
     jobId?: string | null;
     errorCode?: string | null;
     now?: string;
@@ -582,7 +789,8 @@ export function transitionWaitingApprovalA2ATask(
        SET status = ?, pending_proposal_id = NULL, pending_job_id = ?,
            error_code = ?, lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
        WHERE task_id = ? AND tenant_id = ? AND status = 'waiting_approval'
-         AND pending_proposal_id = ?`,
+         AND pending_proposal_id = ?
+         AND (? IS NULL OR fence_token = ?)`,
     )
     .run(
       status,
@@ -594,8 +802,94 @@ export function transitionWaitingApprovalA2ATask(
       params.taskId,
       params.tenantId,
       params.proposalId,
+      params.fenceToken ?? null,
+      params.fenceToken ?? null,
     );
   return Number(info.changes) > 0;
+}
+
+export type CancelA2ATaskResult =
+  | { ok: true; task: A2ATaskRow }
+  | { ok: false; status: number; code: string; message: string; task?: A2ATaskRow };
+
+/** 人明確取消：只允許 queued／waiting_approval；running／waiting_job 走各自 reconcile/cancel 路徑。 */
+export function cancelA2ATask(
+  db: DatabaseSync,
+  params: {
+    tenantId: string;
+    taskId: string;
+    actor?: string | null;
+    reason?: string | null;
+    fenceToken?: number;
+    now?: string;
+  },
+): CancelA2ATaskResult {
+  const now = params.now ?? new Date().toISOString();
+  const task = getA2ATaskById(db, { taskId: params.taskId, tenantId: params.tenantId });
+  if (!task) {
+    return { ok: false, status: 404, code: "A2A_TASK_NOT_FOUND", message: "找不到 A2A task" };
+  }
+  if (task.status === "cancelled") return { ok: true, task };
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    let changed = false;
+    if (task.status === "queued") {
+      const info = db
+        .prepare(
+          `UPDATE a2a_tasks
+           SET status = 'cancelled', error_code = 'A2A_TASK_CANCELLED', updated_at = ?
+           WHERE task_id = ? AND tenant_id = ? AND status = 'queued'`,
+        )
+        .run(now, task.task_id, task.tenant_id);
+      changed = Number(info.changes) > 0;
+    } else if (task.status === "waiting_approval" && task.pending_proposal_id) {
+      changed = transitionWaitingApprovalA2ATask(db, {
+        tenantId: task.tenant_id,
+        taskId: task.task_id,
+        proposalId: task.pending_proposal_id,
+        outcome: "cancelled",
+        ...(params.fenceToken !== undefined ? { fenceToken: params.fenceToken } : {}),
+        errorCode: "A2A_TASK_CANCELLED",
+        now,
+      });
+      if (changed) {
+        const proposal = getBotProposalById(db, task.pending_proposal_id);
+        if (proposal && (proposal.status === "pending" || proposal.status === "confirmed")) {
+          markBotProposalStale(db, {
+            proposalId: proposal.proposal_id,
+            tenantId: proposal.tenant_id,
+            botId: proposal.bot_id,
+            errorCode: "A2A_TASK_CANCELLED",
+            now,
+          });
+        }
+      }
+    }
+    if (!changed) {
+      db.exec("ROLLBACK");
+      const current = getA2ATaskById(db, { taskId: task.task_id, tenantId: task.tenant_id }) ?? task;
+      if (current.status === "cancelled") return { ok: true, task: current };
+      return {
+        ok: false,
+        status: 409,
+        code: "A2A_TASK_NOT_CANCELLABLE",
+        message: `A2A task 狀態為 ${current.status}，不可取消`,
+        task: current,
+      };
+    }
+    db.exec("COMMIT");
+    return {
+      ok: true,
+      task: getA2ATaskById(db, { taskId: task.task_id, tenantId: task.tenant_id }) ?? task,
+    };
+  } catch (error) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // 交易已回滾
+    }
+    throw error;
+  }
 }
 
 export function syncWaitingJobA2ATaskFromAssetJob(

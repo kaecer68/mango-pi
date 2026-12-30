@@ -10,6 +10,7 @@ import {
   appendA2AMessage,
   getA2ATaskById,
   insertA2AArtifact,
+  insertA2ATask,
   listA2AArtifacts,
   listA2AMessages,
   listA2ATasks,
@@ -271,6 +272,63 @@ function botProposalUrl(proposalId: string, action: "confirm" | "apply"): string
   return `/api/bots/${encodeURIComponent("orchestrator")}/proposals/${encodeURIComponent(proposalId)}/${action}`;
 }
 
+function insertParentTask(
+  tenantDir: string,
+  taskId: string,
+  fromBotId: string,
+  toBotId: string,
+  hop: number,
+  visitedBots: string[],
+): void {
+  const db = CatalogDb.open(tenantDir);
+  try {
+    insertA2ATask(db.db, {
+      task_id: taskId,
+      tenant_id: "demo-tenant",
+      from_bot_id: fromBotId,
+      from_bot_digest: "a".repeat(64),
+      from_resolved_model_digest: "b".repeat(64),
+      to_bot_id: toBotId,
+      to_bot_digest: "c".repeat(64),
+      to_resolved_model_digest: "d".repeat(64),
+      grantor_principal: "owner-1",
+      grantor_scope_json: JSON.stringify({ tenantId: "demo-tenant" }),
+      grantor_route_fingerprint: "1".repeat(64),
+      grantor_grant_count: 1,
+      sender_policy_digest: "e".repeat(64),
+      recipient_policy_digest: "f".repeat(64),
+      sender_role_execution_context_digest: "2".repeat(64),
+      recipient_role_execution_context_digest: "3".repeat(64),
+      parent_task_id: null,
+      hop,
+      visited_bots_json: JSON.stringify(visitedBots),
+      source_scope_json: JSON.stringify({ tenant: "demo-tenant", page: "/home" }),
+      handoff_brief: "parent brief",
+      requested_tools_json: JSON.stringify([]),
+      requested_proposal_kinds_json: JSON.stringify([]),
+      output_contract_json: JSON.stringify({ kind: "proposal", max_items: 1 }),
+      artifact_grants_json: JSON.stringify([]),
+      purpose: "execute",
+      budget_json: JSON.stringify({ max_cost_usd: 1, max_calls: 1 }),
+      max_calls: 1,
+      idempotency_digest: "9".repeat(64),
+      confirmation_digest: "8".repeat(64),
+      execution_digest: "8".repeat(64),
+      confirmed_by: "owner-1",
+      confirmed_at: "2026-12-28T00:00:00.000Z",
+      status: "completed",
+      idempotency_key: `idem-${taskId}`,
+      sender_route_fingerprint: "7".repeat(64),
+      recipient_route_fingerprint: "6".repeat(64),
+      recipient_profile_id: "content-collab",
+      recipient_profile_revision: 1,
+      expires_at: "2099-01-01T00:00:00.000Z",
+    });
+  } finally {
+    db.close();
+  }
+}
+
 describe("Phase 3 A2A：confirm／apply 建立 queued task", () => {
   it("confirm 固定 grantor；apply 建立 queued a2a_task、連結 proposal、重播不重複；flag off fail closed", async () => {
     const f = setup();
@@ -455,8 +513,12 @@ describe("Phase 3 A2A：confirm／apply 建立 queued task", () => {
       const tamperedRes = await app.request(
         `/api/a2a/tasks/${encodeURIComponent(tasks[0].task_id)}?tenant=demo-tenant`,
       );
-      expect(tamperedRes.status).toBe(409);
-      expect((await json(tamperedRes)).code).toBe("A2A_ARTIFACT_INTEGRITY_FAILED");
+      expect(tamperedRes.status).toBe(200);
+      const tamperedDetail = await json(tamperedRes);
+      expect(tamperedDetail.artifacts).toHaveLength(0);
+      expect(tamperedDetail.artifact_errors).toEqual([
+        expect.objectContaining({ code: "A2A_ARTIFACT_INTEGRITY_FAILED" }),
+      ]);
       const offApiRes = await offApp.request(`/api/a2a/tasks?tenant=demo-tenant`);
       expect(offApiRes.status).toBe(400);
 
@@ -509,6 +571,142 @@ describe("Phase 3 A2A：confirm／apply 建立 queued task", () => {
 });
 
 
+describe("Phase 3 A2A：nested dispatch（parent hop／visited）與 cancel API", () => {
+  it("parent task 參與者才可 nested dispatch；hop/visited 入 digest 與 guard；tamper → stale", async () => {
+    const f = setup();
+    writeTenantRoleOverride(f.tenantsRoot, "demo-tenant", "strategist", {
+      provider: "custom-openai",
+      model: "m-chat",
+      thinking: "off",
+    });
+    const seed = runBotProjectionSeed({
+      registryDir: f.registryDir,
+      tenantsRoot: f.tenantsRoot,
+      configPath: f.configPath,
+    });
+    expect(seed.verified).toBe(true);
+    insertParentTask(
+      f.tenantDir,
+      "task-parent-1",
+      "orchestrator",
+      "role:copywriter",
+      1,
+      ["orchestrator", "role:copywriter"],
+    );
+    const app = makeApp(
+      f,
+      true,
+      { kind: "proposal", max_items: 1 },
+      { to_bot_id: "role:strategist", parent_task_id: "task-parent-1" },
+    );
+    const proposalId = await issueDispatch(app);
+    const confirmRes = await app.request(botProposalUrl(proposalId, "confirm"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", confirmed_by: "owner-1" }),
+    });
+    if (confirmRes.status !== 200) throw new Error(`confirm failed: ${JSON.stringify(await json(confirmRes))}`);
+    const applyRes = await app.request(botProposalUrl(proposalId, "apply"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", operator: "owner-1" }),
+    });
+    if (applyRes.status !== 200) throw new Error(`apply failed: ${JSON.stringify(await json(applyRes))}`);
+
+    const db = CatalogDb.open(f.tenantDir);
+    try {
+      const child = listA2ATasks(db.db, { tenantId: "demo-tenant" }).find(
+        (task) => task.from_bot_id === "orchestrator" && task.to_bot_id === "role:strategist",
+      );
+      expect(child).toBeTruthy();
+      expect(child!.parent_task_id).toBe("task-parent-1");
+      expect(child!.hop).toBe(2);
+      expect(JSON.parse(child!.visited_bots_json)).toEqual([
+        "orchestrator",
+        "role:copywriter",
+        "role:strategist",
+      ]);
+      const deps = {
+        tenantsRoot: f.tenantsRoot,
+        registryDir: f.registryDir,
+        configPath: f.configPath,
+        credentialsPath: f.credentialsPath,
+        providerCenterEnv: {},
+        botRouterEnabled: true,
+        a2aEnabled: true,
+      } as unknown as ApiDeps;
+      const guard = createA2ATaskSnapshotGuard(deps, db.db);
+      expect(guard(child!)).toMatchObject({ ok: true, executionDigest: child!.confirmation_digest });
+      db.db.prepare("UPDATE a2a_tasks SET hop = 3 WHERE task_id = ?").run(child!.task_id);
+      const hopTampered = getA2ATaskById(db.db, { taskId: child!.task_id })!;
+      expect(guard(hopTampered)).toMatchObject({ ok: false, code: "A2A_TASK_STALE" });
+      db.db.prepare("UPDATE a2a_tasks SET hop = 2 WHERE task_id = ?").run(child!.task_id);
+      db.db
+        .prepare("UPDATE a2a_tasks SET visited_bots_json = ? WHERE task_id = ?")
+        .run(JSON.stringify(["orchestrator", "role:copywriter", "role:strategist", "extra"]), child!.task_id);
+      const visitedTampered = getA2ATaskById(db.db, { taskId: child!.task_id })!;
+      expect(guard(visitedTampered)).toMatchObject({ ok: false, code: "A2A_TASK_STALE" });
+    } finally {
+      db.close();
+    }
+
+    insertParentTask(
+      f.tenantDir,
+      "task-parent-2",
+      "role:copywriter",
+      "role:strategist",
+      1,
+      ["role:copywriter", "role:strategist"],
+    );
+    const nonParticipantApp = makeApp(
+      f,
+      true,
+      { kind: "proposal", max_items: 1 },
+      { to_bot_id: "role:strategist", parent_task_id: "task-parent-2" },
+    );
+    const badProposalId = await issueDispatch(nonParticipantApp);
+    const badConfirm = await nonParticipantApp.request(botProposalUrl(badProposalId, "confirm"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", confirmed_by: "owner-1" }),
+    });
+    expect(badConfirm.status).toBe(409);
+    expect((await json(badConfirm)).code).toBe("A2A_PARENT_NOT_PARTICIPANT");
+  });
+
+  it("POST /api/a2a/tasks/:taskId/cancel 只取消 queued，重播 idempotent", async () => {
+    const f = setup();
+    const app = makeApp(f, true, { kind: "proposal", max_items: 1 }, { requested_proposal_kinds: [] });
+    const proposalId = await issueDispatch(app);
+    await app.request(botProposalUrl(proposalId, "confirm"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", confirmed_by: "owner-1" }),
+    });
+    await app.request(botProposalUrl(proposalId, "apply"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", operator: "owner-1" }),
+    });
+    const db = CatalogDb.open(f.tenantDir);
+    let taskId = "";
+    try {
+      taskId = listA2ATasks(db.db, { tenantId: "demo-tenant" })[0]!.task_id;
+    } finally {
+      db.close();
+    }
+    for (let i = 0; i < 2; i += 1) {
+      const res = await app.request(`/api/a2a/tasks/${encodeURIComponent(taskId)}/cancel`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tenant: "demo-tenant", actor: "owner-1" }),
+      });
+      expect(res.status).toBe(200);
+      expect((await json(res)).task.status).toBe("cancelled");
+    }
+  });
+});
+
 describe("Phase 3 A2A：worker 實際執行（真實 guard／recipient model）", () => {
   it("queued task 經 worker 完成、寫 reply message 與 output artifact、journal finished", async () => {
     const f = setup();
@@ -551,6 +749,14 @@ describe("Phase 3 A2A：worker 實際執行（真實 guard／recipient model）"
       botRouterEnabled: true,
       a2aEnabled: true,
     } as unknown as ApiDeps;
+    const workerArtifactDir = path.join(f.tenantDir, "a2a", "artifacts");
+    fs.mkdirSync(workerArtifactDir, { recursive: true });
+    const workerArtifactBytes = Buffer.from("verdict-worker-1-result");
+    const workerArtifactSha = crypto
+      .createHash("sha256")
+      .update(workerArtifactBytes)
+      .digest("hex");
+    fs.writeFileSync(path.join(workerArtifactDir, "verdict-worker-1"), workerArtifactBytes);
     const ran = await runA2ATaskOnce(deps, {
       tenantId: "demo-tenant",
       taskId,
@@ -561,7 +767,7 @@ describe("Phase 3 A2A：worker 實際執行（真實 guard／recipient model）"
             kind: "verdict",
             ref_id: "verdict-worker-1",
             version_id: "v1",
-            sha256: "a".repeat(64),
+            sha256: workerArtifactSha,
           },
         ],
         usage: { input_tokens: 3, output_tokens: 5, estimated_usd: 0.25 },

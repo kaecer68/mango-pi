@@ -10,11 +10,12 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Hono } from "hono";
 import type { ApiDeps } from "./deps";
-import { apiError, pickString, requireTenantDir } from "./utils";
+import { apiError, pickString, readJsonBody, requireTenantDir } from "./utils";
 import { isA2AEnabled } from "../../shared/feature-flags";
 import { A2A_API_VERSION } from "../../shared/a2a-types";
 import { CatalogDb } from "../../core/db/catalog-db";
 import { checkA2AArtifactRead } from "../../core/runtime/a2a-artifact-read";
+import { cancelA2ATask } from "../../core/runtime/a2a-broker";
 import {
   getA2ATaskById,
   listA2AArtifacts,
@@ -152,6 +153,7 @@ export function registerA2ARoutes(app: Hono, deps: ApiDeps): void {
       if (!task) throw apiError(404, "找不到 A2A task", "A2A_TASK_NOT_FOUND");
       const artifacts = listA2AArtifacts(db.db, { taskId, tenantId: tenant });
       const readableArtifacts = [];
+      const artifactErrors: Array<{ artifact_id: string; code: string; message: string }> = [];
       for (const artifact of artifacts) {
         const checked = checkA2AArtifactRead({
           tenantDir,
@@ -161,7 +163,12 @@ export function registerA2ARoutes(app: Hono, deps: ApiDeps): void {
           db: db.db,
         });
         if (!checked.ok) {
-          throw apiError(409, checked.message, checked.code);
+          artifactErrors.push({
+            artifact_id: artifact.artifact_id,
+            code: checked.code,
+            message: checked.message,
+          });
+          continue;
         }
         readableArtifacts.push(artifactView(artifact));
       }
@@ -171,6 +178,51 @@ export function registerA2ARoutes(app: Hono, deps: ApiDeps): void {
         task: taskView(task),
         messages: listA2AMessages(db.db, { taskId, tenantId: tenant }).map(messageView),
         artifacts: readableArtifacts,
+        artifact_errors: artifactErrors,
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  app.post("/api/a2a/tasks/:taskId/cancel", async (c) => {
+    if (pickString(c.req.query("bot_id"), c.req.query("botId"))) {
+      throw apiError(
+        400,
+        "A2A 唯讀／取消 API 僅供人類 console，不接受 bot_id caller 身分",
+        "BOT_CALLER_NOT_SUPPORTED",
+      );
+    }
+    const body = await readJsonBody(c);
+    const tenant = pickString(body.tenant, body.tenant_id, body.tenantId, c.req.query("tenant"));
+    if (!tenant) throw apiError(400, "缺少 tenant 參數", "INVALID_PARAM");
+    const taskId = pickString(c.req.param("taskId"));
+    if (!taskId) throw apiError(400, "taskId 不合法", "INVALID_PARAM");
+    const tenantDir = requireTenantDir(deps, tenant);
+    const dbFile = path.join(tenantDir, "assets", "catalog.db");
+    if (!fs.existsSync(dbFile)) throw apiError(404, "找不到 A2A task", "A2A_TASK_NOT_FOUND");
+    const fenceTokenRaw = body.fence_token ?? body.fenceToken;
+    let fenceToken: number | undefined;
+    if (fenceTokenRaw !== undefined && fenceTokenRaw !== null) {
+      if (typeof fenceTokenRaw !== "number" || !Number.isInteger(fenceTokenRaw) || fenceTokenRaw < 0) {
+        throw apiError(400, "fence_token 不合法", "INVALID_PARAM");
+      }
+      fenceToken = fenceTokenRaw;
+    }
+    const db = CatalogDb.open(tenantDir);
+    try {
+      const result = cancelA2ATask(db.db, {
+        tenantId: tenant,
+        taskId,
+        actor: pickString(body.actor, body.cancelled_by, body.cancelledBy),
+        reason: pickString(body.reason),
+        ...(fenceToken !== undefined ? { fenceToken } : {}),
+      });
+      if (!result.ok) throw apiError(result.status, result.message, result.code);
+      return c.json({
+        ok: true,
+        a2aApiVersion: A2A_API_VERSION,
+        task: taskView(result.task),
       });
     } finally {
       db.close();

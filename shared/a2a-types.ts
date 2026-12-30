@@ -167,10 +167,17 @@ export interface A2ATaskListResponse {
   tasks: A2ATaskView[];
 }
 
+export interface A2AArtifactViewError {
+  artifact_id: string;
+  code: string;
+  message: string;
+}
+
 export interface A2ATaskDetailResponse {
   ok: true;
   a2aApiVersion: number;
   task: A2ATaskView;
   messages: A2AMessageView[];
   artifacts: A2AArtifactView[];
+  artifact_errors?: A2AArtifactViewError[];
 }

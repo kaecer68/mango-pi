@@ -99,17 +99,19 @@ export interface A2AExtensionMaterial {
   ttl_sec: number;
   parent_task_id: string | null;
   hop: number;
+  visited_bots: string[];
 }
 
 export interface A2AExtensionMaterialInput extends Omit<
   A2AExtensionMaterial,
-  "requested_tools" | "requested_proposal_kinds" | "artifact_grants" | "write_target" | "parent_task_id"
+  "requested_tools" | "requested_proposal_kinds" | "artifact_grants" | "write_target" | "parent_task_id" | "visited_bots"
 > {
   requested_tools: readonly string[];
   requested_proposal_kinds: readonly string[];
   artifact_grants: readonly A2AArtifactGrant[];
   write_target?: Record<string, unknown> | null;
   parent_task_id?: string | null;
+  visited_bots?: readonly string[];
 }
 
 export function buildA2AExtensionMaterial(input: A2AExtensionMaterialInput): A2AExtensionMaterial {
@@ -120,6 +122,7 @@ export function buildA2AExtensionMaterial(input: A2AExtensionMaterialInput): A2A
     artifact_grants: canonicalGrants([...input.artifact_grants]),
     write_target: input.write_target ?? null,
     parent_task_id: input.parent_task_id ?? null,
+    visited_bots: sortedUnique([...(input.visited_bots ?? [])]),
   };
 }
 
@@ -128,6 +131,7 @@ export interface A2AExtensionRowOverrides {
   /** Apply 時以當下 recipient 狀態重建，用於偵測 recipient snapshot 漂移。 */
   recipient?: A2ARecipientSnapshot;
   hop?: number;
+  visited_bots?: readonly string[];
 }
 
 /** 由 durable dispatch proposal row 重建 A2A extension material；缺任何 snapshot 欄位一律 fail closed。 */
@@ -212,6 +216,7 @@ export function buildA2AExtensionFromProposalRow(
       ttl_sec: payload.ttl_sec,
       parent_task_id: payload.parent_task_id ?? null,
       hop: overrides.hop ?? 1,
+      visited_bots: overrides.visited_bots ?? [row.bot_id, recipient.to_bot_id],
     }),
   };
 }
