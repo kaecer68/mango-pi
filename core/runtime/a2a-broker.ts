@@ -390,7 +390,7 @@ export function reconcileWaitingJobA2ATasks(
     }
     const job = db
       .prepare(
-        `SELECT id, status, a2a_task_id, error_code, reconcile_from_status
+        `SELECT id, status, a2a_task_id, error_code, reconcile_from_status, updated_at
          FROM asset_jobs WHERE id = ? AND tenant_id = ?`,
       )
       .get(pendingJobId, tenantId) as
@@ -400,6 +400,7 @@ export function reconcileWaitingJobA2ATasks(
           a2a_task_id?: unknown;
           error_code?: unknown;
           reconcile_from_status?: unknown;
+          updated_at?: unknown;
         }
       | undefined;
     if (!job || job.a2a_task_id !== taskId) {
@@ -433,6 +434,12 @@ export function reconcileWaitingJobA2ATasks(
       continue;
     }
     if (typeof raw.expires_at !== "string" || raw.expires_at > now) continue;
+    // N3：近期仍有狀態更新（可能是 active runner／長 adapter call）先不殺，避免錯殺。
+    const jobUpdatedMs =
+      typeof job.updated_at === "string" ? Date.parse(job.updated_at) : Number.NaN;
+    if (Number.isFinite(jobUpdatedMs) && Date.parse(now) - jobUpdatedMs < 5 * 60_000) {
+      continue;
+    }
     // waiting_job TTL 到了：停止非終態 job（不重試付費），task 收斂 needs_reconcile。
     db.exec("BEGIN IMMEDIATE");
     try {
@@ -453,6 +460,7 @@ export function reconcileWaitingJobA2ATasks(
           tenantId,
           jobStatus,
         );
+      let synced = false;
       if (Number(jobUpdate.changes) > 0) {
         db.prepare("INSERT INTO asset_job_events (job_id, at, status, detail_json) VALUES (?, ?, ?, ?)")
           .run(
@@ -461,15 +469,17 @@ export function reconcileWaitingJobA2ATasks(
             "needs_reconcile",
             JSON.stringify({ from: jobStatus, reason: "A2A_TASK_EXPIRED" }),
           );
+        // N3：只有真的成功把 job 轉成 needs_reconcile 才同步 task；UPDATE 0 列（並行 committed／changed）
+        // 不再誤寫 task；下一個 sweep 會依實際 job 狀態同步。
+        synced = syncWaitingJobA2ATaskFromAssetJob(db, {
+          tenantId,
+          taskId,
+          jobId: pendingJobId,
+          jobStatus: "needs_reconcile",
+          errorCode: "A2A_TASK_EXPIRED",
+          now,
+        });
       }
-      const synced = syncWaitingJobA2ATaskFromAssetJob(db, {
-        tenantId,
-        taskId,
-        jobId: pendingJobId,
-        jobStatus: "needs_reconcile",
-        errorCode: "A2A_TASK_EXPIRED",
-        now,
-      });
       db.exec("COMMIT");
       if (Number(jobUpdate.changes) > 0 || synced) changed += 1;
     } catch (error) {

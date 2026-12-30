@@ -118,7 +118,9 @@ import {
   cancelAssetJob,
   createAssetGenerationJob,
   previewAssetGenerationPlan,
-  reconcileAssetJob,
+  ASSET_JOB_DEFAULT_COST_CAP_USD,
+  ASSET_JOB_MAX_COST_CAP_USD,
+  reconcileAssetJobWithGuards,
   resumeAssetJobAfterCutoverReconcile,
   runAssetGenerationJob,
   type AssetJobRouteBinding,
@@ -1390,13 +1392,15 @@ function isAssetGenerationProposalKind(kind: HarnessProposalKind): boolean {
  * H1：付費資產提案的伺服器側成本上限（不信任模型自選）。
  * 未帶 cost_cap_usd 時補安全預設；任何提案不得超過伺服器硬上限。
  */
-const ASSET_PROPOSAL_DEFAULT_COST_CAP_USD = 0.5;
-const ASSET_PROPOSAL_MAX_COST_CAP_USD = 1;
+const ASSET_PROPOSAL_DEFAULT_COST_CAP_USD = ASSET_JOB_DEFAULT_COST_CAP_USD;
+const ASSET_PROPOSAL_MAX_COST_CAP_USD = ASSET_JOB_MAX_COST_CAP_USD;
 
 function sanitizeAssetMetadataText(value: string): string {
   return value
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
     .replace(/\r\n/g, "\n")
+    .replace(/</g, "‹")
+    .replace(/>/g, "›")
     .trim();
 }
 
@@ -2077,10 +2081,10 @@ function buildConfirmation(
       pickString(effectiveBody.prompt, effectiveBody.instructions) ?? null;
     const effectiveWidth = Number.isInteger(Number(effectiveBody.width))
       ? Number(effectiveBody.width)
-      : currentVersion.width ?? null;
+      : currentVersion.width ?? 1024;
     const effectiveHeight = Number.isInteger(Number(effectiveBody.height))
       ? Number(effectiveBody.height)
-      : currentVersion.height ?? null;
+      : currentVersion.height ?? 1024;
     const effectiveAspectRatio =
       pickString(effectiveBody.aspectRatio, effectiveBody.aspect_ratio) ??
       currentVersion.aspect_ratio ??
@@ -2092,10 +2096,12 @@ function buildConfirmation(
     );
     const effectiveMaxQaCalls = Math.max(1, Number(effectiveBody.maxQaCalls ?? 1));
     let previewAdapterId: string | null = null;
-    try {
-      previewAdapterId = resolveAssetActionAdapter(deps).name;
-    } catch {
-      previewAdapterId = null;
+    if (target.proposalKind !== "update_asset_metadata") {
+      try {
+        previewAdapterId = resolveAssetActionAdapter(deps).name;
+      } catch {
+        previewAdapterId = null;
+      }
     }
     return {
       type: "json_preview",
@@ -2244,7 +2250,7 @@ function buildConfirmation(
         artifact_grant_count: grants.length,
         budget: payload.budget ?? null,
         budget_enforcement_note:
-          "budget.max_calls 由 server broker 強制上限；budget.max_cost_usd 目前僅記錄與顯示，尚未強制。",
+          "budget.max_calls 由 server broker 強制上限；asset proposal job 另以 task budget.max_cost_usd 強制成本上限（其他非 asset A2A 任務 max_cost_usd 仍僅記錄與顯示）。",
         ttl_sec: payload.ttl_sec ?? null,
         parent_task_id: parentTaskId,
         hop: previewHop,
@@ -3422,10 +3428,34 @@ export async function runAssetProposalJobById(
       const latest = db.getAssetJob(jobId);
       if (!latest) return;
       const now = new Date().toISOString();
-      if (code === "CUTOVER_LOCK_BUSY" && latest.status === "planned") {
-        // H2：鎖忙碌是暫時性錯誤；保持 planned，下個 worker tick／重試排程可接手。
+      if (
+        (code === "CUTOVER_LOCK_BUSY" || code === "A2A_PROPOSAL_IN_PROGRESS") &&
+        latest.status === "planned"
+      ) {
+        // H2：鎖忙碌／來源 proposal applying 是暫時性錯誤；保持 planned，下個 worker tick／重試排程可接手。
         scheduleAssetProposalJobExecution(deps, tenantId, jobId, 1000);
         return;
+      }
+      if (
+        code === "CUTOVER_LOCK_BUSY" &&
+        latest.status === "generating" &&
+        latest.actual_cost_usd === 0 &&
+        !latest.actual_cost_unknown &&
+        !latest.usage_recorded &&
+        latest.staging_files.length === 0 &&
+        latest.staging_manifest.length === 0
+      ) {
+        // N2：第一次 claim 前的 lock busy（尚未有任何付費呼叫）→ 還原 planned 重試，不進 needs_reconcile。
+        const restored = db.transitionAssetJob(jobId, ["generating"], "planned", {
+          reconcile_from_status: null,
+          error_code: null,
+          error_message: null,
+          staging_dir: null,
+        });
+        if (restored) {
+          scheduleAssetProposalJobExecution(deps, tenantId, jobId, 1000);
+          return;
+        }
       }
       const terminal = ["committed", "quarantined", "failed", "cancelled"];
       if (!terminal.includes(latest.status)) {
@@ -3475,6 +3505,18 @@ export async function runAssetProposalJobById(
       }
     };
     try {
+      if (
+        job.cost_limit_usd === null ||
+        !Number.isFinite(job.cost_limit_usd) ||
+        job.cost_limit_usd <= 0 ||
+        job.cost_limit_usd > ASSET_PROPOSAL_MAX_COST_CAP_USD
+      ) {
+        throw new AssetJobError(
+          "RECONFIRMATION_REQUIRED",
+          `asset job 成本上限無效或超過伺服器上限 ${ASSET_PROPOSAL_MAX_COST_CAP_USD}`,
+          409,
+        );
+      }
       if (!job.proposal_id) {
         throw apiError(409, "asset job 缺少 proposal_id", "PROPOSAL_NOT_FOUND");
       }
@@ -3538,7 +3580,12 @@ export async function runAssetProposalJobById(
         }
         const checked = guard!(task);
         if (!checked.ok) {
-          return { ok: false as const, code: checked.code, message: checked.message };
+          return {
+            ok: false as const,
+            code: checked.code,
+            message: checked.message,
+            ...(checked.retryable ? { retryable: true } : {}),
+          };
         }
         if (
           checked.executionDigest !== task.confirmation_digest ||
@@ -3658,6 +3705,24 @@ function scheduleAssetProposalJobExecution(
     kickAssetProposalJob(deps, tenantId, jobId);
   }, delayMs);
   timer.unref?.();
+}
+
+function restoreWaitingJobTask(
+  db: DatabaseSync,
+  tenantId: string,
+  taskId: string,
+  jobId: string,
+): boolean {
+  const info = db
+    .prepare(
+      `UPDATE a2a_tasks
+       SET status = 'waiting_job', error_code = NULL,
+           lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
+       WHERE task_id = ? AND tenant_id = ? AND pending_job_id = ?
+         AND status IN ('waiting_job', 'needs_reconcile')`,
+    )
+    .run(new Date().toISOString(), taskId, tenantId, jobId);
+  return Number(info.changes) > 0;
 }
 
 async function executeAssetProposalAction(
@@ -5112,7 +5177,15 @@ async function runFlagOnHarnessChatRequest(
       if (!job || job.tenant_id !== tenant) {
         throw apiError(404, `找不到 asset job：${jobId}`, "NOT_FOUND");
       }
-      const reconciled = reconcileAssetJob(db, jobId, tenantDir);
+      const reconciled = reconcileAssetJobWithGuards({
+        db,
+        jobId,
+        tenantDir,
+        force: body.force === true,
+      });
+      if (job.a2a_task_id && ["planned", "generated", "qa"].includes(reconciled.status)) {
+        restoreWaitingJobTask(db.db, tenant, job.a2a_task_id, jobId);
+      }
       if (["planned", "generated", "qa"].includes(reconciled.status)) {
         scheduleAssetProposalJobExecution(deps, tenant, jobId);
       }
@@ -5145,20 +5218,27 @@ async function runFlagOnHarnessChatRequest(
       if (!row || row.tenant_id !== tenant) {
         throw apiError(404, "找不到 asset proposal", "PROPOSAL_NOT_FOUND");
       }
+      if (row.status !== "applied") {
+        throw apiError(409, "asset proposal 尚未套用", "PROPOSAL_NOT_APPLIED");
+      }
       const target = JSON.parse(row.target_json) as HarnessProposalTargetV2;
-      if (target.kind !== "asset_action" || target.proposalKind === "update_asset_metadata") {
+      if (
+        target.kind !== "asset_action" ||
+        target.proposalKind === "update_asset_metadata" ||
+        row.kind !== target.proposalKind
+      ) {
         throw apiError(409, "asset job proposal 不是可付費 asset_action", "ASSET_TARGET_MISMATCH");
       }
       if (job.a2a_task_id) {
         const task = getA2ATaskById(db.db, { taskId: job.a2a_task_id, tenantId: tenant });
         const resumableTask =
           task &&
-          (task.status === "waiting_job" ||
-            (task.status === "needs_reconcile" && task.pending_job_id === jobId));
+          task.pending_job_id === jobId &&
+          (task.status === "waiting_job" || task.status === "needs_reconcile");
         if (!resumableTask) {
           throw apiError(
             409,
-            "A2A task 不在 waiting_job／可恢復 needs_reconcile，無法恢復 asset job",
+            "A2A task 不在 waiting_job／可恢復 needs_reconcile 或 pending_job_id 不符",
             "A2A_TASK_NOT_RECOVERABLE",
           );
         }
@@ -5189,6 +5269,13 @@ async function runFlagOnHarnessChatRequest(
         if (!Number.isFinite(parsedLimit) || parsedLimit <= 0) {
           throw apiError(400, "reconfirmedCostLimitUsd 不合法", "INVALID_BODY");
         }
+        if (parsedLimit > ASSET_PROPOSAL_MAX_COST_CAP_USD) {
+          throw apiError(
+            400,
+            `reconfirmedCostLimitUsd 超過伺服器上限 ${ASSET_PROPOSAL_MAX_COST_CAP_USD}`,
+            "ASSET_COST_CAP_EXCEEDS_SERVER_MAX",
+          );
+        }
         reconfirmedCostLimitUsd = parsedLimit;
       }
       const adapter = resolveAssetActionAdapter(deps);
@@ -5202,15 +5289,7 @@ async function runFlagOnHarnessChatRequest(
         ...(reconfirmedCostLimitUsd !== undefined ? { reconfirmedCostLimitUsd } : {}),
       });
       if (job.a2a_task_id) {
-        db.db
-          .prepare(
-            `UPDATE a2a_tasks
-             SET status = 'waiting_job', error_code = NULL,
-                 lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
-             WHERE task_id = ? AND tenant_id = ? AND pending_job_id = ?
-               AND status IN ('waiting_job', 'needs_reconcile')`,
-          )
-          .run(new Date().toISOString(), job.a2a_task_id, tenant, jobId);
+        restoreWaitingJobTask(db.db, tenant, job.a2a_task_id, jobId);
       }
       if (["planned", "generated", "qa"].includes(resumed.job.status)) {
         scheduleAssetProposalJobExecution(deps, tenant, jobId);

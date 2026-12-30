@@ -297,6 +297,30 @@ export function reconcileAndListQueuedA2ATasksForWorker(deps: ApiDeps): A2AWorke
         for (const item of planned) {
           if (typeof item.id === "string" && item.id) plannedAssetJobIds.push(item.id);
         }
+        // N4：direct（非 A2A）proposal job 也可能在 apply 後 crash／關閉 auto schedule；一併接手 planned。
+        const directPlanned = db.db
+          .prepare(
+            `SELECT j.id FROM asset_jobs j
+             JOIN bot_proposals p
+               ON p.proposal_id = j.proposal_id AND p.tenant_id = j.tenant_id
+             WHERE j.tenant_id = ?
+               AND j.a2a_task_id IS NULL
+               AND j.status = 'planned'
+               AND p.status = 'applied'
+               AND p.kind IN ('revise_asset', 'regenerate_asset', 'create_asset_variant')
+             ORDER BY j.created_at ASC
+             LIMIT 10`,
+          )
+          .all(entry.name) as Array<{ id?: unknown }>;
+        for (const item of directPlanned) {
+          if (
+            typeof item.id === "string" &&
+            item.id &&
+            !plannedAssetJobIds.includes(item.id)
+          ) {
+            plannedAssetJobIds.push(item.id);
+          }
+        }
       } finally {
         db.close();
       }

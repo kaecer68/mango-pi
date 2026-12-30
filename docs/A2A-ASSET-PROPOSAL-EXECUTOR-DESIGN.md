@@ -91,3 +91,18 @@
 - M4 crash recovery scan 以 JOIN `a2a_tasks` 要求 task `waiting_job` 且 `pending_job_id = job.id` 才接手 planned job，避免跨 process 在 apply 交易中途誤接手。
 - M5 `generated` 加入 needs_reconcile from-list，pre-QA drift 不會讓已付費 staging 卡在 generated。
 - Low：移除 dead helper／未用變數；asset job 驗證 proposal applied／kind／pending_job_id；背景 runner 共用 in-process dedup；asset job 只對 asset scope 才加 roleIntent（保留舊 A2A 在途 task fingerprint）；metadata 文字 sanitize 控制字元；metadata apply 自身重驗 route／capability；測試移除全域 setTimeout 覆寫、提高 timeout。
+
+
+## 7. DSF r2 review 後加固（2026-12-30）
+
+- N1：`/resume` 的 `reconfirmedCostLimitUsd` 必須 <= server max 1 USD；核心 `resumeAssetJobAfterCutoverReconcile` 拒絕空值／<=0／>1 USD 的成本上限；proposal runner 對 direct／A2A job 起始亦驗 `cost_limit_usd` 為有效且 <=1 USD。
+- N2：`generating` 前（無付費／無 usage／無 staging）遇到 `CUTOVER_LOCK_BUSY` 還原 planned 重試；`reconcileAssetJob` 支援 `needs_reconcile` 且 `reconcile_from_status='generating'`：有 staging → `generated` 並由 `/reconcile` 恢復 task waiting_job、背景續跑 QA/commit；無 staging → `failed`（actual_cost_unknown，不重付費）。
+- N3：waiting_job TTL sweep 只在 job UPDATE 真正成功（changes>0）時同步 task；job 近期（<5 分鐘）有 updated_at 更新則先不殺，避免錯殺 active generating；job 並行 committed 時不再誤寫 task。
+- N4：worker recovery scan 擴充接手 direct（非 A2A）proposal-backed planned job（JOIN bot_proposals applied + asset proposal kind）。
+- N5：`A2A_PROPOSAL_IN_PROGRESS`（guard retryable）保留 retryable 旗標，planned 階段不標 failed／stale，改為重試。
+- N6：`/resume` 驗 proposal applied、kind 與 task `pending_job_id === jobId`（waiting_job／needs_reconcile 皆需）。
+- N7：`/reconcile` 使用 guarded wrapper：cutover freeze gate＋deployment lock；generating 狀態需 `force:true` 且本 process active job 拒絕對帳。
+- N8：preview width/height fallback 與執行一致（1024）；metadata preview 不顯示 adapter；preview 仍為顯示用途（confirmation digest 綁 target+payload）。
+- N9：confirmation preview 的 budget note 更新為 asset job 會強制 task `budget.max_cost_usd`。
+- N10：metadata sanitize 除控制字元外，將 `<`／`>` 轉為全角符號，避免 HTML markup 形式的 stored-XSS 表面。
+- N11：非 asset 任務維持不帶 roleIntent（fail closed；PR#27 短窗建立的 task 會 stale，需重新 dispatch）。
