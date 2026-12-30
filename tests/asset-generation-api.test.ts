@@ -329,4 +329,49 @@ describe("Stage 4B：Assets plan preview → confirm → durable job → draft v
     expect(done.outcome).toBe("committed");
     expect(done.versions[0].version_number).toBe(3);
   });
+
+  it("N24：/assets/execute 帶不存在的 proposalId 拒絕，且不建立 job／不呼叫 adapter", async () => {
+    const f = setup();
+    const base = scopeBase(f.asset.id);
+    const planRes = await f.app.request("/api/harness/v2/assets/plan", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ...base,
+        action: "regenerate",
+        prompt: "驗證 proposal provenance",
+        width: 256,
+        height: 256,
+        costCapUsd: 0.05,
+      }),
+    });
+    expect(planRes.status).toBe(200);
+    const planned = await json(planRes);
+    const executeRes = await f.app.request("/api/harness/v2/assets/execute", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ...base,
+        action: "regenerate",
+        prompt: "驗證 proposal provenance",
+        width: 256,
+        height: 256,
+        costCapUsd: 0.05,
+        planId: planned.planId,
+        confirmed: true,
+        versionId: planned.plan.sourceVersionId,
+        expectedSha256: planned.plan.sourceSha256,
+        proposalId: "prop-does-not-exist",
+      }),
+    });
+    expect(executeRes.status).toBe(404);
+    expect((await json(executeRes)).code).toBe("PROPOSAL_NOT_FOUND");
+    expect(f.adapter.calls).toBe(0);
+    const db = CatalogDb.open(f.tenantDir);
+    try {
+      expect(db.listAssetJobs()).toHaveLength(0);
+    } finally {
+      db.close();
+    }
+  });
 });

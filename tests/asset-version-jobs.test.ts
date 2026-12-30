@@ -295,6 +295,25 @@ describe("Stage 4A：RenderAdapter capability / durable job", () => {
     });
     expect(again.reused).toBe(true);
     expect(again.job.id).toBe(job.id);
+
+    // N25：reconfirmed cap 曾被提高（0.05）；同 idempotency key 帶原本 cap（0.01）重試不得 409。
+    const retryWithOldCap = createAssetGenerationJob({
+      db: f.db,
+      tenantDir: f.tenantDir,
+      assetId: f.asset.id,
+      operation: "regenerate",
+      idempotencyKey: "idem-1",
+      proposalId: "prop-1",
+      routeBinding: ROUTE,
+      adapter,
+      prompt: "重新生成",
+      width: 512,
+      height: 512,
+      costLimitUsd: 0.01,
+    });
+    expect(retryWithOldCap.reused).toBe(true);
+    expect(retryWithOldCap.job.id).toBe(job.id);
+    expect(retryWithOldCap.job.cost_limit_usd).toBe(0.05);
   });
 
   it("未知成本不得假裝 0，且不呼叫生成", () => {
@@ -316,6 +335,41 @@ describe("Stage 4A：RenderAdapter capability / durable job", () => {
       }),
     ).toThrow(/成本估算|COST_UNKNOWN/);
     expect(adapter.calls).toBe(0);
+  });
+
+  it("N26：TRANSIENT_RETRY_EXHAUSTED 在成功重跑後清除，不留下 stale error_code", async () => {
+    const f = makeFixture();
+    const adapter = new TestAdapter({ estimateCostUsd: 0.02 });
+    const { job } = createAssetGenerationJob({
+      db: f.db,
+      tenantDir: f.tenantDir,
+      assetId: f.asset.id,
+      operation: "regenerate",
+      idempotencyKey: "idem-n26",
+      routeBinding: ROUTE,
+      adapter,
+      prompt: "重試成功清除錯誤",
+      width: 512,
+      height: 512,
+      costLimitUsd: 0.05,
+    });
+    f.db.updateAssetJob(job.id, {
+      error_code: "TRANSIENT_RETRY_EXHAUSTED",
+      error_message: "重試次數已用盡",
+    });
+    const result = await runAssetGenerationJob({
+      db: f.db,
+      tenantDir: f.tenantDir,
+      jobId: job.id,
+      routeBinding: ROUTE,
+      refreshRouteBinding: () => ROUTE,
+      adapter,
+      confirmed: true,
+      qa: passQa,
+    });
+    expect(result.outcome).toBe("committed");
+    expect(result.job.error_code).toBeNull();
+    expect(f.db.getAssetJob(job.id)!.error_code).toBeNull();
   });
 });
 
