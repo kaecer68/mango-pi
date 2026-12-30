@@ -1,4 +1,4 @@
-# MANGO-PI — 未完成工作與現況盤查（2026-12-27）
+# MANGO-PI — 未完成工作與現況盤查（2026-12-30）
 
 > 本文件整理目前仍存在的缺口、已修正項目與後續優先序；與 `docs/CONSTITUTION-SSOT.md` 衝突時以 SSOT 為準。
 > 所有未標示「已完成」的項目都不得當成已上線。
@@ -34,7 +34,8 @@
 ### Phase 3 A2A／Orchestrator
 - PR #11–#23（main `6369a5c`）已完成：dispatch issuance／confirm grantor+recipient snapshot／apply queued task、broker claim/fence/journal/usage、messages/artifacts 儲存與唯讀 API、worker model responder／背景 loop、recipient proposal waiting_approval、asset job waiting_job 狀態回寫、capability/snapshot revalidation、artifact realpath／sha／scope／大小驗證、Orchestrator console UI。旗艦安全修補含 M4 review High H-1/H-2/H-3（path traversal、grantor scope、API caller 身分）。
 - 本輪補 A2A Medium 修補：output artifact 存在／sha／scope／不得重用 input grant 驗證（scoped task 不得用 null brand/campaign 繞過）；confirmation 詳情單筆壞 artifact 回 `artifact_errors` 不 409；confirmation preview 解析實際 asset_version 名／檔名並拒絕 ref_id 與 asset 不一致；proposal↔task 同交易＋fence＋sweep＋cancel endpoint（cutover freeze／deployment lock／applying race 防護）；proposal applying 的 claim 改 retryable 不標 stale；nested dispatch parent hop／visited 進 digest 與 guard＋parent 參與者檢查；content_json 32KB／深度 8／正規化 denylist＋base64 value 檢查；ref 長度／不安全 scope 檢查；非 loopback A2A 路由需 --allow-remote-a2a；artifact hash 改串流；sweep 驗證 job_id 存在。
-- 尚未完成／待驗收：asset proposal kinds 仍回 501（`ASSET_PROPOSAL_NOT_IMPLEMENTED`），`waiting_job` 只有 broker／asset job 單元層，尚未從 production proposal apply 可達（需 Stage 4 asset executor 與 §7.6 job route/task 重驗接線）；fresh M4 re-review 待跑；A2A 需獨立 feature flag、staging／fresh review 與 UAT。
+- **2026-12-30 已完成**：PR #27–#33 完成 asset proposal executor／`waiting_job` 全流程（角色 bot chat／A2A recipient asset_action proposal、durable asset job、A2A waiting_job 狀態回寫、§7.6 task/route/asset version 重驗、成本上限與 A2A task budget、operator reconcile／resume、direct background runner 與 worker recovery、metadata whitelist／sanitize、UI 中文標籤）；M4 fresh review → DSF r2–r5 逐輪 findings 修補 → DSF r6 **APPROVE**（0 Critical/High/Medium；報告 `/tmp/a2a-asset-proposal-review-dsf-r6.md`）。
+- 尚未完成／待驗收：A2A 真實外部 provider UAT、production feature flag／staging 演練與其他 tenant cutover 仍需業主窗口；多主機／多 worker drain 分散式鎖 scope 未拍板。
 
 ### Phase 4 Bot UI／Phase 5 退場
 - Phase 4 已完成前三切片（含 durable proposal 面板／confirm／reject／apply）；尚未完成：orchestrator console、復原已刪對話 UI（現行設計 deleted 不可復原，需先拍板）。已補 focus trap、跳至最新/對話搜尋、durable proposal panel、跨 bot 審批佇列、K3 capability final route、K4 切 bot 隔離、K1 剩餘矩陣（offline_rules／無 vision／無 writeTarget／專案覆寫 UI/API 對照）；`scripts/bot-ui-e2e.ts` 18 checks。
@@ -43,7 +44,7 @@
 
 ### Assets／成本／測試
 - **已完成（commit `b5820e6`）**：`recordAssetJobCall` actor/journal/bot/usage 整合（`core/db/catalog-db.ts`、`core/runtime/asset-version-jobs.ts`、`tests/asset-job-call-journal.test.ts` 10 tests；相關 24 tests PASS）。限制：目前直接寫 finished journal（無 pre-call started）、executor 使用相容值 `actor_id=image-adapter`、`owner_attempt_id` 空時 fallback `attempt-default`。
-- Asset chat proposal kinds 仍回 501（目前走專用 Assets 面板 API）；需整合或明確認可維持獨立路徑。
+- **2026-12-30 已完成**：角色 bot chat／A2A asset proposal kinds 已整合 durable asset job／waiting_job（PR #27–#33；DSF r6 APPROVE）；專用 Assets 面板 API 維持相容。
 - D11：cost cap 是 best-effort；max_turns/task max_calls CAS hard 上限之外仍有部分成本護欄需補；usage 未知成本維持 NULL 但 budget/UI 設計需持續驗證。
 - 真實 cutover 後的實體營運：其他 tenant 未 cutover；真實 reverse 未演練／未執行；多主機／多 worker 真實 drain 仍未演練（目前僅單機與 temp process 測試）。
 - 真實 provider 付費 smoke 僅既有一次授權的 MiniMax 影像 smoke；不可自行增加付費呼叫。

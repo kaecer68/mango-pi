@@ -3628,18 +3628,13 @@ export async function runAssetProposalJobById(
         throw apiError(409, "asset job 缺少 proposal_id", "PROPOSAL_NOT_FOUND");
       }
       const row = getBotProposalById(db.db, job.proposal_id);
-      if (!row || row.tenant_id !== tenantId) {
-        throw apiError(404, "找不到 asset proposal", "PROPOSAL_NOT_FOUND");
-      }
-      if (row.status !== "applied") {
-        throw apiError(409, "asset proposal 尚未套用", "PROPOSAL_NOT_APPLIED");
+      if (!row || row.tenant_id !== tenantId || row.status !== "applied") {
+        // N24：proposal provenance 不存在／未 applied 不是這個 runner 的 job；不要翻成 needs_reconcile。
+        return;
       }
       const target = JSON.parse(row.target_json) as HarnessProposalTargetV2;
-      if (target.kind !== "asset_action") {
-        throw apiError(409, "proposal target 不是 asset_action", "ASSET_TARGET_MISMATCH");
-      }
-      if (row.kind !== target.proposalKind) {
-        throw apiError(409, "proposal kind 與 target 不一致", "ASSET_TARGET_MISMATCH");
+      if (target.kind !== "asset_action" || row.kind !== target.proposalKind) {
+        return;
       }
       if (target.proposalKind === "update_asset_metadata") return;
       const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
@@ -5177,6 +5172,23 @@ async function runFlagOnHarnessChatRequest(
       }
       const db = CatalogDb.open(tenantDir);
       try {
+        const suppliedProposalId = pickString(body.proposalId, body.proposal_id) ?? null;
+        if (suppliedProposalId) {
+          const proposalRow = getBotProposalById(db.db, suppliedProposalId);
+          if (!proposalRow || proposalRow.tenant_id !== ctx.scope.tenant) {
+            throw apiError(404, "找不到 asset proposal", "PROPOSAL_NOT_FOUND");
+          }
+          if (proposalRow.status !== "applied") {
+            throw apiError(409, "asset proposal 尚未套用", "PROPOSAL_NOT_APPLIED");
+          }
+          if (
+            proposalRow.kind !== "revise_asset" &&
+            proposalRow.kind !== "regenerate_asset" &&
+            proposalRow.kind !== "create_asset_variant"
+          ) {
+            throw apiError(409, "proposal 不是可付費 asset 提案", "ASSET_TARGET_MISMATCH");
+          }
+        }
         const created = createAssetGenerationJob({
           db,
           tenantDir,
@@ -5195,7 +5207,7 @@ async function runFlagOnHarnessChatRequest(
           costLimitUsd: params.costLimitUsd,
           currency: params.currency,
           sourceVersionId: ctx.currentVersion!.version_id,
-          proposalId: pickString(body.proposalId, body.proposal_id) ?? undefined,
+          proposalId: suppliedProposalId ?? undefined,
         });
         let result: Awaited<ReturnType<typeof runAssetGenerationJob>>;
         try {
@@ -5323,7 +5335,25 @@ async function runFlagOnHarnessChatRequest(
       if (job.a2a_task_id && ["planned", "generated", "qa"].includes(reconciled.status)) {
         restoreWaitingJobTask(db.db, tenant, job.a2a_task_id, jobId);
       }
-      if (reconciled.proposal_id && ["planned", "generated", "qa"].includes(reconciled.status)) {
+      assetJobTransientRetryCounts.delete(`${tenant}:${jobId}`);
+      const proposalBacked = reconciled.proposal_id
+        ? (() => {
+            const proposalRow = getBotProposalById(db.db, reconciled.proposal_id);
+            return (
+              proposalRow?.tenant_id === tenant &&
+              proposalRow.status === "applied" &&
+              (proposalRow.kind === "revise_asset" ||
+                proposalRow.kind === "regenerate_asset" ||
+                proposalRow.kind === "create_asset_variant")
+            );
+          })()
+        : false;
+      const costCapValid =
+        reconciled.cost_limit_usd !== null &&
+        Number.isFinite(reconciled.cost_limit_usd) &&
+        reconciled.cost_limit_usd > 0 &&
+        reconciled.cost_limit_usd <= ASSET_PROPOSAL_MAX_COST_CAP_USD;
+      if (proposalBacked && costCapValid && ["planned", "generated", "qa"].includes(reconciled.status)) {
         scheduleAssetProposalJobExecution(deps, tenant, jobId);
       }
       return c.json({ ok: true, job: reconciled });
@@ -5428,6 +5458,7 @@ async function runFlagOnHarnessChatRequest(
       if (job.a2a_task_id) {
         restoreWaitingJobTask(db.db, tenant, job.a2a_task_id, jobId);
       }
+      assetJobTransientRetryCounts.delete(`${tenant}:${jobId}`);
       if (["planned", "generated", "qa"].includes(resumed.job.status)) {
         scheduleAssetProposalJobExecution(deps, tenant, jobId);
       }

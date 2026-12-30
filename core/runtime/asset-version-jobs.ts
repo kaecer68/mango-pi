@@ -662,14 +662,17 @@ function createAssetGenerationJobInner(
       input.costLimitUsd !== undefined &&
       input.costLimitUsd !== existing.cost_limit_usd
     ) {
-      if (existing.status !== "planned" || existing.usage_recorded) {
+      if (existing.status === "planned" && !existing.usage_recorded) {
+        reusable = input.db.updateAssetJob(existing.id, { cost_limit_usd: input.costLimitUsd });
+      } else if (existing.status === "generating") {
         throw new AssetJobError(
           "IDEMPOTENCY_CONFLICT",
-          "同一 idempotency key 已執行過，不能再更改成本上限",
+          "同一 idempotency key 正在執行，不能更改成本上限",
           409,
         );
       }
-      reusable = input.db.updateAssetJob(existing.id, { cost_limit_usd: input.costLimitUsd });
+      // N25：已付費／post-paid（generated/qa/needs_reconcile/committed/quarantined 等）重試沿用原 cap，
+      // 不再因 reconfirmedCostLimitUsd 曾被提高而丟 IDEMPOTENCY_CONFLICT。
     }
     return { job: reusable, reused: true, sourceVersion };
   }
@@ -934,6 +937,9 @@ async function runAssetGenerationJobInner(
   const initialJob = db.getAssetJob(jobId);
   if (!initialJob) throw new AssetJobError("JOB_NOT_FOUND", `找不到 asset job id=${jobId}`, 404);
   let job: AssetJobRecord = initialJob;
+  if (job.error_code === "TRANSIENT_RETRY_EXHAUSTED") {
+    job = db.updateAssetJob(jobId, { error_code: null, error_message: null }) ?? job;
+  }
   if (typeof input.refreshRouteBinding !== "function") {
     throw new AssetJobError(
       "ROUTE_RESOLVER_REQUIRED",
