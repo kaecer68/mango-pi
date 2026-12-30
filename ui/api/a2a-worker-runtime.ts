@@ -254,6 +254,38 @@ export function reconcileA2ATasksForWorker(deps: ApiDeps): void {
   }
 }
 
+/** 一次掃描同時 reconcile 並列出 queued task，避免每個 tick 對每 tenant 開兩次 DB。 */
+export function reconcileAndListQueuedA2ATasksForWorker(deps: ApiDeps): A2AWorkerLoopTarget[] {
+  const targets: A2AWorkerLoopTarget[] = [];
+  if (!fs.existsSync(deps.tenantsRoot)) return targets;
+  for (const entry of fs.readdirSync(deps.tenantsRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const tenantDir = path.join(deps.tenantsRoot, entry.name);
+    if (!fs.existsSync(path.join(tenantDir, "tenant.yaml"))) continue;
+    if (!fs.existsSync(path.join(tenantDir, "assets", "catalog.db"))) continue;
+    try {
+      const db = CatalogDb.open(tenantDir);
+      try {
+        reconcileBotProposals(db.db);
+        reconcileA2ATaskWorkerState(db.db, { tenantId: entry.name });
+        const rows = listA2ATasks(db.db, {
+          tenantId: entry.name,
+          status: "queued",
+          limit: 100,
+        });
+        for (const row of rows) {
+          targets.push({ tenantId: row.tenant_id, taskId: row.task_id });
+        }
+      } finally {
+        db.close();
+      }
+    } catch {
+      // 壞 tenant 不阻擋其他 tenant；該 tenant 由 read API fail closed。
+    }
+  }
+  return targets;
+}
+
 export function createA2AWorkerRuntimeLoop(
   deps: ApiDeps,
   options: { intervalMs?: number; maxPerTick?: number; signal?: AbortSignal; autoStart?: boolean } = {},
@@ -265,8 +297,8 @@ export function createA2AWorkerRuntimeLoop(
     throw apiError(409, "A2A worker responder 未設定", "A2A_RESPONDER_NOT_CONFIGURED");
   }
   return createA2AWorkerLoop({
-    reconcile: () => reconcileA2ATasksForWorker(deps),
-    listQueued: () => listQueuedA2ATasksForWorker(deps),
+    // 每 tick 一次 tenant scan：reconcile 與 listQueued 合併，避免重複開 DB。
+    listQueued: () => reconcileAndListQueuedA2ATasksForWorker(deps),
     runTask: (target) =>
       runA2ATaskOnce(deps, { tenantId: target.tenantId, taskId: target.taskId }),
     ...(options.intervalMs !== undefined ? { intervalMs: options.intervalMs } : {}),

@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { repoRoot } from "./helpers/test-utils";
 import {
+  A2ADbError,
   claimA2ATaskForWorker,
   getA2ATaskById,
   insertA2ATask,
@@ -69,6 +70,31 @@ function taskInput(overrides: Partial<A2ATaskInsertInput> = {}): A2ATaskInsertIn
 }
 
 describe("Phase 3 A2A DB：a2a_tasks CRUD 與 CAS claim", () => {
+  it("idempotency_key 同 digest 回放回同一 task；不同 digest 回 A2A_IDEMPOTENCY_CONFLICT", () => {
+    const db = makeDb();
+    try {
+      const first = insertA2ATask(db, taskInput({ idempotency_key: "idem-replay" }));
+      const replay = insertA2ATask(db, taskInput({ idempotency_key: "idem-replay" }));
+      expect(replay).toBe(first);
+      try {
+        insertA2ATask(
+          db,
+          taskInput({
+            idempotency_key: "idem-replay",
+            idempotency_digest: "1".repeat(64),
+          }),
+        );
+        throw new Error("expected A2A_IDEMPOTENCY_CONFLICT");
+      } catch (error) {
+        expect(error).toBeInstanceOf(A2ADbError);
+        expect((error as A2ADbError).code).toBe("A2A_IDEMPOTENCY_CONFLICT");
+      }
+      expect(listA2ATasks(db, { tenantId: "demo-tenant" })).toHaveLength(1);
+    } finally {
+      db.close();
+    }
+  });
+
   it("insert／get／list 以 tenant + bot 隔離；claim queued→running 只成功一次", () => {
     const db = makeDb();
     try {

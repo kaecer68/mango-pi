@@ -65,6 +65,16 @@ function normalizedGrantKey(value: unknown): string | null {
   return JSON.stringify({ kind, tenantId, brandId, campaignId, refId, versionId, sha256 });
 }
 
+interface ArtifactHashCacheEntry {
+  signature: string;
+  sha256: string;
+  cachedAtMs: number;
+}
+
+const artifactHashCache = new Map<string, ArtifactHashCacheEntry>();
+const ARTIFACT_HASH_CACHE_MAX = 128;
+const ARTIFACT_HASH_CACHE_TTL_MS = 60_000;
+
 export interface A2AArtifactRefForVerify {
   kind: string;
   tenant_id: string;
@@ -154,32 +164,53 @@ export function verifyA2AArtifactReference(input: {
   if (stat.size > 64 * 1024 * 1024) {
     return fail("A2A_ARTIFACT_TOO_LARGE", "artifact 檔案超過 64MB 驗證上限");
   }
-  const hash = crypto.createHash("sha256");
-  let fd: number | null = null;
-  try {
-    fd = fs.openSync(filePath, "r");
-    const chunk = Buffer.allocUnsafe(1024 * 1024);
-    let total = 0;
-    let read = 0;
-    while ((read = fs.readSync(fd, chunk, 0, chunk.length, null)) > 0) {
-      total += read;
-      if (total > 64 * 1024 * 1024) {
-        return fail("A2A_ARTIFACT_TOO_LARGE", "artifact 檔案超過 64MB 驗證上限");
+  const signature = `${filePath}|${stat.dev}|${stat.ino}|${stat.size}|${stat.mtimeMs}|${stat.ctimeMs}`;
+  const nowMs = Date.now();
+  const cached = artifactHashCache.get(filePath);
+  let actual: string;
+  if (
+    cached &&
+    cached.signature === signature &&
+    nowMs - cached.cachedAtMs <= ARTIFACT_HASH_CACHE_TTL_MS
+  ) {
+    actual = cached.sha256;
+  } else {
+    const hash = crypto.createHash("sha256");
+    let fd: number | null = null;
+    try {
+      fd = fs.openSync(filePath, "r");
+      const chunk = Buffer.allocUnsafe(1024 * 1024);
+      let total = 0;
+      let read = 0;
+      while ((read = fs.readSync(fd, chunk, 0, chunk.length, null)) > 0) {
+        total += read;
+        if (total > 64 * 1024 * 1024) {
+          return fail("A2A_ARTIFACT_TOO_LARGE", "artifact 檔案超過 64MB 驗證上限");
+        }
+        hash.update(chunk.subarray(0, read));
       }
-      hash.update(chunk.subarray(0, read));
+    } catch {
+      return fail("A2A_ARTIFACT_INTEGRITY_FAILED", "artifact 檔案無法讀取");
+    } finally {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // ignore close error
+        }
+      }
     }
-  } catch {
-    return fail("A2A_ARTIFACT_INTEGRITY_FAILED", "artifact 檔案無法讀取");
-  } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // ignore close error
-      }
+    actual = hash.digest("hex");
+    artifactHashCache.set(filePath, {
+      signature,
+      sha256: actual,
+      cachedAtMs: nowMs,
+    });
+    if (artifactHashCache.size > ARTIFACT_HASH_CACHE_MAX) {
+      const oldest = artifactHashCache.keys().next().value;
+      if (oldest !== undefined) artifactHashCache.delete(oldest);
     }
   }
-  const actual = hash.digest("hex");
   if (actual !== ref.sha256.toLowerCase()) {
     return fail("A2A_ARTIFACT_INTEGRITY_FAILED", "artifact 內容 sha256 與紀錄不符");
   }
