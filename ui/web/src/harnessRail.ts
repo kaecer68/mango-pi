@@ -456,6 +456,10 @@ export const PROPOSAL_KIND_LABELS: Record<string, string> = {
   install_skill: "安裝租戶角色技能",
   update_assistant_model: "更新 AI 助理模型",
   update_role_model_binding: "更新角色模型",
+  revise_asset: "修改資產",
+  regenerate_asset: "重新生成資產",
+  create_asset_variant: "建立資產變體",
+  update_asset_metadata: "更新資產資訊",
 };
 
 export function proposalKindLabel(kind: HarnessProposalKind | string): string {

@@ -72,7 +72,9 @@ import {
 } from "../../core/db/bot-db";
 import { getA2ATaskById, insertA2ATask, type A2ATaskRow } from "../../core/db/a2a-db";
 import {
+  markWaitingJobA2ATaskStaleFromAssetJob,
   resolveA2AParentDispatchContext,
+  syncWaitingJobA2ATaskFromAssetJob,
   type A2ATaskSnapshotGuard,
   type A2ATaskSnapshotGuardResult,
 } from "../../core/runtime/a2a-broker";
@@ -1367,6 +1369,75 @@ const PAYLOAD_KEYS: Record<HarnessProposalKind, readonly string[]> = {
   update_asset_metadata: ["asset_id", "version_id", "expected_sha256", "labels", "note", "links"],
 };
 
+const ASSET_PROPOSAL_KINDS = new Set<HarnessProposalKind>([
+  "revise_asset",
+  "regenerate_asset",
+  "create_asset_variant",
+  "update_asset_metadata",
+]);
+
+function isAssetProposalKind(kind: HarnessProposalKind): boolean {
+  return ASSET_PROPOSAL_KINDS.has(kind);
+}
+
+function assetProposalActionForKind(
+  kind: "revise_asset" | "regenerate_asset" | "create_asset_variant",
+): "revise" | "regenerate" | "variant" {
+  if (kind === "revise_asset") return "revise";
+  if (kind === "regenerate_asset") return "regenerate";
+  return "variant";
+}
+
+/**
+ * 資產 target 的 server-side 綁定：模型只能提議修改內容，asset／version／sha 必須由 canonical scope 核對。
+ * 明確 scope 不一致一律 fail closed，不接受模型自選 asset identity。
+ */
+function fillAssetProposalPayload(
+  scope: ResolvedHarnessScope,
+  kind: HarnessProposalKind,
+  payload: Record<string, unknown>,
+): Record<string, unknown> {
+  if (!isAssetProposalKind(kind)) return payload;
+  if (scope.page !== "assets") {
+    throw apiError(409, "asset proposal 只能在 page=assets 使用", "INVALID_SCOPE");
+  }
+  const source = scope.sourceScope;
+  if (!source?.assetId || !source.versionId || !source.sha256) {
+    throw apiError(409, "asset scope 缺少 assetId／versionId／sha256，請先選取資產", "ASSET_TARGET_REQUIRED");
+  }
+  if (
+    !scope.writeTarget ||
+    scope.writeTarget.tenantId !== scope.tenant ||
+    scope.writeTarget.brandId !== (scope.brand ?? "") ||
+    scope.writeTarget.campaignId !== (scope.campaignId ?? "")
+  ) {
+    throw apiError(409, "asset write target 與 source asset scope 不一致", "CROSS_TARGET_UNSUPPORTED");
+  }
+  const suppliedAssetId =
+    payload.asset_id === undefined || payload.asset_id === null ? null : String(payload.asset_id).trim();
+  if (suppliedAssetId && suppliedAssetId !== source.assetId) {
+    throw apiError(409, "proposal payload asset_id 與目前 scope asset 不一致", "ASSET_TARGET_MISMATCH");
+  }
+  const suppliedVersionId =
+    payload.version_id === undefined || payload.version_id === null ? null : String(payload.version_id).trim();
+  if (suppliedVersionId && suppliedVersionId !== source.versionId) {
+    throw apiError(409, "proposal payload version_id 與目前 source version 不一致", "STALE_ASSET_VERSION");
+  }
+  const suppliedSha =
+    payload.expected_sha256 === undefined || payload.expected_sha256 === null
+      ? null
+      : String(payload.expected_sha256).trim().toLowerCase();
+  if (suppliedSha && suppliedSha !== source.sha256.toLowerCase()) {
+    throw apiError(409, "proposal payload expected_sha256 與目前 source version 不一致", "STALE_ASSET_VERSION");
+  }
+  return {
+    ...payload,
+    asset_id: source.assetId,
+    version_id: source.versionId,
+    expected_sha256: source.sha256,
+  };
+}
+
 const ARTIFACT_BY_KIND: Partial<Record<HarnessProposalKind, readonly string[]>> = {
   backfill_market_gap: ["02a_macro_market.json"],
   backfill_pain_stakes: ["02b_positioning.json"],
@@ -1410,6 +1481,40 @@ function requireRelDraftPath(raw: unknown): string {
     throw apiError(400, `草稿路徑不合法：${value}`, "PATH_TRAVERSAL");
   }
   return normalized;
+}
+
+function validateAssetIdentityPayload(payload: Record<string, unknown>): void {
+  const assetId = pickString(payload.asset_id);
+  const versionId = pickString(payload.version_id);
+  const sha = pickString(payload.expected_sha256);
+  if (!assetId || !versionId) {
+    throw apiError(400, "asset proposal 需要 asset_id 與 version_id", "INVALID_BODY");
+  }
+  if (!sha || !/^[0-9a-f]{64}$/i.test(sha)) {
+    throw apiError(400, "asset proposal expected_sha256 必須是 64 位 hex", "INVALID_BODY");
+  }
+}
+
+function validateAssetDimensionPayload(payload: Record<string, unknown>): void {
+  for (const [key, label] of [["width", "width"], ["height", "height"]] as const) {
+    const raw = payload[key];
+    if (raw === undefined || raw === null || raw === "") continue;
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < 64 || n > 4096) {
+      throw apiError(400, `${label} 需為 64–4096 整數`, "INVALID_BODY");
+    }
+  }
+  const rawCost = payload.cost_cap_usd;
+  if (rawCost !== undefined && rawCost !== null && rawCost !== "") {
+    const cost = Number(rawCost);
+    if (!Number.isFinite(cost) || cost < 0) {
+      throw apiError(400, "cost_cap_usd 需為非負數字", "INVALID_BODY");
+    }
+  }
+  const currency = pickString(payload.currency);
+  if (currency && !/^[A-Z]{3}$/.test(currency.toUpperCase())) {
+    throw apiError(400, "currency 需為 3 碼幣別", "INVALID_BODY");
+  }
 }
 
 function validateKindPayload(kind: HarnessProposalKind, payload: Record<string, unknown>): void {
@@ -1508,13 +1613,85 @@ function validateKindPayload(kind: HarnessProposalKind, payload: Record<string, 
     }
     case "revise_asset":
     case "regenerate_asset":
-    case "create_asset_variant":
-    case "update_asset_metadata":
-      throw apiError(
-        501,
-        "Assets 影像／版本 proposal 尚未接入執行器（Stage 4）；不得假裝成功",
-        "ASSET_PROPOSAL_NOT_IMPLEMENTED",
-      );
+    case "create_asset_variant": {
+      validateAssetIdentityPayload(payload);
+      validateAssetDimensionPayload(payload);
+      if (kind === "revise_asset" || kind === "create_asset_variant") {
+        const instructions = pickString(payload.instructions);
+        if (!instructions) {
+          throw apiError(400, `${kind} 需要 instructions`, "INVALID_BODY");
+        }
+        if (instructions.length > 4000) {
+          throw apiError(400, "instructions 超過 4000 字元", "INVALID_BODY");
+        }
+      }
+      if (kind === "create_asset_variant") {
+        const aspectRatio = pickString(payload.aspect_ratio);
+        if (aspectRatio && aspectRatio.length > 32) {
+          throw apiError(400, "aspect_ratio 過長", "INVALID_BODY");
+        }
+      }
+      if (kind === "regenerate_asset") {
+        if (payload.generator_spec !== undefined && payload.generator_spec !== null && !isPlainObject(payload.generator_spec)) {
+          throw apiError(400, "generator_spec 必須是物件", "INVALID_BODY");
+        }
+        const variantCount = payload.variant_count;
+        if (variantCount !== undefined && variantCount !== null && variantCount !== "") {
+          const n = Number(variantCount);
+          if (!Number.isInteger(n) || n < 1 || n > 4) {
+            throw apiError(400, "variant_count 需為 1–4", "INVALID_BODY");
+          }
+        }
+        const maxGen = payload.max_generation_calls;
+        if (maxGen !== undefined && maxGen !== null && maxGen !== "") {
+          const n = Number(maxGen);
+          if (!Number.isInteger(n) || n < 1 || n > 6) {
+            throw apiError(400, "max_generation_calls 需為 1–6", "INVALID_BODY");
+          }
+        }
+        const maxQa = payload.max_qa_calls;
+        if (maxQa !== undefined && maxQa !== null && maxQa !== "") {
+          const n = Number(maxQa);
+          if (!Number.isInteger(n) || n < 1 || n > 10) {
+            throw apiError(400, "max_qa_calls 需為 1–10", "INVALID_BODY");
+          }
+        }
+      }
+      return;
+    }
+    case "update_asset_metadata": {
+      validateAssetIdentityPayload(payload);
+      if (payload.links !== undefined && payload.links !== null) {
+        throw apiError(
+          400,
+          "update_asset_metadata 目前只支援 note／labels；links 尚未支援",
+          "ASSET_METADATA_FIELD_UNSUPPORTED",
+        );
+      }
+      const note = payload.note;
+      if (note !== undefined && note !== null && typeof note !== "string") {
+        throw apiError(400, "note 必須是字串", "INVALID_BODY");
+      }
+      if (typeof note === "string" && note.length > 4000) {
+        throw apiError(400, "note 超過 4000 字元", "INVALID_BODY");
+      }
+      if (payload.labels !== undefined && payload.labels !== null) {
+        if (
+          !Array.isArray(payload.labels) ||
+          payload.labels.length > 50 ||
+          payload.labels.some((label) => typeof label !== "string" || label.length > 100)
+        ) {
+          throw apiError(400, "labels 需為最多 50 個、每個 100 字元內的字串", "INVALID_BODY");
+        }
+      }
+      if (
+        (note === undefined || note === null || note === "") &&
+        (payload.labels === undefined || payload.labels === null || (Array.isArray(payload.labels) && payload.labels.length === 0))
+      ) {
+        throw apiError(400, "update_asset_metadata 需要 note 或 labels", "INVALID_BODY");
+      }
+      return;
+    }
     default:
       throw apiError(400, `不支援的 proposal.kind：${kind}`, "INVALID_BODY");
   }
@@ -1548,6 +1725,37 @@ function buildTargetForScope(
       tenant: scope.tenant,
       fromBotId: "orchestrator",
       toBotId,
+    };
+  }
+  if (isAssetProposalKind(kind)) {
+    if (scope.page !== "assets" || scope.roleId !== "art-director" || scope.mode !== "collab") {
+      throw apiError(403, "asset proposal 只允許 assets 頁 art-director／collab", "PROPOSAL_NOT_ALLOWED");
+    }
+    if (!scope.sourceScope?.assetId) {
+      throw apiError(409, "asset proposal 需要已解析的 assetId", "ASSET_TARGET_REQUIRED");
+    }
+    const assetId = Number(scope.sourceScope.assetId);
+    if (!Number.isInteger(assetId) || assetId <= 0) {
+      throw apiError(400, "assetId 不合法", "INVALID_BODY");
+    }
+    if (
+      !scope.writeTarget ||
+      scope.writeTarget.tenantId !== scope.tenant ||
+      scope.writeTarget.brandId !== (scope.brand ?? "") ||
+      scope.writeTarget.campaignId !== (scope.campaignId ?? "")
+    ) {
+      throw apiError(409, "asset write target 與 source asset scope 不一致", "CROSS_TARGET_UNSUPPORTED");
+    }
+    return {
+      kind: "asset_action",
+      tenant: scope.tenant,
+      brand: scope.brand ?? "",
+      campaignId: scope.campaignId ?? null,
+      assetId,
+      roleId: scope.roleId,
+      mode: scope.mode,
+      proposalKind: kind as "revise_asset" | "regenerate_asset" | "create_asset_variant" | "update_asset_metadata",
+      operation: kind,
     };
   }
   if (kind === "update_assistant_model") {
@@ -1605,6 +1813,52 @@ function validateTargetAgainstScope(
   kind: HarnessProposalKind,
   target: Record<string, unknown>,
 ): HarnessProposalTargetV2 {
+  if (target.kind === "asset_action") {
+    if (!isAssetProposalKind(kind)) {
+      throw apiError(400, "asset_action target 只適用於 asset proposal", "INVALID_BODY");
+    }
+    if (scope.page !== "assets" || scope.roleId !== "art-director" || scope.mode !== "collab") {
+      throw apiError(403, "asset proposal 只允許 assets 頁 art-director／collab", "PROPOSAL_NOT_ALLOWED");
+    }
+    const scopeAssetId = Number(scope.sourceScope?.assetId ?? "");
+    if (!Number.isInteger(scopeAssetId) || scopeAssetId <= 0) {
+      throw apiError(409, "scope 缺少已解析 assetId", "ASSET_TARGET_REQUIRED");
+    }
+    const targetAssetId = Number(target.assetId);
+    if (target.tenant !== scope.tenant) throw apiError(409, "target.tenant 與 scope 不符", "CROSS_SCOPE");
+    if (target.brand !== (scope.brand ?? "")) throw apiError(409, "target.brand 與 scope 不符", "CROSS_SCOPE");
+    if ((target.campaignId ?? null) !== (scope.campaignId ?? null)) {
+      throw apiError(409, "target.campaignId 與 scope 不符", "CROSS_SCOPE");
+    }
+    if (targetAssetId !== scopeAssetId) {
+      throw apiError(409, "target.assetId 與 scope asset 不符", "ASSET_TARGET_MISMATCH");
+    }
+    if (target.roleId !== scope.roleId || target.mode !== scope.mode) {
+      throw apiError(409, "target role／mode 與 scope 不符", "CROSS_SCOPE");
+    }
+    if (target.proposalKind !== kind || target.operation !== kind) {
+      throw apiError(400, "asset target proposalKind／operation 不合法", "INVALID_BODY");
+    }
+    if (
+      !scope.writeTarget ||
+      scope.writeTarget.tenantId !== scope.tenant ||
+      scope.writeTarget.brandId !== (scope.brand ?? "") ||
+      scope.writeTarget.campaignId !== (scope.campaignId ?? "")
+    ) {
+      throw apiError(409, "asset write target 與 source asset scope 不一致", "CROSS_TARGET_UNSUPPORTED");
+    }
+    return {
+      kind: "asset_action",
+      tenant: scope.tenant,
+      brand: scope.brand ?? "",
+      campaignId: scope.campaignId ?? null,
+      assetId: scopeAssetId,
+      roleId: scope.roleId,
+      mode: scope.mode,
+      proposalKind: kind as "revise_asset" | "regenerate_asset" | "create_asset_variant" | "update_asset_metadata",
+      operation: kind,
+    };
+  }
   if (target.kind === "assistant_model") {
     if (kind !== "update_assistant_model") {
       throw apiError(400, "assistant_model target 只適用於 update_assistant_model", "INVALID_BODY");
@@ -1744,6 +1998,66 @@ function buildConfirmation(
       type: "full_content",
       targetLabel: `tenant=${target.tenant} / role=${target.roleId} / slug=${target.slug} → ${target.skillPath}`,
       after: pickString(payload.skill_md) ?? "",
+    };
+  }
+  if (target.kind === "asset_action") {
+    const previewTenantDir = path.join(deps.tenantsRoot, target.tenant);
+    let asset: ReturnType<CatalogDb["getAssetById"]> = null;
+    let currentVersion: ReturnType<CatalogDb["getCurrentAssetVersion"]> = null;
+    const db = CatalogDb.open(previewTenantDir);
+    try {
+      asset = db.getAssetById(target.assetId);
+      currentVersion = db.getCurrentAssetVersion(target.assetId);
+    } finally {
+      db.close();
+    }
+    if (!asset || !currentVersion) {
+      throw apiError(404, `找不到或無權限的資產：${target.assetId}`, "NOT_FOUND");
+    }
+    const operationLabel =
+      target.proposalKind === "revise_asset"
+        ? "修改資產"
+        : target.proposalKind === "regenerate_asset"
+          ? "重新生成資產"
+          : target.proposalKind === "create_asset_variant"
+            ? "建立資產變體"
+            : "更新資產資訊";
+    return {
+      type: "json_preview",
+      targetLabel: `${operationLabel}：${path.basename(asset.file_path)}`,
+      beforeJson: {
+        asset_id: asset.id,
+        brand_id: asset.brand_id,
+        campaign_id: asset.campaign_id,
+        file_path: asset.file_path,
+        media_type: asset.media_type,
+        status: asset.status,
+        current_version_id: currentVersion.version_id,
+        current_version_number: currentVersion.version_number,
+        current_sha256: currentVersion.sha256,
+        width: currentVersion.width,
+        height: currentVersion.height,
+      },
+      afterJson: {
+        operation: target.operation,
+        proposal_kind: target.proposalKind,
+        asset_id: target.assetId,
+        version_id: pickString(payload.version_id) ?? currentVersion.version_id,
+        expected_sha256: pickString(payload.expected_sha256) ?? currentVersion.sha256,
+        instructions: pickString(payload.instructions) ?? pickString(payload.prompt) ?? null,
+        width: payload.width ?? currentVersion.width ?? null,
+        height: payload.height ?? currentVersion.height ?? null,
+        aspect_ratio: payload.aspect_ratio ?? null,
+        variant_count: payload.variant_count ?? 1,
+        max_generation_calls: payload.max_generation_calls ?? null,
+        max_qa_calls: payload.max_qa_calls ?? null,
+        cost_cap_usd: payload.cost_cap_usd ?? null,
+        currency: payload.currency ?? "USD",
+        note: payload.note ?? null,
+        labels: payload.labels ?? null,
+        adapter_id: payload.adapter_id ?? null,
+        model: payload.model ?? null,
+      },
     };
   }
   if (target.kind === "a2a_task") {
@@ -2266,6 +2580,13 @@ async function executeProposal(
     );
   }
   const cutoverActive = isBotCutoverActive(deps.tenantsRoot);
+  if (target.kind === "asset_action") {
+    if (proposalRow && proposalRow.tenant_id !== requestTenant) {
+      throw apiError(404, "找不到 proposal", "PROPOSAL_NOT_FOUND");
+    }
+    const result = await executeAssetProposalAction(deps, pending, requestTenant, proposalRow ?? null);
+    return { result };
+  }
   if (target.kind === "a2a_task") {
     if (!proposalRow || proposalRow.kind !== "dispatch_a2a_task") {
       throw apiError(409, "A2A 提案缺少 durable proposal row", "PROPOSAL_NOT_CONFIRMED");
@@ -2622,6 +2943,7 @@ function resolveAssetActionAdapter(deps: ApiDeps): RenderAdapter {
 function assetActionInput(
   deps: ApiDeps,
   body: Record<string, unknown>,
+  options?: { actorBotId?: string | null; requestedProfileId?: string | null },
 ): {
   scope: ResolvedHarnessScope;
   facts: GatheredFacts;
@@ -2636,20 +2958,31 @@ function assetActionInput(
   const action = pickString(body.action) ?? "";
   const spec = assetActionSpec(action);
   const input = readScopeInput(body);
+  const requestedProfileId = options?.requestedProfileId ?? readRequestedProfileId(body);
   let resolved: ReturnType<typeof resolveScopeForRequest>;
-  try {
-    resolved = resolveScopeForRequest(deps, input);
-  } catch (error) {
-    if (error instanceof ScopeResolutionError) {
-      throw apiError(error.statusCode, error.message, error.code);
+  let actor: BotRouterActor | null = null;
+  if (options?.actorBotId && isBotRouterActiveForDeps(deps)) {
+    const prepared = prepareBotRouterRequest(deps, input, {
+      present: true,
+      value: options.actorBotId,
+    });
+    resolved = { scope: prepared.scope, facts: prepared.facts };
+    actor = prepared.actor;
+  } else {
+    try {
+      resolved = resolveScopeForRequest(deps, input);
+    } catch (error) {
+      if (error instanceof ScopeResolutionError) {
+        throw apiError(error.statusCode, error.message, error.code);
+      }
+      throw error;
     }
-    throw error;
   }
   const { scope, facts } = resolved;
   if (scope.page !== "assets") {
     throw apiError(400, "Asset action 只能在 page=/assets 使用", "INVALID_SCOPE");
   }
-  const route = resolveRouteForRequest(deps, scope, facts, readRequestedProfileId(body));
+  const route = resolveRouteForRequest(deps, scope, facts, requestedProfileId, actor);
   if (!route.proposal_kinds.includes(spec.proposalKind)) {
     throw apiError(
       409,
@@ -2797,6 +3130,416 @@ function readAssetGenerationParams(body: Record<string, unknown>): {
   };
 }
 
+type AssetActionProposalKind =
+  | "revise_asset"
+  | "regenerate_asset"
+  | "create_asset_variant"
+  | "update_asset_metadata";
+type AssetActionTarget = Extract<HarnessProposalTargetV2, { kind: "asset_action" }>;
+
+function buildAssetActionBodyFromProposal(params: {
+  tenant: string;
+  sourceScope: Record<string, unknown> | null;
+  writeTarget: Record<string, unknown> | null;
+  target: AssetActionTarget;
+  payload: Record<string, unknown>;
+}): Record<string, unknown> {
+  const { tenant, sourceScope, writeTarget, target, payload } = params;
+  const source = sourceScope ?? {};
+  const brand =
+    pickString(source.brandId, source.brand_id, source.brand) ?? target.brand;
+  const campaignId =
+    pickString(source.campaignId, source.campaign_id, source.campaign) ?? target.campaignId ?? undefined;
+  const roleId =
+    pickString(source.roleIntent, source.roleId, source.role_id, source.role_ref) ?? target.roleId;
+  const mode = pickString(source.mode) ?? target.mode ?? "collab";
+  const stageId = pickString(source.stageId, source.stage_id);
+  const workflowId = pickString(source.workflowId, source.workflow_id);
+  const action =
+    target.proposalKind === "revise_asset"
+      ? "revise"
+      : target.proposalKind === "regenerate_asset"
+        ? "regenerate"
+        : target.proposalKind === "create_asset_variant"
+          ? "variant"
+          : undefined;
+  const body: Record<string, unknown> = {
+    tenant,
+    page: "/assets",
+    brand,
+    ...(campaignId ? { campaignId } : {}),
+    ...(stageId ? { stageId } : {}),
+    ...(workflowId ? { workflowId } : {}),
+    roleIntent: roleId,
+    mode,
+    assetId: String(target.assetId),
+    ...(action ? { action } : {}),
+    versionId: pickString(payload.version_id),
+    expectedSha256: pickString(payload.expected_sha256),
+    ...(pickString(payload.instructions) ? { instructions: pickString(payload.instructions) } : {}),
+    ...(payload.width !== undefined ? { width: payload.width } : {}),
+    ...(payload.height !== undefined ? { height: payload.height } : {}),
+    ...(payload.aspect_ratio !== undefined ? { aspectRatio: payload.aspect_ratio } : {}),
+    ...(payload.variant_count !== undefined ? { variantCount: payload.variant_count } : {}),
+    ...(payload.max_generation_calls !== undefined
+      ? { maxGenerationCalls: payload.max_generation_calls }
+      : {}),
+    ...(payload.max_qa_calls !== undefined ? { maxQaCalls: payload.max_qa_calls } : {}),
+    ...(payload.cost_cap_usd !== undefined ? { costCapUsd: payload.cost_cap_usd } : {}),
+    ...(pickString(payload.currency) ? { currency: pickString(payload.currency) } : {}),
+    ...(writeTarget ? { writeTarget } : {}),
+  };
+  if (target.proposalKind === "regenerate_asset" && isPlainObject(payload.generator_spec)) {
+    const spec = payload.generator_spec;
+    if (pickString(spec.prompt) && !pickString(body.prompt)) body.prompt = pickString(spec.prompt);
+    if (spec.width !== undefined && body.width === undefined) body.width = spec.width;
+    if (spec.height !== undefined && body.height === undefined) body.height = spec.height;
+    if (
+      pickString(spec.aspectRatio, spec.aspect_ratio) &&
+      !pickString(body.aspectRatio, body.aspect_ratio)
+    ) {
+      body.aspectRatio = pickString(spec.aspectRatio, spec.aspect_ratio);
+    }
+  }
+  return body;
+}
+
+function finalizeAssetActionBody(
+  body: Record<string, unknown>,
+  ctx: ReturnType<typeof assetActionInput>,
+): Record<string, unknown> {
+  const withSpec = withSavedRegenerateSpec(body, ctx);
+  const next: Record<string, unknown> = { ...withSpec };
+  if (next.width === undefined || next.width === null || next.width === "") {
+    next.width = ctx.currentVersion?.width ?? 1024;
+  }
+  if (next.height === undefined || next.height === null || next.height === "") {
+    next.height = ctx.currentVersion?.height ?? 1024;
+  }
+  if (
+    (next.aspectRatio === undefined || next.aspectRatio === null || next.aspectRatio === "") &&
+    (next.aspect_ratio === undefined || next.aspect_ratio === null || next.aspect_ratio === "")
+  ) {
+    next.aspectRatio = ctx.currentVersion?.aspect_ratio ?? undefined;
+  }
+  return next;
+}
+
+async function executeAssetMetadataProposal(
+  deps: ApiDeps,
+  target: AssetActionTarget,
+  payload: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const tenantDir = path.join(deps.tenantsRoot, target.tenant);
+  const db = CatalogDb.open(tenantDir);
+  try {
+    const asset = db.getAssetById(target.assetId);
+    if (!asset || asset.tenant_id !== target.tenant) {
+      throw apiError(404, `找不到或無權限的資產：${target.assetId}`, "NOT_FOUND");
+    }
+    if (
+      asset.brand_id !== target.brand ||
+      (asset.campaign_id ?? null) !== (target.campaignId ?? null)
+    ) {
+      throw apiError(409, "asset target 與實際資產 scope 不一致", "ASSET_TARGET_MISMATCH");
+    }
+    const current = db.getCurrentAssetVersion(asset.id);
+    const versionId = pickString(payload.version_id);
+    const expectedSha = pickString(payload.expected_sha256)?.toLowerCase();
+    if (
+      !current ||
+      (versionId && versionId !== current.version_id) ||
+      (expectedSha && expectedSha !== current.sha256.toLowerCase())
+    ) {
+      throw apiError(409, "asset current version 已更新", "STALE_ASSET_VERSION");
+    }
+    const patch: Record<string, unknown> = {};
+    if (typeof payload.note === "string") patch.human_notes = payload.note;
+    if (Array.isArray(payload.labels)) patch.vlm_tags = payload.labels.map(String);
+    const updated = db.updateAssetMetadata(asset.id, patch);
+    return {
+      asset_id: updated.id,
+      operation: "update_asset_metadata",
+      note: updated.human_notes ?? null,
+      labels: updated.vlm_tags ?? [],
+    };
+  } finally {
+    db.close();
+  }
+}
+
+export async function runA2AAssetJobById(
+  deps: ApiDeps,
+  tenantId: string,
+  jobId: string,
+): Promise<void> {
+  const tenantDir = path.join(deps.tenantsRoot, tenantId);
+  if (!fs.existsSync(path.join(tenantDir, "assets", "catalog.db"))) return;
+  const db = CatalogDb.open(tenantDir);
+  try {
+    const job = db.getAssetJob(jobId);
+    if (!job || job.status !== "planned" || !job.a2a_task_id) return;
+    const failJob = (code: string, message: string) => {
+      const latest = db.getAssetJob(jobId);
+      if (
+        latest &&
+        !["committed", "quarantined", "failed", "cancelled"].includes(latest.status)
+      ) {
+        db.transitionAssetJob(
+          jobId,
+          ["planned", "staged", "generating", "qa", "needs_reconcile"],
+          "needs_reconcile",
+          { error_code: code, error_message: message, updated_at: new Date().toISOString() },
+        );
+      }
+      if (job.a2a_task_id) {
+        const drift =
+          code === "A2A_TASK_STALE" ||
+          code === "STALE_ASSET_VERSION" ||
+          code === "ROUTE_STALE";
+        if (drift) {
+          markWaitingJobA2ATaskStaleFromAssetJob(db.db, {
+            tenantId: job.tenant_id,
+            taskId: job.a2a_task_id,
+            jobId,
+            errorCode: code,
+            now: new Date().toISOString(),
+          });
+        } else {
+          try {
+            syncWaitingJobA2ATaskFromAssetJob(db.db, {
+              tenantId: job.tenant_id,
+              taskId: job.a2a_task_id,
+              jobId,
+              jobStatus: "needs_reconcile",
+              errorCode: code,
+              now: new Date().toISOString(),
+            });
+          } catch {
+            // task sync 為觀測副作用
+          }
+        }
+      }
+    };
+    try {
+      if (!job.proposal_id) throw apiError(409, "asset job 缺少 proposal_id", "PROPOSAL_NOT_FOUND");
+      const row = getBotProposalById(db.db, job.proposal_id);
+      if (!row || row.tenant_id !== tenantId) {
+        throw apiError(404, "找不到 asset proposal", "PROPOSAL_NOT_FOUND");
+      }
+      const target = JSON.parse(row.target_json) as HarnessProposalTargetV2;
+      if (target.kind !== "asset_action") {
+        throw apiError(409, "proposal target 不是 asset_action", "ASSET_TARGET_MISMATCH");
+      }
+      const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
+      if (target.proposalKind === "update_asset_metadata") {
+        return;
+      }
+      const sourceScope = JSON.parse(row.source_scope_json) as Record<string, unknown>;
+      const writeTarget = row.write_target_json
+        ? (JSON.parse(row.write_target_json) as Record<string, unknown>)
+        : null;
+      const rawBody = buildAssetActionBodyFromProposal({
+        tenant: tenantId,
+        sourceScope,
+        writeTarget,
+        target,
+        payload,
+      });
+      const actorBotId = row.bot_id;
+      const requestedProfileId = row.profile_id;
+      const ctx = assetActionInput(deps, rawBody, { actorBotId, requestedProfileId });
+      if (ctx.assetId !== target.assetId) {
+        throw apiError(409, "asset job 目標與 proposal target 不一致", "ASSET_TARGET_MISMATCH");
+      }
+      if (
+        ctx.route.fingerprint !== job.route_fingerprint ||
+        ctx.route.profile_id !== job.profile_id ||
+        ctx.route.profile_revision !== job.profile_revision
+      ) {
+        throw apiError(409, "asset route 已變更", "ROUTE_STALE");
+      }
+      const actionBody = finalizeAssetActionBody(rawBody, ctx);
+      const params = readAssetGenerationParams(actionBody);
+      const adapter = resolveAssetActionAdapter(deps);
+      const guard = createA2ATaskSnapshotGuard(deps, db.db);
+      const taskId = job.a2a_task_id;
+      const refreshA2ATaskAuthorization = async () => {
+        const task = getA2ATaskById(db.db, { taskId, tenantId });
+        if (!task || task.status !== "waiting_job") {
+          return { ok: false as const, code: "A2A_TASK_STALE", message: "A2A task 不在 waiting_job" };
+        }
+        const checked = guard(task);
+        if (!checked.ok) {
+          return { ok: false as const, code: checked.code, message: checked.message };
+        }
+        if (
+          checked.executionDigest !== task.confirmation_digest ||
+          checked.executionDigest !== task.execution_digest
+        ) {
+          return { ok: false as const, code: "A2A_TASK_STALE", message: "execution digest 不一致" };
+        }
+        return { ok: true as const };
+      };
+      const result = await runAssetGenerationJob({
+        db,
+        tenantDir,
+        jobId,
+        routeBinding: ctx.routeBinding,
+        refreshRouteBinding: async () => {
+          const current = assetActionInput(deps, actionBody, {
+            actorBotId,
+            requestedProfileId,
+          });
+          return current.routeBinding;
+        },
+        refreshA2ATaskAuthorization,
+        adapter,
+        confirmed: true,
+        ...(deps.assetJobQa ? { qa: deps.assetJobQa } : {}),
+      });
+      if (
+        result.outcome === "reconfirmation_required" ||
+        result.outcome === "confirmation_required"
+      ) {
+        failJob(
+          "RECONFIRMATION_REQUIRED",
+          result.message ?? "成本超過已確認上限，需重新確認",
+        );
+      }
+    } catch (error) {
+      const maybeCode =
+        error && typeof error === "object" && "code" in error
+          ? (error as { code?: unknown }).code
+          : undefined;
+      const code =
+        error instanceof AssetJobError
+          ? error.code
+          : typeof maybeCode === "string" && maybeCode
+            ? maybeCode
+            : "ASSET_JOB_RUN_FAILED";
+      const message = error instanceof Error ? error.message : String(error);
+      failJob(code, message);
+    }
+  } finally {
+    db.close();
+  }
+}
+
+function scheduleA2AAssetJobExecution(deps: ApiDeps, tenantId: string, jobId: string): void {
+  const timer = setTimeout(() => {
+    void runA2AAssetJobById(deps, tenantId, jobId).catch(() => {
+      // job 狀態與 task 同步由 runner 處理；背景排程錯誤不可覆蓋主要 apply 回應。
+    });
+  }, 0);
+  timer.unref?.();
+}
+
+async function executeAssetProposalAction(
+  deps: ApiDeps,
+  pending: PendingProposal,
+  requestTenant: string,
+  proposalRow: BotProposalRow | null,
+): Promise<Record<string, unknown>> {
+  const target = pending.target;
+  if (target.kind !== "asset_action") {
+    throw apiError(409, "proposal target 不是 asset_action", "ASSET_TARGET_MISMATCH");
+  }
+  if (target.tenant !== requestTenant) {
+    throw apiError(404, "找不到 proposal", "PROPOSAL_NOT_FOUND");
+  }
+  if (target.proposalKind === "update_asset_metadata") {
+    return executeAssetMetadataProposal(deps, target, pending.payload);
+  }
+  const tenantDir = path.join(deps.tenantsRoot, target.tenant);
+  const sourceScope = pending.sourceScope as unknown as Record<string, unknown>;
+  const writeTarget = pending.writeTarget
+    ? (pending.writeTarget as unknown as Record<string, unknown>)
+    : null;
+  const rawBody = buildAssetActionBodyFromProposal({
+    tenant: target.tenant,
+    sourceScope,
+    writeTarget,
+    target,
+    payload: pending.payload,
+  });
+  const actorBotId = proposalRow?.bot_id ?? `role:${target.roleId}`;
+  const requestedProfileId = proposalRow?.profile_id ?? pending.profileId;
+  try {
+    const ctx = assetActionInput(deps, rawBody, { actorBotId, requestedProfileId });
+    if (ctx.assetId !== target.assetId) {
+      throw apiError(409, "asset action 目標與 proposal target 不一致", "ASSET_TARGET_MISMATCH");
+    }
+    if (ctx.route.fingerprint !== pending.routeFingerprint) {
+      throw apiError(409, "asset route 已變更", "ROUTE_STALE");
+    }
+    const actionBody = finalizeAssetActionBody(rawBody, ctx);
+    const params = readAssetGenerationParams(actionBody);
+    const adapter = resolveAssetActionAdapter(deps);
+    const db = CatalogDb.open(tenantDir);
+    try {
+      const proposalId = proposalRow?.proposal_id ?? pending.proposalId;
+      const a2aTaskId = proposalRow?.a2a_task_id ?? null;
+      const created = createAssetGenerationJob({
+        db,
+        tenantDir,
+        assetId: ctx.assetId,
+        operation: ctx.operation,
+        idempotencyKey: `asset-proposal:${proposalId}`,
+        routeBinding: ctx.routeBinding,
+        adapter,
+        prompt: params.prompt,
+        width: params.width,
+        height: params.height,
+        aspectRatio: params.aspectRatio ?? undefined,
+        variantCount: params.variantCount,
+        maxGenerations: params.maxGenerations,
+        maxQaChecks: params.maxQaChecks,
+        costLimitUsd: params.costLimitUsd,
+        currency: params.currency,
+        sourceVersionId: ctx.currentVersion!.version_id,
+        proposalId,
+        a2aTaskId,
+      });
+      if (a2aTaskId) {
+        scheduleA2AAssetJobExecution(deps, target.tenant, created.job.id);
+        return {
+          job_id: created.job.id,
+          job_status: created.job.status,
+          proposal_id: proposalId,
+          reused: created.reused,
+        };
+      }
+      const result = await runAssetGenerationJob({
+        db,
+        tenantDir,
+        jobId: created.job.id,
+        routeBinding: ctx.routeBinding,
+        refreshRouteBinding: async () =>
+          assetActionInput(deps, actionBody, { actorBotId, requestedProfileId }).routeBinding,
+        adapter,
+        confirmed: true,
+        ...(deps.assetJobQa ? { qa: deps.assetJobQa } : {}),
+      });
+      return {
+        job_id: created.job.id,
+        job_status: result.job.status,
+        outcome: result.outcome,
+        versions: result.versions ?? [],
+        ...(result.estimatedCostUsd !== undefined ? { estimatedCostUsd: result.estimatedCostUsd } : {}),
+        ...(result.message ? { message: result.message } : {}),
+      };
+    } finally {
+      db.close();
+    }
+  } catch (error) {
+    if (error instanceof AssetJobError) {
+      throw apiError(error.statusCode, error.message, error.code);
+    }
+    throw error;
+  }
+}
+
 function handleAssetJobError(error: unknown): never {
   if (error instanceof AssetJobError) {
     throw apiError(error.statusCode, error.message, error.code);
@@ -2911,6 +3654,7 @@ export function resolveA2ARecipientSnapshot(input: {
   const stageId = pickString(sourceScope.stageId, sourceScope.stage_id);
   const mode = pickString(sourceScope.mode);
   const workflowId = pickString(sourceScope.workflowId, sourceScope.workflow_id);
+  const roleId = pickString(sourceScope.roleId, sourceScope.role_id, sourceScope.roleIntent);
   const assetId = pickString(sourceScope.assetId, sourceScope.asset_id);
   const writeTarget = input.writeTarget ?? null;
   const wtTenant = writeTarget
@@ -2930,6 +3674,7 @@ export function resolveA2ARecipientSnapshot(input: {
     ...(stageId ? { stageId } : {}),
     ...(mode ? { mode } : {}),
     ...(workflowId ? { workflowId } : {}),
+    ...(roleId ? { roleIntent: roleId } : {}),
     ...(assetId ? { assetId } : {}),
     ...(writeTarget
       ? {
@@ -3133,7 +3878,11 @@ export function createA2ATaskSnapshotGuard(
         ["purpose", task.purpose, extension.purpose],
         ["max_calls", task.max_calls, extension.budget.max_calls],
         ["source_scope_json", canonicalJson(JSON.parse(task.source_scope_json)), canonicalJson(extension.source_scope)],
-        ["write_target_json", task.write_target_json ? canonicalJson(JSON.parse(task.write_target_json)) : null, extension.write_target ?? null],
+        [
+          "write_target_json",
+          task.write_target_json ? canonicalJson(JSON.parse(task.write_target_json)) : null,
+          extension.write_target ? canonicalJson(extension.write_target) : null,
+        ],
         ["requested_tools_json", canonicalJson(JSON.parse(task.requested_tools_json)), canonicalJson(extension.requested_tools)],
         ["requested_proposal_kinds_json", canonicalJson(JSON.parse(task.requested_proposal_kinds_json)), canonicalJson(extension.requested_proposal_kinds)],
         ["output_contract_json", canonicalJson(JSON.parse(task.output_contract_json)), canonicalJson(extension.output_contract)],
@@ -3201,6 +3950,7 @@ export function createA2ARecipientProposalSubmitter(deps: ApiDeps): A2ARecipient
       const stageId = pickString(source.stageId, source.stage_id);
       const mode = pickString(source.mode);
       const workflowId = pickString(source.workflowId, source.workflow_id);
+      const roleId = pickString(source.roleId, source.role_id, source.roleIntent);
       const assetId = pickString(source.assetId, source.asset_id);
       const writeTarget = input.payload.write_target ?? null;
       const wtTenant = writeTarget ? pickString(writeTarget.tenantId, writeTarget.tenant_id, writeTarget.tenant) : null;
@@ -3214,6 +3964,7 @@ export function createA2ARecipientProposalSubmitter(deps: ApiDeps): A2ARecipient
         ...(stageId ? { stageId } : {}),
         ...(mode ? { mode } : {}),
         ...(workflowId ? { workflowId } : {}),
+        ...(roleId ? { roleIntent: roleId } : {}),
         ...(assetId ? { assetId } : {}),
         ...(writeTarget
           ? {
@@ -3262,7 +4013,10 @@ export function createA2ARecipientProposalSubmitter(deps: ApiDeps): A2ARecipient
           message: "recipient 目前 route 不含此 proposal kind",
         };
       }
-      const normalizedPayload = normalizeResponderPayload(kind, input.proposal.payload);
+      let normalizedPayload = normalizeResponderPayload(kind, input.proposal.payload);
+      if (isAssetProposalKind(kind)) {
+        normalizedPayload = fillAssetProposalPayload(prepared.scope, kind, normalizedPayload);
+      }
       validateKindPayload(kind, normalizedPayload);
       const target = buildTargetForScope(prepared.scope, kind, normalizedPayload, prepared.actor);
       if (kind === "update_assistant_model") {
@@ -3527,6 +4281,7 @@ export function resolveA2ARecipientRouteForWorker(
   const stageId = pickString(source.stageId, source.stage_id);
   const mode = pickString(source.mode);
   const workflowId = pickString(source.workflowId, source.workflow_id);
+  const roleId = pickString(source.roleId, source.role_id, source.roleIntent);
   const assetId = pickString(source.assetId, source.asset_id);
   const writeTarget = task.write_target_json
     ? (JSON.parse(task.write_target_json) as Record<string, unknown>)
@@ -3544,6 +4299,7 @@ export function resolveA2ARecipientRouteForWorker(
     ...(stageId ? { stageId } : {}),
     ...(mode ? { mode } : {}),
     ...(workflowId ? { workflowId } : {}),
+    ...(roleId ? { roleIntent: roleId } : {}),
     ...(assetId ? { assetId } : {}),
     ...(writeTarget
       ? {
@@ -4857,8 +5613,11 @@ function tryBuildProposalInner(
   if (isBotCutoverWriteFrozen(deps.tenantsRoot)) {
     return { ok: false, reason: "bot authority cutover 進行中（preparing／reversing）：停止核發新提案" };
   }
-  const payload = normalizeResponderPayload(kind, raw);
+  let payload = normalizeResponderPayload(kind, raw);
   try {
+    if (isAssetProposalKind(kind)) {
+      payload = fillAssetProposalPayload(scope, kind, payload);
+    }
     validateKindPayload(kind, payload);
     const target = buildTargetForScope(scope, kind, payload, actor);
     let recipientSnapshot: A2ARecipientSnapshot | undefined;

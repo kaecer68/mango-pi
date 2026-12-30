@@ -31,6 +31,7 @@ import {
   createA2ARecipientProposalSubmitter,
   createA2ATaskSnapshotGuard,
   resolveA2ARecipientRouteForWorker,
+  runA2AAssetJobById,
 } from "./harness-v2-routes";
 
 function providerCenterOptionsFor(deps: ApiDeps) {
@@ -40,6 +41,21 @@ function providerCenterOptionsFor(deps: ApiDeps) {
     ...(deps.modelCatalogCachePath ? { modelCatalogCachePath: deps.modelCatalogCachePath } : {}),
     ...(deps.providerCenterEnv ? { env: deps.providerCenterEnv } : {}),
   };
+}
+
+const activeA2AAssetJobs = new Set<string>();
+
+function kickA2AAssetJob(deps: ApiDeps, tenantId: string, jobId: string): void {
+  const key = `${tenantId}:${jobId}`;
+  if (activeA2AAssetJobs.has(key)) return;
+  activeA2AAssetJobs.add(key);
+  void runA2AAssetJobById(deps, tenantId, jobId)
+    .catch(() => {
+      // runner 會保存 job／task 狀態；背景執行錯誤不阻斷 queued A2A tasks。
+    })
+    .finally(() => {
+      activeA2AAssetJobs.delete(key);
+    });
 }
 
 export function createA2ATaskPrepareCall(deps: ApiDeps): A2ATaskPrepareCall {
@@ -263,6 +279,7 @@ export function reconcileAndListQueuedA2ATasksForWorker(deps: ApiDeps): A2AWorke
     const tenantDir = path.join(deps.tenantsRoot, entry.name);
     if (!fs.existsSync(path.join(tenantDir, "tenant.yaml"))) continue;
     if (!fs.existsSync(path.join(tenantDir, "assets", "catalog.db"))) continue;
+    const plannedAssetJobIds: string[] = [];
     try {
       const db = CatalogDb.open(tenantDir);
       try {
@@ -276,8 +293,19 @@ export function reconcileAndListQueuedA2ATasksForWorker(deps: ApiDeps): A2AWorke
         for (const row of rows) {
           targets.push({ tenantId: row.tenant_id, taskId: row.task_id });
         }
+        const planned = db.db
+          .prepare(
+            "SELECT id FROM asset_jobs WHERE tenant_id = ? AND a2a_task_id IS NOT NULL AND status = 'planned' ORDER BY created_at ASC LIMIT 10",
+          )
+          .all(entry.name) as Array<{ id?: unknown }>;
+        for (const item of planned) {
+          if (typeof item.id === "string" && item.id) plannedAssetJobIds.push(item.id);
+        }
       } finally {
         db.close();
+      }
+      for (const jobId of plannedAssetJobIds) {
+        kickA2AAssetJob(deps, entry.name, jobId);
       }
     } catch {
       // 壞 tenant 不阻擋其他 tenant；該 tenant 由 read API fail closed。

@@ -25,7 +25,10 @@ import type {
   CatalogDb,
   CreateAssetVersionInput,
 } from "../db/catalog-db";
-import { syncWaitingJobA2ATaskFromAssetJob } from "./a2a-broker";
+import {
+  markWaitingJobA2ATaskStaleFromAssetJob,
+  syncWaitingJobA2ATaskFromAssetJob,
+} from "./a2a-broker";
 
 export class AssetJobError extends Error {
   readonly code: string;
@@ -97,6 +100,13 @@ export interface RunAssetGenerationJobInput {
   routeBinding: AssetJobRouteBinding;
   /** 必要：server 重新解析 current route 的 callback；入口／每個 paid step／QA／commit 前都重驗。 */
   refreshRouteBinding: () => Promise<AssetJobRouteBinding> | AssetJobRouteBinding;
+  /** A2A waiting_job：每次付費／QA／commit 前重驗 task 凍結 snapshot／grantor；漂移 → job needs_reconcile + task stale。 */
+  refreshA2ATaskAuthorization?: (
+    job: AssetJobRecord,
+  ) =>
+    | Promise<{ ok: true } | { ok: false; code: string; message: string }>
+    | { ok: true }
+    | { ok: false; code: string; message: string };
   adapter: RenderAdapter;
   confirmed?: boolean;
   reconfirmedCostLimitUsd?: number | null;
@@ -927,11 +937,42 @@ async function runAssetGenerationJobInner(
   }
   const resolveCurrentBinding = async (): Promise<AssetJobRouteBinding> =>
     await input.refreshRouteBinding();
+  const revalidateA2ATaskAuthorization = async (): Promise<void> => {
+    if (!job.a2a_task_id || !input.refreshA2ATaskAuthorization) return;
+    const checked = await input.refreshA2ATaskAuthorization(job);
+    if (checked.ok) return;
+    const latest = db.getAssetJob(jobId);
+    if (
+      latest &&
+      !["committed", "quarantined", "failed", "cancelled"].includes(latest.status)
+    ) {
+      db.transitionAssetJob(
+        jobId,
+        ["planned", "staged", "generating", "qa", "needs_reconcile"],
+        "needs_reconcile",
+        {
+          error_code: checked.code,
+          error_message: checked.message,
+          updated_at: nowIso(),
+        },
+      );
+    }
+    markWaitingJobA2ATaskStaleFromAssetJob(db.db, {
+      tenantId: job.tenant_id,
+      taskId: job.a2a_task_id,
+      jobId: job.id,
+      errorCode: checked.code,
+      now: nowIso(),
+    });
+    throw new AssetJobError(checked.code, checked.message, 409);
+  };
+  await revalidateA2ATaskAuthorization();
   assertRouteBindingFresh(job, await resolveCurrentBinding());
   let fence = jobFenceToken(job);
   const revalidateRoute = async (): Promise<void> => {
     const latest = db.getAssetJob(jobId);
     if (!latest) throw new AssetJobError("JOB_NOT_FOUND", `找不到 asset job id=${jobId}`, 404);
+    await revalidateA2ATaskAuthorization();
     assertRouteBindingFresh(latest, await resolveCurrentBinding());
   };
   /**

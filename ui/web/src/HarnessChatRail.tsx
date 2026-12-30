@@ -94,6 +94,7 @@ function proposalTargetFallback(proposal: HarnessProposalV2): string {
   if (target.kind === "assistant_model") return "AI 工作區助理模型";
   if (target.kind === "tenant_role_model") return `角色「${target.roleId}」的模型設定`;
   if (target.kind === "a2a_task") return `分派 A2A 任務：${target.fromBotId} → ${target.toBotId}`;
+  if (target.kind === "asset_action") return "所選資產的修改提案";
   const parts = [target.roleId ? `角色「${target.roleId}」` : "", target.stageId ? `關卡 ${target.stageId}` : ""].filter(Boolean);
   return parts.join("的") || "目前內容";
 }

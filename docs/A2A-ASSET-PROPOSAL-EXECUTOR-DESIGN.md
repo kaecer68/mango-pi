@@ -1,0 +1,80 @@
+# A2A Asset Proposal Executor / Waiting Job Design
+
+狀態：2026-12-30 設計（業主需求：角色 bot 可透過設定的模型提出資產修改，經人確認後由設定的 image adapter／model 執行）。
+範圍：A2A／角色 bot chat 的 asset proposal（`revise_asset`、`regenerate_asset`、`create_asset_variant`、`update_asset_metadata`）與 durable `asset_jobs`／`waiting_job` 接線。
+
+## 1. 目標與非目標
+
+- 角色 bot（Assets 頁、roleIntent=art-director、mode=collab）可用自己的 chat model 產生資產修改 proposal。
+- A2A task 的 recipient bot 可在 `output_contract=kind proposal` 下提出 asset proposal；human confirm 後 apply 只建立 durable asset job，task 進 `waiting_job`。
+- 付費生成由 server 既有 `assetActionInput` → `createAssetGenerationJob` → `runAssetGenerationJob` + 設定的 image adapter／model 執行；LLM 不直接呼叫 adapter 或改檔。
+- 非目標：不繞過 confirm、不讓 orchestrator 直接 mutation、不把 asset target 變成跨 tenant／跨 asset／跨 write target。
+
+## 2. 信任邊界與必要不變量
+
+1. 只有 `page=assets`、`roleIntent=art-director`、`mode=collab`、已解析 asset、已解析 write target、route 含該 proposal kind 才能核發／執行 asset proposal。
+2. `asset_id`、`version_id`、`expected_sha256` 必須由 server 用 canonical source scope／current asset 核對；payload 與 scope 不一致一律 `ASSET_TARGET_MISMATCH`／`STALE_ASSET_VERSION`，不得信任模型提供的 asset identity。
+3. 寫入目標必須等於 source asset 的 tenant／brand／campaign（沿用 `assertJobWriteTarget`／`CROSS_TARGET_UNSUPPORTED`）；不支援跨 asset write target。
+4. `update_asset_metadata` 只允許 DB whitelist（`human_notes`、`vlm_tags`）；禁止 status/license/hash/file/lineage/link 等欄位。
+5. 付費動作只在 human confirm（durable proposal apply）後建立 job；apply handler 不得直接呼叫 adapter；adapter 僅由 durable job 執行器呼叫。
+6. A2A linked proposal apply：
+   - 建立 `asset_jobs(status=planned, proposal_id, a2a_task_id)`；
+   - 同一 apply transaction 將 task `waiting_approval → waiting_job` 並寫 `pending_job_id`；
+   - job terminal 由既有 `syncWaitingJobA2ATaskFromAssetJob` 回寫 completed/failed/needs_reconcile。
+7. §7.6 每次付費步驟前除 route binding 外，重驗 A2A task snapshot（confirmation/execution digest、proposal applied、grantor、sender/recipient snapshot 與 route）；任漂移 → job `needs_reconcile`、task `stale`、零新付費、不自動重試。
+8. Job idempotency key = `asset-proposal:<proposal_id>`；重試／crash 不建立第二個 job；`generating` 中斷不自動重跑付費。
+9. 背景執行：apply 後可立即排程非阻塞執行；A2A worker 迴圈另掃 `planned` + `a2a_task_id` 的資產 job 作 crash recovery（以 deployment lock／job fence 防止重複付費）。
+10. 任何 asset 能力錯誤回明確錯誤碼，不假裝成功；capability／adapter 缺失 fail closed。
+
+## 3. 資料與 API 形狀
+
+### 3.1 Target
+新增 `HarnessTargetAssetAction`：
+```json
+{
+  "kind": "asset_action",
+  "tenant": "demo-tenant",
+  "brand": "nordic-roast",
+  "campaignId": "camp-1",
+  "assetId": 123,
+  "roleId": "art-director",
+  "mode": "collab",
+  "proposalKind": "revise_asset",
+  "operation": "revise_asset"
+}
+```
+
+### 3.2 Payload（strict whitelist；沿用現有 PAYLOAD_KEYS）
+- `revise_asset`: `asset_id`, `version_id`, `expected_sha256`, `instructions`, `width`, `height`, `cost_cap_usd`, `currency`
+- `regenerate_asset`: `asset_id`, `version_id`, `expected_sha256`, `generator_spec`, `width`, `height`, `variant_count`, `max_generation_calls`, `max_qa_calls`, `cost_cap_usd`, `currency`
+- `create_asset_variant`: `asset_id`, `version_id`, `expected_sha256`, `aspect_ratio`, `width`, `height`, `instructions`, `cost_cap_usd`, `currency`
+- `update_asset_metadata`: `asset_id`, `version_id`, `expected_sha256`, `labels`, `note`（`links` 仍拒絕，直到 DB whitelist 支援）
+- 若 model 未帶 `asset_id/version_id/expected_sha256`，server 由 canonical source scope 補齊；若帶了但不符 scope，拒絕。
+
+### 3.3 Execution
+- Legacy／durable asset proposal apply：`executeProposal` → `executeAssetProposalAction`：
+  - 建立 asset action body（`page=/assets`、canonical source scope／write target）後，以 `assetActionInput(deps, body, { actorBotId, requestedProfileId })` 重算 bot-aware route；action mapping 為 revise/regenerate/variant，取得 current routeBinding、asset、currentVersion。
+  - 驗 target／scope／route fingerprint；route fingerprint 必須等於 proposal 綁定的 bot-aware route。
+  - `revise/regenerate/variant` 建 durable job（adapter = `resolveAssetActionAdapter`；cost cap／QA 沿用既有 pipeline）；非 A2A direct proposal 可 await job，A2A proposal 只建立 job 並回 `{job_id}`。
+- A2A asset job runner：
+  - 由 `job_id` + `bot_proposals` 重建 asset action body；
+  - 傳 `refreshRouteBinding`（重算 route binding、若 asset version 漂移拒絕）與 `refreshA2ATaskAuthorization`（重算 snapshot guard）；
+  - 成功時 `runAssetGenerationJob` 既有 `syncWaitingJobA2ATaskFromAssetJob` 回寫 task；
+  - A2A_TASK_STALE／ROUTE_STALE／STALE_ASSET_VERSION → job needs_reconcile、task stale（零 adapter 呼叫）。
+  - 成本超過 proposal 的 `cost_cap_usd`（`reconfirmation_required`／`confirmation_required`）→ job needs_reconcile、task needs_reconcile、零 adapter 呼叫，不自動重試。
+
+## 4. 測試最低集合
+
+1. target／payload validation：跨 asset、跨 write target、缺 capability、未知欄位、metadata 非法欄位都拒絕。
+2. direct asset proposal（role bot chat on `/assets`）：preview → confirm → apply → job committed → 新 asset version 建立。
+3. A2A asset proposal：dispatch → worker proposal → confirm → apply → task waiting_job → job runner → task completed；job.proposal_id／a2a_task_id 正確。
+4. A2A job crash recovery：planned job 在 worker tick 被接手；不重複建立 job。
+5. §7.6 drift：task／route／asset version 改動後 job needs_reconcile 且 task stale，adapter 零呼叫。
+6. adapter 不支援 operation、adapter 未設定、cost re-confirmation、QA block 等 fail closed。
+7. metadata only：only human_notes／vlm_tags，非法欄位拒絕且無版本變動。
+
+## 5. 相容性／部署
+
+- 所有 asset proposal 能力維持 flag／route／scope 約束；未設定 image_adapter 時 fail closed。
+- 不影響既有 Assets 面板 API（`/api/harness/v2/assets/plan|execute`）與既有 A2A v1 task 流程。
+- 待 fresh review 後才可在 production 啟用 A2A asset mutation；預設仍需 MANGO_A2A=1 + 角色 capability。

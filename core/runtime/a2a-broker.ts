@@ -932,6 +932,35 @@ export function cancelA2ATask(
   }
 }
 
+export function markWaitingJobA2ATaskStaleFromAssetJob(
+  db: DatabaseSync,
+  params: {
+    tenantId: string;
+    taskId: string;
+    jobId: string;
+    errorCode?: string | null;
+    now?: string;
+  },
+): boolean {
+  const now = params.now ?? new Date().toISOString();
+  const info = db
+    .prepare(
+      `UPDATE a2a_tasks
+       SET status = 'stale', pending_proposal_id = NULL, pending_job_id = NULL,
+           error_code = ?, lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
+       WHERE task_id = ? AND tenant_id = ? AND pending_job_id = ?
+         AND status IN ('waiting_job','needs_reconcile')`,
+    )
+    .run(
+      params.errorCode ?? "A2A_TASK_STALE",
+      now,
+      params.taskId,
+      params.tenantId,
+      params.jobId,
+    );
+  return Number(info.changes) > 0;
+}
+
 export function syncWaitingJobA2ATaskFromAssetJob(
   db: DatabaseSync,
   params: {

@@ -1786,6 +1786,18 @@ export interface HarnessTargetA2ATask {
   toBotId: string;
 }
 
+export interface HarnessTargetAssetAction {
+  kind: "asset_action";
+  tenant: string;
+  brand: string;
+  campaignId: string | null;
+  assetId: number;
+  roleId: string;
+  mode: string;
+  proposalKind: "revise_asset" | "regenerate_asset" | "create_asset_variant" | "update_asset_metadata";
+  operation: string;
+}
+
 export interface HarnessTargetAssistantModel {
   kind: "assistant_model";
 }
@@ -1799,6 +1811,7 @@ export interface HarnessTargetTenantRoleModel {
 export type HarnessProposalTargetV2 =
   | HarnessTargetTenantRoleSkill
   | HarnessTargetCampaignArtifact
+  | HarnessTargetAssetAction
   | HarnessTargetAssistantModel
   | HarnessTargetTenantRoleModel
   | HarnessTargetA2ATask;
