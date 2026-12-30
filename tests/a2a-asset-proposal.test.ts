@@ -1275,4 +1275,65 @@ describe("A2A asset proposal executor / waiting_job", { timeout: 150000 }, () =>
       db.close();
     }
   });
+
+  it("direct（無 proposal_id）job reconcile 後保持 generated，不被 proposal runner 翻回 needs_reconcile", async () => {
+    const f = setup();
+    const app = makeApp(f);
+    const db0 = CatalogDb.open(f.tenantDir);
+    let jobId = "";
+    try {
+      const job = db0.createAssetJob({
+        id: "job-direct-n22",
+        tenantId: "demo-tenant",
+        brandId: "nordic-roast",
+        assetId: f.asset.id,
+        operation: "revise_asset",
+        idempotencyKey: "direct-n22",
+        prompt: "direct job",
+        width: 512,
+        height: 512,
+        routeFingerprint: "f".repeat(64),
+        profileId: "visual-asset-workspace",
+        profileRevision: 1,
+      });
+      jobId = job.id;
+      const stagingRel = `assets/staging/${jobId}/attempt-paid`;
+      const stagingAbs = path.join(f.tenantDir, stagingRel);
+      fs.mkdirSync(stagingAbs, { recursive: true });
+      fs.writeFileSync(
+        path.join(stagingAbs, "variant_1.png"),
+        Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+          "base64",
+        ),
+      );
+      db0.transitionAssetJob(job.id, ["planned"], "generating", { staging_dir: stagingRel });
+      db0.markAssetJobNeedsReconcile(job.id, {
+        fromStatuses: ["generating"],
+        errorCode: "CUTOVER_LOCK_BUSY",
+        errorMessage: "lock busy",
+        now: "2026-12-30T00:00:00.000Z",
+      });
+    } finally {
+      db0.close();
+    }
+    const recRes = await app.request(`/api/harness/v2/assets/jobs/${jobId}/reconcile`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", force: true }),
+    });
+    const recBody = await json(recRes);
+    expect(recRes.status, JSON.stringify(recBody)).toBe(200);
+    expect(recBody.job?.status).toBe("generated");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const db1 = CatalogDb.open(f.tenantDir);
+    try {
+      const job = db1.getAssetJob(jobId)!;
+      expect(job.status).toBe("generated");
+      expect(job.proposal_id).toBeNull();
+      expect(job.error_code).toBeNull();
+    } finally {
+      db1.close();
+    }
+  });
 });

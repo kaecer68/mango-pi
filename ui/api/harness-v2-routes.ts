@@ -3429,6 +3429,11 @@ function classifyTransientDirectAssetJobFailure(
     });
     return;
   }
+  if (latest.status === "generated" || latest.status === "qa") {
+    // N22：已付費後的 QA/commit 階段沒有可再呼叫的付費 adapter；保持狀態讓同 idempotency key 重試完成。
+    return;
+  }
+  if (latest.status === "needs_reconcile") return;
   if (["committed", "quarantined", "failed", "cancelled"].includes(latest.status)) return;
   db.markAssetJobNeedsReconcile(jobId, {
     fromStatuses: ["planned", "staged", "generating", "generated", "qa", "needs_reconcile"],
@@ -3460,13 +3465,10 @@ function scheduleTransientAssetJobRetry(
   deps: ApiDeps,
   tenantId: string,
   jobId: string,
-): void {
+): boolean {
   const key = `${tenantId}:${jobId}`;
   const count = (assetJobTransientRetryCounts.get(key) ?? 0) + 1;
-  if (count > 10) {
-    assetJobTransientRetryCounts.delete(key);
-    return;
-  }
+  if (count > 10) return false;
   assetJobTransientRetryCounts.set(key, count);
   scheduleAssetProposalJobExecution(
     deps,
@@ -3474,6 +3476,20 @@ function scheduleTransientAssetJobRetry(
     jobId,
     Math.min(30_000, 1000 * 2 ** (count - 1)),
   );
+  return true;
+}
+
+function markTransientRetryExhausted(
+  db: CatalogDb,
+  jobId: string,
+  status: "planned" | "generated" | "qa",
+  message: string,
+): void {
+  db.transitionAssetJob(jobId, [status], status, {
+    error_code: "TRANSIENT_RETRY_EXHAUSTED",
+    error_message: message,
+    updated_at: new Date().toISOString(),
+  });
 }
 
 function isA2AAssetJobDriftCode(code: string): boolean {
@@ -3504,16 +3520,24 @@ export async function runAssetProposalJobById(
   try {
     const job = db.getAssetJob(jobId);
     if (!job || !["planned", "generated", "qa"].includes(job.status)) return;
+    // N22：proposal runner 不接手 /assets/execute 的 direct job（沒有 proposal_id）。
+    if (!job.proposal_id) return;
     const failJob = (code: string, message: string): void => {
       const latest = db.getAssetJob(jobId);
       if (!latest) return;
       const now = new Date().toISOString();
-      if (
-        (code === "CUTOVER_LOCK_BUSY" || code === "A2A_PROPOSAL_IN_PROGRESS") &&
-        latest.status === "planned"
-      ) {
+      const transient =
+        code === "CUTOVER_LOCK_BUSY" || code === "A2A_PROPOSAL_IN_PROGRESS";
+      if (transient && latest.status === "planned") {
         // H2：鎖忙碌／來源 proposal applying 是暫時性錯誤；保持 planned，下個 worker tick／重試排程可接手。
-        scheduleTransientAssetJobRetry(deps, tenantId, jobId);
+        if (scheduleTransientAssetJobRetry(deps, tenantId, jobId)) return;
+        markTransientRetryExhausted(db, jobId, "planned", message);
+        return;
+      }
+      if (transient && (latest.status === "generated" || latest.status === "qa")) {
+        // N22：已付費後沒有 adapter 可呼叫；保持 generated／qa 重試 QA/commit，不轉 needs_reconcile。
+        if (scheduleTransientAssetJobRetry(deps, tenantId, jobId)) return;
+        markTransientRetryExhausted(db, jobId, latest.status, message);
         return;
       }
       if (
@@ -3534,7 +3558,8 @@ export async function runAssetProposalJobById(
           staging_dir: null,
         });
         if (restored) {
-          scheduleTransientAssetJobRetry(deps, tenantId, jobId);
+          if (scheduleTransientAssetJobRetry(deps, tenantId, jobId)) return;
+          markTransientRetryExhausted(db, jobId, "planned", message);
           return;
         }
       }
@@ -5298,7 +5323,7 @@ async function runFlagOnHarnessChatRequest(
       if (job.a2a_task_id && ["planned", "generated", "qa"].includes(reconciled.status)) {
         restoreWaitingJobTask(db.db, tenant, job.a2a_task_id, jobId);
       }
-      if (["planned", "generated", "qa"].includes(reconciled.status)) {
+      if (reconciled.proposal_id && ["planned", "generated", "qa"].includes(reconciled.status)) {
         scheduleAssetProposalJobExecution(deps, tenant, jobId);
       }
       return c.json({ ok: true, job: reconciled });

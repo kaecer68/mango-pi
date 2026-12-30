@@ -120,9 +120,16 @@
 
 ## 9. DSF r4 review 後加固（2026-12-30）
 
-- N17：`/assets/execute` 的 transient `CUTOVER_LOCK_BUSY`／`A2A_PROPOSAL_IN_PROGRESS` 也有 shared classifier：planned 保持／0 付費 generating 還原 planned（可同 idempotency 重試）／已付費 generating → needs_reconcile，不再 stranded generating。
+- N17：`/assets/execute` 的 transient `CUTOVER_LOCK_BUSY`／`A2A_PROPOSAL_IN_PROGRESS` 也有對等的 direct classifier（與 proposal runner failJob 分類一致，程式各自實作）：planned 保持／0 付費 generating 還原 planned（可同 idempotency 重試）／已付費 generating → needs_reconcile，不再 stranded generating。
 - N18：`/assets/execute` 先驗 `reconfirmedCostLimitUsd`（含 1 USD server max）再建立 job，失敗不留下 orphan planned job。
 - N19：reconcile staging 只收 image 延伸檔＋非空＋magic header（PNG/JPEG/GIF/WebP）；`.gif` manifest mime 正確為 image/gif。
 - N20：transient retry 指數 backoff（1s→30s，最多 10 次）；還原 planned 前會移除空 attempt staging 目錄。
 - N21：`finishGenerating` 的 generating→generated 加入 fence CAS；新增 recordAssetJobCall guard CAS 測試。
 - N17/N18/N19/N20/N21 均在 raw executor／提案 runner 共用防線；N11 fail-closed 相容說明不變。
+
+
+## 10. DSF r5 review 後加固（2026-12-30）
+
+- N22：`/reconcile` 只在 `reconciled.proposal_id` 存在時排程 proposal runner；無 `proposal_id` 的 direct `/assets/execute` job reconcile 後留在 `generated`（同 idempotency key 的 `/assets/execute` 重試可零付費完成 QA/commit）。proposal runner 對沒有 `proposal_id` 的 job 直接忽略（不再 throw／翻 needs_reconcile）。`generated`／`qa` 的 transient lock busy 不再轉 needs_reconcile：proposal runner 排程重試，direct classifier 保持原狀態由 client 重試。
+- N23：transient retry 次數用完不再靜默停在 planned；設定可見 `error_code=TRANSIENT_RETRY_EXHAUSTED`（狀態保持 planned／generated／qa），成功或非 transient 時清 counter；backoff 為 per-runner-process（文件明示）。
+- N15 補測：新增 direct（無 proposal_id）reconcile 後保持 generated 的回歸測試；N17/N18 等其餘 guard 路徑仍持續由 full suite 覆蓋。
