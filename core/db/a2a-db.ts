@@ -192,6 +192,7 @@ export function mapA2ATaskRow(row: Record<string, unknown>): A2ATaskRow {
 export function insertA2ATask(db: DatabaseSync, input: A2ATaskInsertInput): string {
   const taskId = input.task_id ?? `task_${crypto.randomUUID()}`;
   const now = input.now ?? new Date().toISOString();
+  try {
   db.prepare(
     `INSERT INTO a2a_tasks (
       task_id, tenant_id, from_bot_id, from_bot_digest, from_resolved_model_digest,
@@ -264,6 +265,29 @@ export function insertA2ATask(db: DatabaseSync, input: A2ATaskInsertInput): stri
     now,
     input.expires_at,
   );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (
+      message.includes("UNIQUE constraint failed: a2a_tasks.tenant_id") &&
+      message.includes("idempotency_key")
+    ) {
+      const existing = db
+        .prepare(
+          "SELECT task_id, idempotency_digest FROM a2a_tasks WHERE tenant_id = ? AND idempotency_key = ?",
+        )
+        .get(input.tenant_id, input.idempotency_key) as
+        | { task_id?: unknown; idempotency_digest?: unknown }
+        | undefined;
+      if (existing?.task_id && existing.idempotency_digest === input.idempotency_digest) {
+        return String(existing.task_id);
+      }
+      throw new A2ADbError(
+        "A2A_IDEMPOTENCY_CONFLICT",
+        "A2A task idempotency_key 已存在但 payload digest 不同",
+      );
+    }
+    throw error;
+  }
   return taskId;
 }
 
@@ -455,11 +479,13 @@ function isForbiddenJsonKey(key: string): boolean {
 function looksLikeEmbeddedSecret(value: string): boolean {
   if (value.includes("-----BEGIN ")) return true;
   if (/^data:[^;]+;base64,/i.test(value)) return true;
-  if (value.length >= 256 && /^[A-Za-z0-9+/=_-\s]+$/.test(value)) {
-    const compact = value.replace(/\s+/g, "");
-    if (compact.length >= 256 && /^[A-Za-z0-9+/_-]+={0,2}$/.test(compact)) return true;
-  }
-  return false;
+  const trimmed = value.trim();
+  if (trimmed.length < 256 || /\s/.test(trimmed)) return false;
+  if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(trimmed)) return false;
+  const hasDigit = /[0-9]/.test(trimmed);
+  const hasLetter = /[A-Za-z]/.test(trimmed);
+  if (hasDigit && hasLetter) return true;
+  return trimmed.length >= 512;
 }
 
 function assertNoForbiddenJsonKeys(value: unknown, path = "", depth = 0): void {

@@ -321,6 +321,42 @@ describe("Phase 3 A2A messages／artifacts DB", () => {
     }
   });
 
+  it("content_text 長 ASCII 散文不誤判；無空白長 base64 token 拒絕", () => {
+    const db = makeDb();
+    try {
+      const taskId = insertA2ATask(db, taskInput({ idempotency_key: "idem-msg-text-scan" }));
+      const prose = Array.from(
+        { length: 40 },
+        () => "This is a long normal marketing prose sentence with spaces.",
+      ).join(" ");
+      const msg = appendA2AMessage(db, {
+        taskId,
+        tenantId: "demo-tenant",
+        senderBotId: "orchestrator",
+        kind: "reply",
+        contentText: prose,
+        now: "2026-12-27T00:00:00.000Z",
+      });
+      expect(msg.content_text).toBe(prose);
+      try {
+        appendA2AMessage(db, {
+          taskId,
+          tenantId: "demo-tenant",
+          senderBotId: "orchestrator",
+          kind: "reply",
+          contentText: "Ab1".repeat(120),
+          now: "2026-12-27T00:00:00.000Z",
+        });
+        throw new Error("expected forbidden");
+      } catch (error) {
+        expect(error).toBeInstanceOf(A2ADbError);
+        expect((error as A2ADbError).code).toBe("A2A_MESSAGE_CONTENT_FORBIDDEN");
+      }
+    } finally {
+      db.close();
+    }
+  });
+
   it("content_json 大小／深度／denylist 與 base64 value 限制", () => {
     const db = makeDb();
     try {
