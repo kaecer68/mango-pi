@@ -66,6 +66,12 @@ describe("Phase 3 A2A：target validator（recipient／allow／hop／loop）", (
     const tooHop = validate({}, { parentHop: 2 });
     expect(tooHop.ok).toBe(false);
     if (!tooHop.ok) expect(tooHop.issue.code).toBe("A2A_HOP_LIMIT_EXCEEDED");
+    const tooManyVisited = validate(
+      {},
+      { visitedBots: Array.from({ length: 8 }, (_, i) => `bot-${i}`) },
+    );
+    expect(tooManyVisited.ok).toBe(false);
+    if (!tooManyVisited.ok) expect(tooManyVisited.issue.code).toBe("A2A_HOP_LIMIT_EXCEEDED");
     const noSender = validate({}, { senderBotId: "role:does-not-exist" });
     expect(noSender.ok).toBe(false);
     if (!noSender.ok) expect(noSender.issue.code).toBe("A2A_SENDER_NOT_AVAILABLE");

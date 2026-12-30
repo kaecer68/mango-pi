@@ -294,12 +294,33 @@ export function reconcileWaitingApprovalA2ATasks(
       if (Number(info.changes) > 0) changed += 1;
       continue;
     }
-    let outcome: "completed" | "waiting_job" | "failed" | "stale" | null = null;
+    let outcome:
+      | "completed"
+      | "waiting_job"
+      | "needs_reconcile"
+      | "failed"
+      | "stale"
+      | null = null;
     let errorCode: string | null = null;
     let jobId: string | null = null;
     if (proposal.status === "applied") {
       jobId = jobIdFromProposalResult(proposal.result_json);
-      outcome = jobId ? "waiting_job" : "completed";
+      if (!jobId) {
+        outcome = "completed";
+      } else {
+        const jobRow = db
+          .prepare(
+            "SELECT id FROM asset_jobs WHERE id = ? AND tenant_id = ? AND proposal_id = ?",
+          )
+          .get(jobId, task.tenant_id, proposal.proposal_id) as { id?: unknown } | undefined;
+        if (jobRow?.id) {
+          outcome = "waiting_job";
+        } else {
+          jobId = null;
+          outcome = "needs_reconcile";
+          errorCode = "RECIPIENT_PROPOSAL_JOB_MISSING";
+        }
+      }
     } else if (proposal.status === "expired") {
       outcome = "failed";
       errorCode = "RECIPIENT_PROPOSAL_EXPIRED";
@@ -762,7 +783,7 @@ export function transitionWaitingApprovalA2ATask(
     tenantId: string;
     taskId: string;
     proposalId: string;
-    outcome: "completed" | "waiting_job" | "failed" | "stale" | "cancelled";
+    outcome: "completed" | "waiting_job" | "needs_reconcile" | "failed" | "stale" | "cancelled";
     fenceToken?: number;
     jobId?: string | null;
     errorCode?: string | null;
@@ -775,11 +796,13 @@ export function transitionWaitingApprovalA2ATask(
       ? "completed"
       : params.outcome === "waiting_job"
         ? "waiting_job"
-        : params.outcome === "stale"
-          ? "stale"
-          : params.outcome === "cancelled"
-            ? "cancelled"
-            : "failed";
+        : params.outcome === "needs_reconcile"
+          ? "needs_reconcile"
+          : params.outcome === "stale"
+            ? "stale"
+            : params.outcome === "cancelled"
+              ? "cancelled"
+              : "failed";
   const pendingJobId =
     params.outcome === "waiting_job" ? (params.jobId ?? null) : null;
   if (params.outcome === "waiting_job" && !pendingJobId) return false;
@@ -830,6 +853,23 @@ export function cancelA2ATask(
     return { ok: false, status: 404, code: "A2A_TASK_NOT_FOUND", message: "找不到 A2A task" };
   }
   if (task.status === "cancelled") return { ok: true, task };
+  if (task.status === "waiting_approval" && task.pending_proposal_id) {
+    const pendingProposal = getBotProposalById(db, task.pending_proposal_id);
+    if (
+      pendingProposal &&
+      (pendingProposal.status === "applying" ||
+        pendingProposal.status === "applied" ||
+        pendingProposal.status === "needs_reconcile")
+    ) {
+      return {
+        ok: false,
+        status: 409,
+        code: "A2A_TASK_NOT_CANCELLABLE",
+        message: `linked proposal 狀態為 ${pendingProposal.status}，不可取消 task`,
+        task,
+      };
+    }
+  }
   db.exec("BEGIN IMMEDIATE");
   try {
     let changed = false;

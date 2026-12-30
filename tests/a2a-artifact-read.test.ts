@@ -222,5 +222,50 @@ describe("Phase 3 A2A artifact 讀取授權與完整性", () => {
     });
     expect(reused.ok).toBe(false);
     if (!reused.ok) expect(reused.code).toBe("A2A_ARTIFACT_NOT_GRANTED");
+
+    const unscoped = verifyA2AOutputArtifact({
+      tenantDir: f.tenantDir,
+      tenantId: "demo-tenant",
+      db: f.db,
+      task,
+      ref: {
+        kind: "verdict",
+        tenant_id: "demo-tenant",
+        brand_id: null,
+        campaign_id: null,
+        ref_id: "verdict-1",
+        version_id: "v1",
+        sha256: f.sha256,
+      },
+    });
+    expect(unscoped.ok).toBe(false);
+    if (!unscoped.ok) expect(unscoped.code).toBe("A2A_ARTIFACT_NOT_GRANTED");
+  });
+
+  it("超過 64MB 的 artifact 回 A2A_ARTIFACT_TOO_LARGE 且不做完整 hash", () => {
+    const f = setup();
+    const largePath = path.join(f.artifactDir, "too-large");
+    const fd = fs.openSync(largePath, "w");
+    try {
+      fs.ftruncateSync(fd, 64 * 1024 * 1024 + 1);
+    } finally {
+      fs.closeSync(fd);
+    }
+    const artifact = {
+      ...f.artifact,
+      ref_id: "too-large",
+      brand_id: null,
+      campaign_id: null,
+      sha256: "a".repeat(64),
+    } satisfies A2AArtifactRow;
+    const checked = checkA2AArtifactRead({
+      tenantDir: f.tenantDir,
+      tenantId: "demo-tenant",
+      task: f.task,
+      artifact,
+      db: f.db,
+    });
+    expect(checked.ok).toBe(false);
+    if (!checked.ok) expect(checked.code).toBe("A2A_ARTIFACT_TOO_LARGE");
   });
 });

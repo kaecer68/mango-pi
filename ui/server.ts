@@ -136,6 +136,10 @@ export interface UiServerOptions {
   botRouterEnabled?: boolean;
   /** Phase 3 A2A feature flag `MANGO_A2A`（預設關閉）。 */
   a2aEnabled?: boolean;
+  /** 非 loopback 監聽時，是否明確允許掛載 A2A 路由（預設 false；需 --allow-remote-a2a）。 */
+  allowRemoteA2A?: boolean;
+  /** server 實際監聽 hostname（供 A2A remote 判定；createUiApp 預設 loopback）。 */
+  hostname?: string;
   /** Phase 3 A2A 內部 worker 注入 responder（測試用）。 */
   a2aTaskResponder?: ApiDeps["a2aTaskResponder"];
   /** Phase 3 A2A：啟動 server 內部背景 worker loop（需同時有 a2aTaskResponder 與 flag on）。 */
@@ -541,7 +545,9 @@ export function createUiApp(options: UiServerOptions = {}): Hono {
   registerProviderRoutes(app, apiDeps);
   registerHarnessAssemblyRoutes(app, apiDeps);
   registerBotRoutes(app, apiDeps);
-  registerA2ARoutes(app, apiDeps);
+  const a2aRemoteAllowed =
+    isLoopbackHostname(options.hostname ?? "127.0.0.1") || options.allowRemoteA2A === true;
+  registerA2ARoutes(app, apiDeps, { allowRemote: a2aRemoteAllowed });
   let a2aWorkerLoopHandle: A2AWorkerLoopHandle | null = null;
   if (options.a2aWorkerLoop === true && apiDeps.a2aTaskResponder) {
     try {

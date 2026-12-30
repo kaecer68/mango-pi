@@ -16,6 +16,8 @@ import { A2A_API_VERSION } from "../../shared/a2a-types";
 import { CatalogDb } from "../../core/db/catalog-db";
 import { checkA2AArtifactRead } from "../../core/runtime/a2a-artifact-read";
 import { cancelA2ATask } from "../../core/runtime/a2a-broker";
+import { isBotCutoverWriteFrozen } from "../../core/runtime/bot-cutover-state";
+import { ProcessLockBusyError, withDeploymentLockAsync } from "../../core/runtime/bot-cutover-lock";
 import {
   getA2ATaskById,
   listA2AArtifacts,
@@ -97,8 +99,13 @@ function artifactView(row: A2AArtifactRow) {
   };
 }
 
-export function registerA2ARoutes(app: Hono, deps: ApiDeps): void {
+export function registerA2ARoutes(
+  app: Hono,
+  deps: ApiDeps,
+  options: { allowRemote?: boolean } = {},
+): void {
   if (!isA2AEnabled(deps)) return;
+  if (options.allowRemote === false) return;
 
   app.get("/api/a2a/tasks", (c) => {
     const tenant = pickString(c.req.query("tenant"));
@@ -209,23 +216,47 @@ export function registerA2ARoutes(app: Hono, deps: ApiDeps): void {
       }
       fenceToken = fenceTokenRaw;
     }
-    const db = CatalogDb.open(tenantDir);
     try {
-      const result = cancelA2ATask(db.db, {
-        tenantId: tenant,
-        taskId,
-        actor: pickString(body.actor, body.cancelled_by, body.cancelledBy),
-        reason: pickString(body.reason),
-        ...(fenceToken !== undefined ? { fenceToken } : {}),
-      });
-      if (!result.ok) throw apiError(result.status, result.message, result.code);
-      return c.json({
-        ok: true,
-        a2aApiVersion: A2A_API_VERSION,
-        task: taskView(result.task),
-      });
-    } finally {
-      db.close();
+      return await withDeploymentLockAsync(
+        deps.tenantsRoot,
+        async () => {
+          if (isBotCutoverWriteFrozen(deps.tenantsRoot)) {
+            throw apiError(
+              409,
+              "bot authority cutover 進行中（preparing／reversing）：全域停寫，暫停取消 A2A task。",
+              "CUTOVER_FROZEN",
+            );
+          }
+          const db = CatalogDb.open(tenantDir);
+          try {
+            const result = cancelA2ATask(db.db, {
+              tenantId: tenant,
+              taskId,
+              actor: pickString(body.actor, body.cancelled_by, body.cancelledBy),
+              reason: pickString(body.reason),
+              ...(fenceToken !== undefined ? { fenceToken } : {}),
+            });
+            if (!result.ok) throw apiError(result.status, result.message, result.code);
+            return c.json({
+              ok: true,
+              a2aApiVersion: A2A_API_VERSION,
+              task: taskView(result.task),
+            });
+          } finally {
+            db.close();
+          }
+        },
+        { waitMs: 5_000 },
+      );
+    } catch (error) {
+      if (error instanceof ProcessLockBusyError) {
+        throw apiError(
+          409,
+          "bot authority cutover 進行中：無法取得 deployment lock，暫停取消 A2A task",
+          "CUTOVER_LOCK_BUSY",
+        );
+      }
+      throw error;
     }
   });
 }

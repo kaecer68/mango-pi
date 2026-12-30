@@ -225,10 +225,15 @@ export function createA2ATaskModelResponder(
         skipMmxConfig: true,
       }));
   const callsByTask = new Map<string, number>();
+  const maxTrackedTasks = 256;
   return async (input) => {
     const taskKey = input.task.task_id;
     const calls = (callsByTask.get(taskKey) ?? 0) + 1;
     callsByTask.set(taskKey, calls);
+    if (callsByTask.size > maxTrackedTasks) {
+      const oldest = callsByTask.keys().next().value;
+      if (oldest !== undefined) callsByTask.delete(oldest);
+    }
     if (config.maxCalls !== undefined && calls > config.maxCalls) {
       throw new A2AWorkerReconcileError(
         "A2A_RESPONDER_CALL_LIMIT",

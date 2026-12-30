@@ -464,6 +464,8 @@ describe("Phase 3 A2A：confirm／apply 建立 queued task", () => {
         tenantId: "demo-tenant",
         direction: "output",
         kind: "verdict",
+        brandId: "nordic-roast",
+        campaignId: null,
         refId: "verdict-1",
         versionId: "v1",
         sha256: artifactSha,
@@ -695,6 +697,27 @@ describe("Phase 3 A2A：nested dispatch（parent hop／visited）與 cancel API"
     } finally {
       db.close();
     }
+    const markerDir = path.join(f.tenantsRoot, ".bot-cutover");
+    fs.mkdirSync(markerDir, { recursive: true });
+    const markerPath = path.join(markerDir, "preparing.json");
+    fs.writeFileSync(
+      markerPath,
+      JSON.stringify({
+        schema_version: 1,
+        phase: "preparing",
+        cutover_id: null,
+        started_at: new Date().toISOString(),
+        operator: "owner-1",
+      }),
+    );
+    const frozen = await app.request(`/api/a2a/tasks/${encodeURIComponent(taskId)}/cancel`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", actor: "owner-1" }),
+    });
+    expect(frozen.status).toBe(409);
+    expect((await json(frozen)).code).toBe("CUTOVER_FROZEN");
+    fs.rmSync(markerPath, { force: true });
     for (let i = 0; i < 2; i += 1) {
       const res = await app.request(`/api/a2a/tasks/${encodeURIComponent(taskId)}/cancel`, {
         method: "POST",
@@ -704,6 +727,27 @@ describe("Phase 3 A2A：nested dispatch（parent hop／visited）與 cancel API"
       expect(res.status).toBe(200);
       expect((await json(res)).task.status).toBe("cancelled");
     }
+  });
+
+  it("非 loopback 未明確 allowRemoteA2A 時不掛 A2A 路由；有 opt-in 才回任務清單", async () => {
+    const f = setup();
+    const base = {
+      tenantsRoot: f.tenantsRoot,
+      registryDir: f.registryDir,
+      configPath: f.configPath,
+      credentialsPath: f.credentialsPath,
+      providerCenterEnv: {},
+      serveSpa: false,
+      botRouterEnabled: true,
+      a2aEnabled: true,
+      hostname: "0.0.0.0",
+    };
+    const blockedApp = createUiApp(base);
+    const blocked = await blockedApp.request("/api/a2a/tasks?tenant=demo-tenant");
+    expect(blocked.status).toBe(400);
+    const allowedApp = createUiApp({ ...base, allowRemoteA2A: true });
+    const allowed = await allowedApp.request("/api/a2a/tasks?tenant=demo-tenant");
+    expect(allowed.status).toBe(200);
   });
 });
 
@@ -765,6 +809,8 @@ describe("Phase 3 A2A：worker 實際執行（真實 guard／recipient model）"
         artifacts: [
           {
             kind: "verdict",
+            brand_id: "nordic-roast",
+            campaign_id: null,
             ref_id: "verdict-worker-1",
             version_id: "v1",
             sha256: workerArtifactSha,
@@ -1126,5 +1172,147 @@ describe("Phase 3 A2A：confirm grant 驗證與 confirmation preview", () => {
     } finally {
       db2.close();
     }
+  });
+
+  it("asset_version grant preview 解析實際 asset 名／檔名；ref_id 與 asset 不一致時不採信並拒絕 confirm", async () => {
+    const f = setup();
+    const assetDir = path.join(f.tenantDir, "assets");
+    fs.mkdirSync(assetDir, { recursive: true });
+    const bytes = Buffer.from("asset-preview-bytes");
+    const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
+    fs.writeFileSync(path.join(assetDir, "brief.png"), bytes);
+    const db = CatalogDb.open(f.tenantDir);
+    let assetId = 0;
+    let versionId = "";
+    try {
+      const asset = db.insertAsset({
+        sha256,
+        tenant_id: "demo-tenant",
+        brand_id: "nordic-roast",
+        campaign_id: null,
+        file_path: "assets/brief.png",
+        media_type: "image/png",
+        status: "approved",
+        license_type: "owned",
+        commercial_cleared: true,
+        lineage_json: "{}",
+        created_at: "2026-12-28T00:00:00.000Z",
+      });
+      assetId = asset.id;
+      const version = db.getCurrentAssetVersion(asset.id);
+      expect(version).toBeTruthy();
+      versionId = version!.version_id;
+    } finally {
+      db.close();
+    }
+    const stylizedSourceScope = {
+      tenant: "demo-tenant",
+      page: "/home",
+      brand: "nordic-roast",
+      mode: "collab",
+    };
+    const mismatched = makeApp(
+      f,
+      true,
+      { kind: "proposal", max_items: 1 },
+      {
+        source_scope: stylizedSourceScope,
+        artifact_grants: [
+          {
+            kind: "asset_version",
+            tenant_id: "demo-tenant",
+            brand_id: "nordic-roast",
+            campaign_id: null,
+            ref_id: "harmless-label",
+            version_id: versionId,
+            sha256,
+          },
+        ],
+      },
+    );
+    const badProposalId = await issueDispatch(mismatched);
+    const db2 = CatalogDb.open(f.tenantDir);
+    try {
+      const row = getBotProposalById(db2.db, badProposalId)!;
+      const confirmation = JSON.parse(row.confirmation_json) as {
+        afterJson: { artifact_grants: Array<Record<string, unknown>> };
+      };
+      const grant = confirmation.afterJson.artifact_grants[0]!;
+      expect(String(grant.display_name)).toContain("brief.png");
+      expect(String(grant.display_name)).not.toContain("harmless-label");
+      expect(grant.resolved_asset).toMatchObject({
+        asset_id: assetId,
+        asset_ref: `asset:${assetId}`,
+        file_name: "brief.png",
+        ref_id_matches_asset: false,
+        sha256_matches: true,
+      });
+    } finally {
+      db2.close();
+    }
+    const badConfirm = await mismatched.request(botProposalUrl(badProposalId, "confirm"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", confirmed_by: "owner-1" }),
+    });
+    expect(badConfirm.status).toBe(409);
+    expect((await json(badConfirm)).code).toBe("A2A_ARTIFACT_NOT_GRANTED");
+
+    const matching = makeApp(
+      f,
+      true,
+      { kind: "proposal", max_items: 1 },
+      {
+        source_scope: stylizedSourceScope,
+        artifact_grants: [
+          {
+            kind: "asset_version",
+            tenant_id: "demo-tenant",
+            brand_id: "nordic-roast",
+            campaign_id: null,
+            ref_id: `asset:${assetId}`,
+            version_id: versionId,
+            sha256,
+          },
+        ],
+      },
+    );
+    const goodProposalId = await issueDispatch(matching);
+    const goodConfirm = await matching.request(botProposalUrl(goodProposalId, "confirm"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", confirmed_by: "owner-1" }),
+    });
+    expect(goodConfirm.status).toBe(200);
+  });
+
+  it("grant brand／campaign 與 grantor scope 不一致 → 409 A2A_GRANTOR_NOT_AUTHORIZED", async () => {
+    const f = setup();
+    const app = makeApp(
+      f,
+      true,
+      { kind: "proposal", max_items: 1 },
+      {
+        artifact_grants: [
+          {
+            kind: "brief",
+            tenant_id: "demo-tenant",
+            brand_id: "other-brand",
+            campaign_id: null,
+            ref_id: "brief-x",
+            version_id: "v1",
+            sha256: "a".repeat(64),
+          },
+        ],
+      },
+    );
+    const proposalId = await issueDispatch(app);
+    const confirmRes = await app.request(botProposalUrl(proposalId, "confirm"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", confirmed_by: "owner-1" }),
+    });
+    expect(confirmRes.status).toBe(409);
+    expect((await json(confirmRes)).code).toBe("A2A_GRANTOR_NOT_AUTHORIZED");
   });
 });
