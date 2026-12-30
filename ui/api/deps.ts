@@ -47,6 +47,8 @@ export interface ApiDeps {
   assetImageAdapter?: RenderAdapter;
   /** Stage 4B：QA evaluator 注入；未設定時 job 會以 QA_NOT_CONFIGURED quarantine。 */
   assetJobQa?: AssetJobQaEvaluator;
+  /** apply 後是否自動排程 asset job（預設 true；false 供背景 worker／測試接手 planned job）。 */
+  assetJobAutoSchedule?: boolean;
   /** Phase 1 bot chat：測試可注入 mock responder；未注入時只回 offline_rules（零 provider 呼叫）。 */
   botChatResponder?: BotChatResponder;
   /** Phase 3 A2A：server 內部 worker 測試／執行注入 responder。 */

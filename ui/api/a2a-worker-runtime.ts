@@ -30,8 +30,8 @@ import {
 import {
   createA2ARecipientProposalSubmitter,
   createA2ATaskSnapshotGuard,
+  kickAssetProposalJob,
   resolveA2ARecipientRouteForWorker,
-  runA2AAssetJobById,
 } from "./harness-v2-routes";
 
 function providerCenterOptionsFor(deps: ApiDeps) {
@@ -41,21 +41,6 @@ function providerCenterOptionsFor(deps: ApiDeps) {
     ...(deps.modelCatalogCachePath ? { modelCatalogCachePath: deps.modelCatalogCachePath } : {}),
     ...(deps.providerCenterEnv ? { env: deps.providerCenterEnv } : {}),
   };
-}
-
-const activeA2AAssetJobs = new Set<string>();
-
-function kickA2AAssetJob(deps: ApiDeps, tenantId: string, jobId: string): void {
-  const key = `${tenantId}:${jobId}`;
-  if (activeA2AAssetJobs.has(key)) return;
-  activeA2AAssetJobs.add(key);
-  void runA2AAssetJobById(deps, tenantId, jobId)
-    .catch(() => {
-      // runner 會保存 job／task 狀態；背景執行錯誤不阻斷 queued A2A tasks。
-    })
-    .finally(() => {
-      activeA2AAssetJobs.delete(key);
-    });
 }
 
 export function createA2ATaskPrepareCall(deps: ApiDeps): A2ATaskPrepareCall {
@@ -293,9 +278,20 @@ export function reconcileAndListQueuedA2ATasksForWorker(deps: ApiDeps): A2AWorke
         for (const row of rows) {
           targets.push({ tenantId: row.tenant_id, taskId: row.task_id });
         }
+        // M4：只在 linked task 已 committed 成 waiting_job 且 pending_job_id 對齊時接手，
+        // 避免 apply 交易尚未完成（task 仍 waiting_approval）就被另一 process 掃到而永久 stale。
         const planned = db.db
           .prepare(
-            "SELECT id FROM asset_jobs WHERE tenant_id = ? AND a2a_task_id IS NOT NULL AND status = 'planned' ORDER BY created_at ASC LIMIT 10",
+            `SELECT j.id FROM asset_jobs j
+             JOIN a2a_tasks t
+               ON t.task_id = j.a2a_task_id AND t.tenant_id = j.tenant_id
+             WHERE j.tenant_id = ?
+               AND j.a2a_task_id IS NOT NULL
+               AND j.status = 'planned'
+               AND t.status = 'waiting_job'
+               AND t.pending_job_id = j.id
+             ORDER BY j.created_at ASC
+             LIMIT 10`,
           )
           .all(entry.name) as Array<{ id?: unknown }>;
         for (const item of planned) {
@@ -305,7 +301,7 @@ export function reconcileAndListQueuedA2ATasksForWorker(deps: ApiDeps): A2AWorke
         db.close();
       }
       for (const jobId of plannedAssetJobIds) {
-        kickA2AAssetJob(deps, entry.name, jobId);
+        kickAssetProposalJob(deps, entry.name, jobId);
       }
     } catch {
       // 壞 tenant 不阻擋其他 tenant；該 tenant 由 read API fail closed。

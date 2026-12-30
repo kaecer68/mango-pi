@@ -78,3 +78,16 @@
 - 所有 asset proposal 能力維持 flag／route／scope 約束；未設定 image_adapter 時 fail closed。
 - 不影響既有 Assets 面板 API（`/api/harness/v2/assets/plan|execute`）與既有 A2A v1 task 流程。
 - 待 fresh review 後才可在 production 啟用 A2A asset mutation；預設仍需 MANGO_A2A=1 + 角色 capability。
+
+
+## 6. M4 fresh review 後加固（2026-12-30）
+
+- H1 成本上限 fail closed：asset proposal 未帶 `cost_cap_usd` 時 server 補預設 `0.5 USD`；任何 proposal 上限不得超過 server 上限 `1 USD`。A2A submitter 會把 cap 夾到 task `budget.max_cost_usd`；job 每次重驗（含 refine）檢查 `cost_limit_usd`、已估成本、已知實際成本與未知成本，超過 task budget 一律 `A2A_BUDGET_EXCEEDED`／`A2A_BUDGET_UNKNOWN_COST`，零 adapter 呼叫。
+- H2 錯誤分類＋恢復路徑：`CUTOVER_LOCK_BUSY` 在 planned 階段保持 planned 並重試，不永久殺 job；drift／reconfirmation／非 planned 錯誤才進 `needs_reconcile`，且寫入 `reconcile_from_status`、遞增 fence_token，保留恢復所需資訊。新增 operator routes `POST /api/harness/v2/assets/jobs/:jobId/reconcile`（generating staging 對帳）與 `/resume`（以當前 route／明確 `confirmed=true`／可選新成本上限恢復 needs_reconcile）。
+- H3 waiting_job sweep：worker reconcile 會同步 terminal／needs_reconcile job、偵測缺失或 pending_job_id 不符，並在 task TTL 到期時把非終態 job 轉 needs_reconcile（保留 reconcile_from_status）與同步 task；不再永久 waiting_job。
+- M1 確認預覽：`regenerate_asset` 顯示實際 `generator_spec`／來源 version 的 prompt、effective width/height/aspect、variant/max 次數、cost cap 與 server 實際 image adapter；`adapter_id`/`model` 不再列為模型可填 payload 欄位。
+- M2 direct apply 不再在 deployment lock 內等待付費生成：apply 只建立 durable job 並背景排程（與 A2A 相同），避免長時間鎖住其他 tenant／cutover。
+- M3 A2A task snapshot 重驗移入與 fence CAS 同一個 deployment lock 臨界區，縮小付費前 TOCTOU 視窗。
+- M4 crash recovery scan 以 JOIN `a2a_tasks` 要求 task `waiting_job` 且 `pending_job_id = job.id` 才接手 planned job，避免跨 process 在 apply 交易中途誤接手。
+- M5 `generated` 加入 needs_reconcile from-list，pre-QA drift 不會讓已付費 staging 卡在 generated。
+- Low：移除 dead helper／未用變數；asset job 驗證 proposal applied／kind／pending_job_id；背景 runner 共用 in-process dedup；asset job 只對 asset scope 才加 roleIntent（保留舊 A2A 在途 task fingerprint）；metadata 文字 sanitize 控制字元；metadata apply 自身重驗 route／capability；測試移除全域 setTimeout 覆寫、提高 timeout。

@@ -100,13 +100,13 @@ export interface RunAssetGenerationJobInput {
   routeBinding: AssetJobRouteBinding;
   /** 必要：server 重新解析 current route 的 callback；入口／每個 paid step／QA／commit 前都重驗。 */
   refreshRouteBinding: () => Promise<AssetJobRouteBinding> | AssetJobRouteBinding;
-  /** A2A waiting_job：每次付費／QA／commit 前重驗 task 凍結 snapshot／grantor；漂移 → job needs_reconcile + task stale。 */
+  /**
+   * A2A waiting_job：每次付費／QA／commit 前重驗 task 凍結 snapshot／grantor。
+   * 必須同步（M3）：paid step 的呼叫與 fence CAS 會在同一 deployment lock（withJobLock）內重驗。
+   */
   refreshA2ATaskAuthorization?: (
     job: AssetJobRecord,
-  ) =>
-    | Promise<{ ok: true } | { ok: false; code: string; message: string }>
-    | { ok: true }
-    | { ok: false; code: string; message: string };
+  ) => { ok: true } | { ok: false; code: string; message: string };
   adapter: RenderAdapter;
   confirmed?: boolean;
   reconfirmedCostLimitUsd?: number | null;
@@ -937,25 +937,21 @@ async function runAssetGenerationJobInner(
   }
   const resolveCurrentBinding = async (): Promise<AssetJobRouteBinding> =>
     await input.refreshRouteBinding();
-  const revalidateA2ATaskAuthorization = async (): Promise<void> => {
+  const revalidateA2ATaskAuthorization = (): void => {
     if (!job.a2a_task_id || !input.refreshA2ATaskAuthorization) return;
-    const checked = await input.refreshA2ATaskAuthorization(job);
+    const checked = input.refreshA2ATaskAuthorization(job);
     if (checked.ok) return;
     const latest = db.getAssetJob(jobId);
     if (
       latest &&
       !["committed", "quarantined", "failed", "cancelled"].includes(latest.status)
     ) {
-      db.transitionAssetJob(
-        jobId,
-        ["planned", "staged", "generating", "qa", "needs_reconcile"],
-        "needs_reconcile",
-        {
-          error_code: checked.code,
-          error_message: checked.message,
-          updated_at: nowIso(),
-        },
-      );
+      db.markAssetJobNeedsReconcile(jobId, {
+        fromStatuses: ["planned", "staged", "generating", "generated", "qa", "needs_reconcile"],
+        errorCode: checked.code,
+        errorMessage: checked.message,
+        now: nowIso(),
+      });
     }
     markWaitingJobA2ATaskStaleFromAssetJob(db.db, {
       tenantId: job.tenant_id,
@@ -966,13 +962,13 @@ async function runAssetGenerationJobInner(
     });
     throw new AssetJobError(checked.code, checked.message, 409);
   };
-  await revalidateA2ATaskAuthorization();
+  revalidateA2ATaskAuthorization();
   assertRouteBindingFresh(job, await resolveCurrentBinding());
   let fence = jobFenceToken(job);
   const revalidateRoute = async (): Promise<void> => {
     const latest = db.getAssetJob(jobId);
     if (!latest) throw new AssetJobError("JOB_NOT_FOUND", `找不到 asset job id=${jobId}`, 404);
-    await revalidateA2ATaskAuthorization();
+    revalidateA2ATaskAuthorization();
     assertRouteBindingFresh(latest, await resolveCurrentBinding());
   };
   /**
@@ -1177,6 +1173,8 @@ async function runAssetGenerationJobInner(
           | { kind: "lost"; latest: AssetJobRecord } => {
           const stopped = stopIfNotRunnable("generating");
           if (stopped) return { kind: "stopped", result: stopped };
+          // M3：task snapshot 重驗與 fence CAS 在同一 deployment lock 臨界區內，避免兩者之間被改動。
+          revalidateA2ATaskAuthorization();
           if (!db.claimAssetJobGenerationStep(job.id, fence)) {
             return { kind: "lost", latest: db.getAssetJob(job.id)! };
           }
@@ -1686,21 +1684,23 @@ export function reconcileAssetJob(db: CatalogDb, jobId: string, tenantDir?: stri
     }
   }
   if (files.length > 0) {
-    return (
+    const generated =
       db.transitionAssetJob(jobId, ["generating"], "generated", {
         staging_files: files,
         staging_manifest: manifest,
-      }) ?? db.getAssetJob(jobId)!
-    );
+      }) ?? db.getAssetJob(jobId)!;
+    syncWaitingJobTaskForAssetJob(db, generated);
+    return generated;
   }
-  return (
+  const failed =
     db.transitionAssetJob(jobId, ["generating"], "failed", {
       error_code: "ORPHAN_RECONCILED",
       error_message: "generating 中斷且無 staging 輸出；未重複呼叫付費 adapter",
       actual_cost_unknown: 1,
       finished_at: nowIso(),
-    }) ?? db.getAssetJob(jobId)!
-  );
+    }) ?? db.getAssetJob(jobId)!;
+  syncWaitingJobTaskForAssetJob(db, failed);
+  return failed;
 }
 
 
