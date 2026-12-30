@@ -288,6 +288,7 @@ export function reconcileAndListQueuedA2ATasksForWorker(deps: ApiDeps): A2AWorke
              WHERE j.tenant_id = ?
                AND j.a2a_task_id IS NOT NULL
                AND j.status = 'planned'
+               AND COALESCE(j.error_code, '') <> 'TRANSIENT_RETRY_EXHAUSTED'
                AND t.status = 'waiting_job'
                AND t.pending_job_id = j.id
              ORDER BY j.created_at ASC
@@ -306,6 +307,7 @@ export function reconcileAndListQueuedA2ATasksForWorker(deps: ApiDeps): A2AWorke
              WHERE j.tenant_id = ?
                AND j.a2a_task_id IS NULL
                AND j.status = 'planned'
+               AND COALESCE(j.error_code, '') <> 'TRANSIENT_RETRY_EXHAUSTED'
                AND p.status = 'applied'
                AND p.kind IN ('revise_asset', 'regenerate_asset', 'create_asset_variant')
              ORDER BY j.created_at ASC

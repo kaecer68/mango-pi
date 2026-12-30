@@ -133,3 +133,11 @@
 - N22：`/reconcile` 只在 `reconciled.proposal_id` 存在時排程 proposal runner；無 `proposal_id` 的 direct `/assets/execute` job reconcile 後留在 `generated`（同 idempotency key 的 `/assets/execute` 重試可零付費完成 QA/commit）。proposal runner 對沒有 `proposal_id` 的 job 直接忽略（不再 throw／翻 needs_reconcile）。`generated`／`qa` 的 transient lock busy 不再轉 needs_reconcile：proposal runner 排程重試，direct classifier 保持原狀態由 client 重試。
 - N23：transient retry 次數用完不再靜默停在 planned；設定可見 `error_code=TRANSIENT_RETRY_EXHAUSTED`（狀態保持 planned／generated／qa），成功或非 transient 時清 counter；backoff 為 per-runner-process（文件明示）。
 - N15 補測：新增 direct（無 proposal_id）reconcile 後保持 generated 的回歸測試；N17/N18 等其餘 guard 路徑仍持續由 full suite 覆蓋。
+
+
+## 11. DSF r6 APPROVE 後 Low／Info cleanup（2026-12-30）
+
+- N24：`/assets/execute` 若帶 `proposalId`，先驗 proposal 存在、同 tenant、`status=applied`、kind 為可付費 asset proposal；失敗不建立 job。`/reconcile` 只在 job 有有效 proposal provenance（applied + 可付費 kind）且 `cost_limit_usd` 合法（>0 且 <=1 USD）時才排程 proposal runner；proposal runner 對缺失／未 applied／kind 不符的 row 直接忽略，不翻 needs_reconcile。
+- N25：`createAssetGenerationJobInner` 對同 idempotency key、非 generating、非 planned 的已付費／post-paid job（generated/qa/needs_reconcile/committed 等）沿用既有 cost_limit，不再因 reconfirmed cap 不同拋 `IDEMPOTENCY_CONFLICT`；只剩 generating 中衝突。
+- N26：`runAssetGenerationJobInner` 啟動時清除舊的 `TRANSIENT_RETRY_EXHAUSTED` error_code（成功或再次失敗會寫新的狀態）。
+- N27：`/reconcile` 與 `/resume` 清除 transient retry counter；worker recovery scan 跳過 `error_code=TRANSIENT_RETRY_EXHAUSTED` 的 planned job，讓 max-10 真正有界；operator 或 client 重試可重新啟動。
