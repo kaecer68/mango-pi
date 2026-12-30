@@ -128,6 +128,7 @@ export interface UiServerOptions {
   providerCenterEnv?: Record<string, string | undefined>;
   assetImageAdapter?: RenderAdapter;
   assetJobQa?: AssetJobQaEvaluator;
+  assetJobAutoSchedule?: boolean;
   /** Phase 1 bot chat：測試可注入 mock responder（未注入時 offline_rules、零 provider 呼叫）。 */
   botChatResponder?: ApiDeps["botChatResponder"];
   /** Phase 1 projection：測試可注入 fault hook。 */
@@ -371,6 +372,7 @@ export function createUiApp(options: UiServerOptions = {}): Hono {
     harnessResponder: options.harnessResponder,
     assetImageAdapter: options.assetImageAdapter,
     assetJobQa: options.assetJobQa,
+    assetJobAutoSchedule: options.assetJobAutoSchedule,
     botChatResponder: options.botChatResponder,
     botProjectionFault: options.botProjectionFault,
     botRouterEnabled: options.botRouterEnabled,

@@ -143,7 +143,12 @@ function setup() {
 
 function makeApp(
   f: ReturnType<typeof setup>,
-  options: { harnessResponder?: any; assetJobQa?: any } = {},
+  options: {
+    harnessResponder?: any;
+    assetJobQa?: any;
+    assetJobAutoSchedule?: boolean;
+    dispatchBudgetUsd?: number;
+  } = {},
 ) {
   return createUiApp({
     tenantsRoot: f.tenantsRoot,
@@ -156,6 +161,9 @@ function makeApp(
     a2aEnabled: true,
     assetImageAdapter: f.adapter,
     assetJobQa: options.assetJobQa ?? (() => ({ verdict: "pass", summary: "ok" })),
+    ...(options.assetJobAutoSchedule !== undefined
+      ? { assetJobAutoSchedule: options.assetJobAutoSchedule }
+      : {}),
     harnessResponder:
       options.harnessResponder ??
       ((async () => ({
@@ -190,7 +198,7 @@ function makeApp(
           output_contract: { kind: "proposal", max_items: 1 },
           artifact_grants: [],
           purpose: "execute",
-          budget: { max_cost_usd: 1, max_calls: 1 },
+          budget: { max_cost_usd: options.dispatchBudgetUsd ?? 1, max_calls: 1 },
           ttl_sec: 3600,
           parent_task_id: null,
           expected_sha256: null,
@@ -260,6 +268,32 @@ async function waitForTaskTerminal(tenantDir: string, taskId: string, ms = 5000)
   }
 }
 
+
+async function waitForAssetJobTerminal(
+  tenantDir: string,
+  jobId: string,
+  ms = 5000,
+): Promise<string> {
+  const start = Date.now();
+  while (Date.now() - start < ms) {
+    const db = CatalogDb.open(tenantDir);
+    try {
+      const job = db.getAssetJob(jobId);
+      if (job && ["committed", "quarantined", "failed", "cancelled", "needs_reconcile"].includes(job.status)) {
+        return job.status;
+      }
+    } finally {
+      db.close();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  const db = CatalogDb.open(tenantDir);
+  try {
+    return db.getAssetJob(jobId)?.status ?? "missing";
+  } finally {
+    db.close();
+  }
+}
 
 function workerDeps(
   f: ReturnType<typeof setup>,
@@ -413,7 +447,7 @@ async function assetsChat(
   return { status: chatRes.status, body: await json(chatRes) };
 }
 
-describe("A2A asset proposal executor / waiting_job", () => {
+describe("A2A asset proposal executor / waiting_job", { timeout: 150000 }, () => {
   it("recipient bot 提出 revise_asset → confirm → apply → waiting_job → job committed → task completed", async () => {
     const f = setup();
     const app = makeApp(f);
@@ -556,6 +590,11 @@ describe("A2A asset proposal executor / waiting_job", () => {
     expect(String(chat.body.proposal?.payload?.asset_id)).toBe(String(f.asset.id));
     expect(chat.body.proposal?.payload?.version_id).toBe(f.version.version_id);
     expect(chat.body.proposal?.payload?.expected_sha256).toBe(f.version.sha256);
+    expect(chat.body.proposal?.payload?.cost_cap_usd).toBe(0.5);
+    expect(chat.body.proposal?.confirmation?.afterJson?.instructions).toBe(
+      "把主視覺調成暖色調",
+    );
+    expect(chat.body.proposal?.confirmation?.afterJson?.adapter_id).toBe("image-test");
     const proposalId = chat.body.proposal.proposalId as string;
 
     const confirmRes = await app.request(
@@ -577,6 +616,18 @@ describe("A2A asset proposal executor / waiting_job", () => {
     expect(applyRes.status, JSON.stringify(applyBody)).toBe(200);
     expect(applyBody.applied).toBe(true);
 
+    const db0 = CatalogDb.open(f.tenantDir);
+    let jobId = "";
+    try {
+      const jobs = db0.db
+        .prepare("SELECT id FROM asset_jobs WHERE proposal_id = ?")
+        .all(proposalId) as Array<{ id?: unknown }>;
+      expect(jobs).toHaveLength(1);
+      jobId = String(jobs[0]!.id ?? "");
+    } finally {
+      db0.close();
+    }
+    expect(await waitForAssetJobTerminal(f.tenantDir, jobId, 5000)).toBe("committed");
     const db = CatalogDb.open(f.tenantDir);
     try {
       expect(db.listAssetVersions(f.asset.id).length).toBeGreaterThanOrEqual(2);
@@ -702,6 +753,7 @@ describe("A2A asset proposal executor / waiting_job", () => {
         .prepare("SELECT * FROM asset_jobs WHERE a2a_task_id = ?")
         .get(taskId) as Record<string, unknown>;
       expect(job.status).toBe("needs_reconcile");
+      expect(job.reconcile_from_status).toBe("planned");
       expect(job.error_code).toBe("A2A_TASK_STALE");
       expect(db.listAssetVersions(f.asset.id)).toHaveLength(1);
       expect(f.adapter.calls).toBe(0);
@@ -726,18 +778,45 @@ describe("A2A asset proposal executor / waiting_job", () => {
     const status = await waitForTaskTerminal(f.tenantDir, taskId, 5000);
     expect(status).toBe("needs_reconcile");
     const db = CatalogDb.open(f.tenantDir);
+    let jobId = "";
     try {
       const task = getA2ATaskById(db.db, { taskId, tenantId: "demo-tenant" })!;
       expect(task.error_code).toBe("RECONFIRMATION_REQUIRED");
       const job = db.db
         .prepare("SELECT * FROM asset_jobs WHERE a2a_task_id = ?")
         .get(taskId) as Record<string, unknown>;
+      jobId = String(job.id);
       expect(job.status).toBe("needs_reconcile");
+      expect(job.reconcile_from_status).toBe("planned");
       expect(job.error_code).toBe("RECONFIRMATION_REQUIRED");
       expect(f.adapter.calls).toBe(0);
       expect(db.listAssetVersions(f.asset.id)).toHaveLength(1);
     } finally {
       db.close();
+    }
+    // H2/H3：operator resume 以目前 route＋明確重確認成本上限恢復 job，並回復 task waiting_job 後完成。
+    const resumeRes = await app.request(`/api/harness/v2/assets/jobs/${jobId}/resume`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        tenant: "demo-tenant",
+        confirmed: true,
+        reconfirmedCostLimitUsd: 0.1,
+      }),
+    });
+    const resumeBody = await json(resumeRes);
+    expect(resumeRes.status, JSON.stringify(resumeBody)).toBe(200);
+    expect(resumeBody.outcome).toBe("reopened");
+    expect(await waitForTaskTerminal(f.tenantDir, taskId, 5000)).toBe("completed");
+    const db2 = CatalogDb.open(f.tenantDir);
+    try {
+      const job = db2.getAssetJob(jobId)!;
+      expect(job.status).toBe("committed");
+      expect(job.cost_limit_usd).toBe(0.1);
+      expect(db2.listAssetVersions(f.asset.id).length).toBeGreaterThanOrEqual(2);
+      expect(f.adapter.calls).toBe(1);
+    } finally {
+      db2.close();
     }
   });
 
@@ -768,33 +847,10 @@ describe("A2A asset proposal executor / waiting_job", () => {
 
   it("worker reconcile 掃描 planned A2A asset job 可接手（不重複建立 job）", async () => {
     const f = setup();
-    const app = makeApp(f);
+    const app = makeApp(f, { assetJobAutoSchedule: false });
     const { taskId, recipientProposalId, deps } = await prepareRecipientWaitingApproval(f, app);
-    const realSetTimeout = globalThis.setTimeout;
-    const deferred: Array<() => void> = [];
-    (globalThis as any).setTimeout = ((fn: any, ms?: number, ...args: any[]) => {
-      if (ms === 0) {
-        deferred.push(() => fn(...args));
-        return { unref() {} } as any;
-      }
-      return (realSetTimeout as any)(fn, ms, ...args);
-    }) as typeof setTimeout;
-    let applyRes: Response;
-    try {
-      applyRes = await app.request(
-        proposalUrl("role:art-director", recipientProposalId, "apply"),
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ tenant: "demo-tenant", operator: "owner-1" }),
-        },
-      );
-    } finally {
-      globalThis.setTimeout = realSetTimeout;
-    }
-    const applyBody = await json(applyRes);
-    expect(applyRes.status, JSON.stringify(applyBody)).toBe(200);
-    expect(deferred.length).toBeGreaterThan(0);
+    const { res, body } = await applyRecipient(app, recipientProposalId);
+    expect(res.status, JSON.stringify(body)).toBe(200);
     reconcileAndListQueuedA2ATasksForWorker(deps);
     expect(await waitForTaskTerminal(f.tenantDir, taskId, 5000)).toBe("completed");
     const db = CatalogDb.open(f.tenantDir);
@@ -851,8 +907,136 @@ describe("A2A asset proposal executor / waiting_job", () => {
         .prepare("SELECT * FROM asset_jobs WHERE a2a_task_id = ?")
         .get(taskId) as Record<string, unknown>;
       expect(job.status).toBe("needs_reconcile");
+      expect(job.reconcile_from_status).toBe("planned");
       expect(job.error_code).toBe("STALE_ASSET_VERSION");
       expect(db.listAssetVersions(f.asset.id)).toHaveLength(2);
+      expect(f.adapter.calls).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("cost_cap_usd 超過伺服器上限被拒，不核發 proposal", async () => {
+    const f = setup();
+    const app = makeApp(f, {
+      harnessResponder: async () => ({
+        reply: "已提出修改",
+        usage: { input_tokens: 10, output_tokens: 20, estimated_usd: 0.01 },
+        proposal: {
+          kind: "revise_asset",
+          payload: {
+            instructions: "把主視覺調成暖色調",
+            width: 512,
+            height: 512,
+            cost_cap_usd: 5,
+          },
+        },
+      }),
+    });
+    const chat = await assetsChat(app, f);
+    expect(chat.status, JSON.stringify(chat.body)).toBe(200);
+    expect(chat.body.proposal).toBeUndefined();
+    expect(String(chat.body.reply)).toContain("伺服器上限");
+    expect(f.adapter.calls).toBe(0);
+  });
+
+  it("A2A task budget.max_cost_usd 夾住 asset proposal cap；超過 task budget fail closed", async () => {
+    const f = setup();
+    const app = makeApp(f, { dispatchBudgetUsd: 0.01 });
+    const { taskId, recipientProposalId } = await prepareRecipientWaitingApproval(f, app);
+    const db0 = CatalogDb.open(f.tenantDir);
+    try {
+      const row = getBotProposalById(db0.db, recipientProposalId)!;
+      const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
+      expect(payload.cost_cap_usd).toBe(0.01);
+      const confirmation = JSON.parse(row.confirmation_json) as {
+        afterJson?: Record<string, unknown>;
+      };
+      expect(confirmation.afterJson?.cost_cap_usd).toBe(0.01);
+    } finally {
+      db0.close();
+    }
+    const { res, body } = await applyRecipient(app, recipientProposalId);
+    expect(res.status, JSON.stringify(body)).toBe(200);
+    expect(await waitForTaskTerminal(f.tenantDir, taskId, 5000)).toBe("stale");
+    const db = CatalogDb.open(f.tenantDir);
+    try {
+      const task = getA2ATaskById(db.db, { taskId, tenantId: "demo-tenant" })!;
+      expect(task.error_code).toBe("A2A_BUDGET_EXCEEDED");
+      const job = db.db
+        .prepare("SELECT * FROM asset_jobs WHERE a2a_task_id = ?")
+        .get(taskId) as Record<string, unknown>;
+      expect(job.status).toBe("needs_reconcile");
+      expect(job.reconcile_from_status).toBe("planned");
+      expect(job.error_code).toBe("A2A_BUDGET_EXCEEDED");
+      expect(f.adapter.calls).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("regenerate_asset confirmation preview 顯示實際 generator_spec prompt／尺寸／server adapter", async () => {
+    const f = setup();
+    const app = makeApp(f, {
+      harnessResponder: async () => ({
+        reply: "已提出重新生成",
+        usage: { input_tokens: 10, output_tokens: 20, estimated_usd: 0.01 },
+        proposal: {
+          kind: "regenerate_asset",
+          payload: {
+            generator_spec: { prompt: "北歐暖光重生成", width: 640, height: 640 },
+            cost_cap_usd: 0.2,
+          },
+        },
+      }),
+    });
+    const chat = await assetsChat(app, f);
+    expect(chat.status, JSON.stringify(chat.body)).toBe(200);
+    expect(chat.body.proposal?.kind).toBe("regenerate_asset");
+    const after = chat.body.proposal?.confirmation?.afterJson ?? {};
+    expect(after.instructions).toBe("北歐暖光重生成");
+    expect(after.width).toBe(640);
+    expect(after.height).toBe(640);
+    expect(after.adapter_id).toBe("image-test");
+    expect(after.cost_cap_usd).toBe(0.2);
+    expect(after.model).toBeUndefined();
+    expect(f.adapter.calls).toBe(0);
+  });
+
+  it("waiting_job TTL sweep：generated job → needs_reconcile、task needs_reconcile、保留 reconcile_from_status", async () => {
+    const f = setup();
+    const app = makeApp(f, { assetJobAutoSchedule: false });
+    const { taskId, recipientProposalId, deps } = await prepareRecipientWaitingApproval(f, app);
+    const { res, body } = await applyRecipient(app, recipientProposalId);
+    expect(res.status, JSON.stringify(body)).toBe(200);
+    const db0 = CatalogDb.open(f.tenantDir);
+    let jobId = "";
+    try {
+      const job = db0.db
+        .prepare("SELECT * FROM asset_jobs WHERE a2a_task_id = ?")
+        .get(taskId) as Record<string, unknown>;
+      jobId = String(job.id);
+      db0.db
+        .prepare("UPDATE asset_jobs SET status = 'generated', error_code = NULL WHERE id = ?")
+        .run(jobId);
+      db0.db
+        .prepare("UPDATE a2a_tasks SET expires_at = ? WHERE task_id = ? AND tenant_id = ?")
+        .run("2000-01-01T00:00:00.000Z", taskId, "demo-tenant");
+    } finally {
+      db0.close();
+    }
+    reconcileAndListQueuedA2ATasksForWorker(deps);
+    const db = CatalogDb.open(f.tenantDir);
+    try {
+      const task = getA2ATaskById(db.db, { taskId, tenantId: "demo-tenant" })!;
+      expect(task.status).toBe("needs_reconcile");
+      expect(task.error_code).toBe("A2A_TASK_EXPIRED");
+      expect(task.pending_job_id).toBe(jobId);
+      const job = db.getAssetJob(jobId)!;
+      expect(job.status).toBe("needs_reconcile");
+      expect(job.reconcile_from_status).toBe("generated");
+      expect(job.error_code).toBe("A2A_TASK_EXPIRED");
+      expect(job.fence_token).toBeGreaterThan(0);
       expect(f.adapter.calls).toBe(0);
     } finally {
       db.close();

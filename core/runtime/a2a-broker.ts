@@ -349,14 +349,155 @@ export function reconcileWaitingApprovalA2ATasks(
   return changed;
 }
 
+/**
+ * H3 waiting_job sweep：terminal／needs_reconcile job 立即同步；job 缺失或 pending_job_id 不符
+ * 收斂成 needs_reconcile；task 過 TTL 時把仍在執行的 job 也標 needs_reconcile（保留
+ * reconcile_from_status、遞增 fence_token），避免 task 永久卡 waiting_job。不自動重試付費。
+ */
+export function reconcileWaitingJobA2ATasks(
+  db: DatabaseSync,
+  params: { tenantId?: string; now?: string } = {},
+): number {
+  const now = params.now ?? new Date().toISOString();
+  const where = ["status = 'waiting_job'"];
+  const args: string[] = [];
+  if (params.tenantId) {
+    where.push("tenant_id = ?");
+    args.push(params.tenantId);
+  }
+  const rows = db
+    .prepare(`SELECT * FROM a2a_tasks WHERE ${where.join(" AND ")} ORDER BY created_at ASC`)
+    .all(...(args as never[])) as Array<Record<string, unknown>>;
+  let changed = 0;
+  const terminal = new Set(["committed", "quarantined", "failed", "cancelled"]);
+  for (const raw of rows) {
+    const taskId = typeof raw.task_id === "string" ? raw.task_id : "";
+    const tenantId = typeof raw.tenant_id === "string" ? raw.tenant_id : "";
+    if (!taskId || !tenantId) continue;
+    const pendingJobId =
+      typeof raw.pending_job_id === "string" && raw.pending_job_id ? raw.pending_job_id : null;
+    if (!pendingJobId) {
+      const info = db
+        .prepare(
+          `UPDATE a2a_tasks
+           SET status = 'needs_reconcile', pending_job_id = NULL, error_code = 'A2A_JOB_MISSING',
+               lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
+           WHERE task_id = ? AND tenant_id = ? AND status = 'waiting_job' AND pending_job_id IS NULL`,
+        )
+        .run(now, taskId, tenantId);
+      if (Number(info.changes) > 0) changed += 1;
+      continue;
+    }
+    const job = db
+      .prepare(
+        `SELECT id, status, a2a_task_id, error_code, reconcile_from_status
+         FROM asset_jobs WHERE id = ? AND tenant_id = ?`,
+      )
+      .get(pendingJobId, tenantId) as
+      | {
+          id?: unknown;
+          status?: unknown;
+          a2a_task_id?: unknown;
+          error_code?: unknown;
+          reconcile_from_status?: unknown;
+        }
+      | undefined;
+    if (!job || job.a2a_task_id !== taskId) {
+      const info = db
+        .prepare(
+          `UPDATE a2a_tasks
+           SET status = 'needs_reconcile', pending_job_id = NULL, error_code = 'A2A_JOB_MISSING',
+               lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
+           WHERE task_id = ? AND tenant_id = ? AND status = 'waiting_job' AND pending_job_id = ?`,
+        )
+        .run(now, taskId, tenantId, pendingJobId);
+      if (Number(info.changes) > 0) changed += 1;
+      continue;
+    }
+    const jobStatus = typeof job.status === "string" ? job.status : "";
+    if (terminal.has(jobStatus) || jobStatus === "needs_reconcile") {
+      const synced = syncWaitingJobA2ATaskFromAssetJob(db, {
+        tenantId,
+        taskId,
+        jobId: pendingJobId,
+        jobStatus,
+        errorCode:
+          typeof job.error_code === "string" && job.error_code
+            ? job.error_code
+            : jobStatus === "needs_reconcile"
+              ? "JOB_NEEDS_RECONCILE"
+              : null,
+        now,
+      });
+      if (synced) changed += 1;
+      continue;
+    }
+    if (typeof raw.expires_at !== "string" || raw.expires_at > now) continue;
+    // waiting_job TTL 到了：停止非終態 job（不重試付費），task 收斂 needs_reconcile。
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const jobUpdate = db
+        .prepare(
+          `UPDATE asset_jobs
+           SET status = 'needs_reconcile',
+               reconcile_from_status = COALESCE(reconcile_from_status, ?),
+               fence_token = COALESCE(fence_token, 0) + 1,
+               error_code = 'A2A_TASK_EXPIRED', error_message = ?, updated_at = ?
+           WHERE id = ? AND tenant_id = ? AND status = ?`,
+        )
+        .run(
+          jobStatus,
+          "A2A task 在 waiting_job 超過 TTL；停止 job 並交由人工對帳。",
+          now,
+          pendingJobId,
+          tenantId,
+          jobStatus,
+        );
+      if (Number(jobUpdate.changes) > 0) {
+        db.prepare("INSERT INTO asset_job_events (job_id, at, status, detail_json) VALUES (?, ?, ?, ?)")
+          .run(
+            pendingJobId,
+            now,
+            "needs_reconcile",
+            JSON.stringify({ from: jobStatus, reason: "A2A_TASK_EXPIRED" }),
+          );
+      }
+      const synced = syncWaitingJobA2ATaskFromAssetJob(db, {
+        tenantId,
+        taskId,
+        jobId: pendingJobId,
+        jobStatus: "needs_reconcile",
+        errorCode: "A2A_TASK_EXPIRED",
+        now,
+      });
+      db.exec("COMMIT");
+      if (Number(jobUpdate.changes) > 0 || synced) changed += 1;
+    } catch (error) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // 交易已回滾
+      }
+      throw error;
+    }
+  }
+  return changed;
+}
+
 /** running 且 lease 已過期 → needs_reconcile（零自動重試）。回傳受影響列數。 */
 export function reconcileA2ATaskWorkerState(
   db: DatabaseSync,
   params: { tenantId?: string; now?: string } = {},
-): { expired_leases: number; orphaned_journals: number; waiting_approval_synced: number } {
+): {
+  expired_leases: number;
+  orphaned_journals: number;
+  waiting_approval_synced: number;
+  waiting_job_synced: number;
+} {
   const now = params.now ?? new Date().toISOString();
   const expiredLeases = reconcileExpiredA2ATaskLeases(db, { ...params, now });
   const waitingApprovalSynced = reconcileWaitingApprovalA2ATasks(db, { ...params, now });
+  const waitingJobSynced = reconcileWaitingJobA2ATasks(db, { ...params, now });
   const tenantClause = params.tenantId ? "AND j.tenant_id = ?" : "";
   const rows = db
     .prepare(
@@ -410,7 +551,12 @@ export function reconcileA2ATaskWorkerState(
       throw error;
     }
   }
-  return { expired_leases: expiredLeases, orphaned_journals: orphaned, waiting_approval_synced: waitingApprovalSynced };
+  return {
+    expired_leases: expiredLeases,
+    orphaned_journals: orphaned,
+    waiting_approval_synced: waitingApprovalSynced,
+    waiting_job_synced: waitingJobSynced,
+  };
 }
 
 export function reconcileExpiredA2ATaskLeases(

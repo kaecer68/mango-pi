@@ -1956,6 +1956,51 @@ export class CatalogDb {
     return Number(info.changes) > 0;
   }
 
+  /**
+   * 進入 needs_reconcile 的統一入口：保留 reconcile_from_status（第一次進入時記錄原狀態）、
+   * 遞增 fence_token 讓舊 worker 的 CAS 失效，並寫 audit event；不呼叫 provider。
+   */
+  markAssetJobNeedsReconcile(
+    jobId: string,
+    input: {
+      fromStatuses: AssetJobStatus[];
+      errorCode: string;
+      errorMessage: string;
+      now?: string;
+    },
+  ): AssetJobRecord | null {
+    const job = this.getAssetJob(jobId);
+    if (!job) return null;
+    if (!input.fromStatuses.includes(job.status)) return null;
+    const now = input.now ?? new Date().toISOString();
+    const reconcileFrom =
+      job.status === "needs_reconcile" ? job.reconcile_from_status : job.status;
+    const info = this.db
+      .prepare(
+        `UPDATE asset_jobs
+         SET status = 'needs_reconcile',
+             reconcile_from_status = COALESCE(reconcile_from_status, ?),
+             fence_token = COALESCE(fence_token, 0) + 1,
+             error_code = ?, error_message = ?, updated_at = ?
+         WHERE id = ? AND status = ?`,
+      )
+      .run(reconcileFrom, input.errorCode, input.errorMessage, now, jobId, job.status);
+    if (Number(info.changes) === 0) return null;
+    this.db
+      .prepare("INSERT INTO asset_job_events (job_id, at, status, detail_json) VALUES (?, ?, ?, ?)")
+      .run(
+        jobId,
+        now,
+        "needs_reconcile",
+        JSON.stringify({
+          from: job.status,
+          error_code: input.errorCode,
+          error_message: input.errorMessage,
+        }),
+      );
+    return this.getAssetJob(jobId);
+  }
+
   transitionAssetJob(
     jobId: string,
     fromStatuses: AssetJobStatus[],
