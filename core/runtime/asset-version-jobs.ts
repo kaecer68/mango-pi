@@ -1266,6 +1266,7 @@ async function runAssetGenerationJobInner(
             mediaUnits,
             estimatedUsd: costKnown ? result.estimatedCostUsd : null,
             costKnown,
+            guard: { status: "generating", fenceToken: fence },
           },
           stagingPatch,
         );
@@ -1301,6 +1302,14 @@ async function runAssetGenerationJobInner(
       job = finishGenerating.job;
       fence = jobFenceToken(job);
     } catch (error) {
+      if (
+        error instanceof AssetJobError &&
+        (error.code === "CUTOVER_LOCK_BUSY" || error.code === "A2A_PROPOSAL_IN_PROGRESS")
+      ) {
+        // N12：transient lock／retryable guard 不得被 inner catch 轉成 terminal failed；
+        // 交給 runAssetProposalJobById failJob 分類（0 付費還原 planned；已付費進 needs_reconcile 可 reconcile）。
+        throw error;
+      }
       return withJobLock((): AssetJobRunResult => {
         const latest = db.getAssetJob(job.id)!;
         if (latest.status === "needs_reconcile") {
@@ -1702,7 +1711,14 @@ export function reconcileAssetJob(db: CatalogDb, jobId: string, tenantDir?: stri
   if (files.length === 0 && tenantDir && job.staging_dir) {
     try {
       const dirAbs = resolveTenantPath(tenantDir, job.staging_dir);
-      const found = listFilesRecursive(dirAbs);
+      const found = listFilesRecursive(dirAbs).filter((file) => {
+        if (!/\.(png|jpe?g|webp|gif)$/i.test(file)) return false;
+        try {
+          return fs.statSync(file).size > 0;
+        } catch {
+          return false;
+        }
+      });
       if (found.length > 0) {
         files = found.map((file) => relativeToTenant(tenantDir, file));
         manifest = found.map((file) => {
@@ -1749,24 +1765,29 @@ export function reconcileAssetJobWithGuards(input: {
   tenantDir: string;
   force?: boolean;
 }): AssetJobRecord {
-  const job = input.db.getAssetJob(input.jobId);
-  if (!job) throw new AssetJobError("JOB_NOT_FOUND", `找不到 asset job id=${input.jobId}`, 404);
-  if (isAssetJobActive(input.jobId)) {
-    throw new AssetJobError("JOB_IN_PROGRESS", "asset job 正在本 process 執行中，不得對帳。", 409);
-  }
-  if (job.status === "generating" && input.force !== true) {
-    throw new AssetJobError(
-      "JOB_MAY_BE_ACTIVE",
-      "asset job 仍在 generating；若確定沒有其他 process 在執行，請帶 force=true 再對帳。",
-      409,
-    );
-  }
   const tenantsRoot = tenantsRootForTenantDir(input.tenantDir);
   try {
     return withDeploymentLock(
       tenantsRoot,
       () => {
         assertAssetJobMutationAllowed(input.tenantDir);
+        const job = input.db.getAssetJob(input.jobId);
+        if (!job) {
+          throw new AssetJobError("JOB_NOT_FOUND", `找不到 asset job id=${input.jobId}`, 404);
+        }
+        if (isAssetJobActive(input.jobId)) {
+          throw new AssetJobError("JOB_IN_PROGRESS", "asset job 正在本 process 執行中，不得對帳。", 409);
+        }
+        const mayBeActive =
+          job.status === "generating" ||
+          (job.status === "needs_reconcile" && job.reconcile_from_status === "generating");
+        if (mayBeActive && input.force !== true) {
+          throw new AssetJobError(
+            "JOB_MAY_BE_ACTIVE",
+            "asset job 可能仍在 generating／付費呼叫中；若確定沒有其他 process 在執行，請帶 force=true 再對帳。",
+            409,
+          );
+        }
         return reconcileAssetJob(input.db, input.jobId, input.tenantDir);
       },
       { waitMs: 10_000 },

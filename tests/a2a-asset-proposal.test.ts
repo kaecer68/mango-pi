@@ -655,6 +655,16 @@ describe("A2A asset proposal executor / waiting_job", { timeout: 150000 }, () =>
         labels: ["warm", "<script>x</script>"],
       },
     });
+    const dbPreview = CatalogDb.open(f.tenantDir);
+    try {
+      const row = getBotProposalById(dbPreview.db, recipientProposalId)!;
+      const confirmation = JSON.parse(row.confirmation_json) as {
+        afterJson?: Record<string, unknown>;
+      };
+      expect(confirmation.afterJson?.adapter_id).toBeNull();
+    } finally {
+      dbPreview.close();
+    }
     const { res, body } = await applyRecipient(app, recipientProposalId);
     expect(res.status, JSON.stringify(body)).toBe(200);
     expect(await waitForTaskTerminal(f.tenantDir, taskId, 5000)).toBe("completed");
@@ -1034,15 +1044,32 @@ describe("A2A asset proposal executor / waiting_job", { timeout: 150000 }, () =>
         .get(taskId) as Record<string, unknown>;
       jobId = String(job.id);
       db0.db
-        .prepare(
-          "UPDATE asset_jobs SET status = 'generated', error_code = NULL, updated_at = ? WHERE id = ?",
-        )
-        .run("2000-01-01T00:00:00.000Z", jobId);
+        .prepare("UPDATE asset_jobs SET status = 'generated', error_code = NULL WHERE id = ?")
+        .run(jobId);
       db0.db
         .prepare("UPDATE a2a_tasks SET expires_at = ? WHERE task_id = ? AND tenant_id = ?")
         .run("2000-01-01T00:00:00.000Z", taskId, "demo-tenant");
     } finally {
       db0.close();
+    }
+    // N3：updated_at 仍在 5 分鐘內 → 先不殺 active job。
+    reconcileAndListQueuedA2ATasksForWorker(deps);
+    const dbFresh = CatalogDb.open(f.tenantDir);
+    try {
+      expect(getA2ATaskById(dbFresh.db, { taskId, tenantId: "demo-tenant" })?.status).toBe(
+        "waiting_job",
+      );
+      expect(dbFresh.getAssetJob(jobId)?.status).toBe("generated");
+    } finally {
+      dbFresh.close();
+    }
+    const dbOld = CatalogDb.open(f.tenantDir);
+    try {
+      dbOld.db
+        .prepare("UPDATE asset_jobs SET updated_at = ? WHERE id = ?")
+        .run("2000-01-01T00:00:00.000Z", jobId);
+    } finally {
+      dbOld.close();
     }
     reconcileAndListQueuedA2ATasksForWorker(deps);
     const db = CatalogDb.open(f.tenantDir);
@@ -1145,10 +1172,18 @@ describe("A2A asset proposal executor / waiting_job", { timeout: 150000 }, () =>
     } finally {
       db0.close();
     }
-    const recRes = await app.request(`/api/harness/v2/assets/jobs/${jobId}/reconcile`, {
+    const recNoForceRes = await app.request(`/api/harness/v2/assets/jobs/${jobId}/reconcile`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ tenant: "demo-tenant" }),
+    });
+    const recNoForceBody = await json(recNoForceRes);
+    expect(recNoForceRes.status, JSON.stringify(recNoForceBody)).toBe(409);
+    expect(recNoForceBody.code).toBe("JOB_MAY_BE_ACTIVE");
+    const recRes = await app.request(`/api/harness/v2/assets/jobs/${jobId}/reconcile`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", force: true }),
     });
     const recBody = await json(recRes);
     expect(recRes.status, JSON.stringify(recBody)).toBe(200);
@@ -1178,6 +1213,57 @@ describe("A2A asset proposal executor / waiting_job", { timeout: 150000 }, () =>
       ).toBe(true);
     } finally {
       db2.close();
+    }
+  });
+
+  it("reconcile 無 staging 的 needs_reconcile(from generating) → failed/ORPHAN_RECONCILED，不重付費", async () => {
+    const f = setup();
+    const app = makeApp(f, { assetJobAutoSchedule: false });
+    const { taskId, recipientProposalId } = await prepareRecipientWaitingApproval(f, app);
+    const { res, body } = await applyRecipient(app, recipientProposalId);
+    expect(res.status, JSON.stringify(body)).toBe(200);
+    const db0 = CatalogDb.open(f.tenantDir);
+    let jobId = "";
+    try {
+      const job = db0.db
+        .prepare("SELECT id FROM asset_jobs WHERE a2a_task_id = ?")
+        .get(taskId) as { id?: unknown };
+      jobId = String(job.id ?? "");
+      db0.db
+        .prepare(
+          `UPDATE asset_jobs
+           SET status = 'needs_reconcile', reconcile_from_status = 'generating',
+               staging_dir = ?, staging_files_json = '[]', staging_manifest_json = '[]',
+               error_code = 'CUTOVER_LOCK_BUSY', updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(`assets/staging/${jobId}/empty-attempt`, "2000-01-01T00:00:00.000Z", jobId);
+      db0.db
+        .prepare(
+          `UPDATE a2a_tasks SET status = 'needs_reconcile', error_code = 'CUTOVER_LOCK_BUSY',
+               pending_job_id = ? WHERE task_id = ? AND tenant_id = ?`,
+        )
+        .run(jobId, taskId, "demo-tenant");
+    } finally {
+      db0.close();
+    }
+    const recRes = await app.request(`/api/harness/v2/assets/jobs/${jobId}/reconcile`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenant: "demo-tenant", force: true }),
+    });
+    const recBody = await json(recRes);
+    expect(recRes.status, JSON.stringify(recBody)).toBe(200);
+    expect(recBody.job?.status).toBe("failed");
+    expect(recBody.job?.error_code).toBe("ORPHAN_RECONCILED");
+    expect(recBody.job?.actual_cost_unknown).toBe(true);
+    const db = CatalogDb.open(f.tenantDir);
+    try {
+      const task = getA2ATaskById(db.db, { taskId, tenantId: "demo-tenant" })!;
+      expect(task.status).toBe("failed");
+      expect(f.adapter.calls).toBe(0);
+    } finally {
+      db.close();
     }
   });
 });

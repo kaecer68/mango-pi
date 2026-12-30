@@ -3208,6 +3208,13 @@ function readAssetGenerationParams(body: Record<string, unknown>): {
     if (!Number.isFinite(num) || num < 0) {
       throw apiError(400, "costCapUsd 需為非負數字", "INVALID_BODY");
     }
+    if (num > ASSET_PROPOSAL_MAX_COST_CAP_USD) {
+      throw apiError(
+        400,
+        `costCapUsd 超過伺服器上限 ${ASSET_PROPOSAL_MAX_COST_CAP_USD}`,
+        "ASSET_COST_CAP_EXCEEDS_SERVER_MAX",
+      );
+    }
     costLimitUsd = num;
   }
   const currency = (pickString(body.currency) ?? "USD").toUpperCase();
@@ -3437,7 +3444,7 @@ export async function runAssetProposalJobById(
         return;
       }
       if (
-        code === "CUTOVER_LOCK_BUSY" &&
+        (code === "CUTOVER_LOCK_BUSY" || code === "A2A_PROPOSAL_IN_PROGRESS") &&
         latest.status === "generating" &&
         latest.actual_cost_usd === 0 &&
         !latest.actual_cost_unknown &&
@@ -5077,6 +5084,16 @@ async function runFlagOnHarnessChatRequest(
           (!Number.isFinite(reconfirmedCostLimitUsd) || reconfirmedCostLimitUsd < 0)
         ) {
           throw apiError(400, "reconfirmedCostLimitUsd 不合法", "INVALID_BODY");
+        }
+        if (
+          reconfirmedCostLimitUsd !== undefined &&
+          reconfirmedCostLimitUsd > ASSET_PROPOSAL_MAX_COST_CAP_USD
+        ) {
+          throw apiError(
+            400,
+            `reconfirmedCostLimitUsd 超過伺服器上限 ${ASSET_PROPOSAL_MAX_COST_CAP_USD}`,
+            "ASSET_COST_CAP_EXCEEDS_SERVER_MAX",
+          );
         }
         const result = await runAssetGenerationJob({
           db,

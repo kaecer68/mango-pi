@@ -106,3 +106,13 @@
 - N9：confirmation preview 的 budget note 更新為 asset job 會強制 task `budget.max_cost_usd`。
 - N10：metadata sanitize 除控制字元外，將 `<`／`>` 轉為全角符號，避免 HTML markup 形式的 stored-XSS 表面。
 - N11：非 asset 任務維持不帶 roleIntent（fail closed；PR#27 短窗建立的 task 會 stale，需重新 dispatch）。
+
+
+## 8. DSF r3 review 後加固（2026-12-30）
+
+- N12：`runAssetGenerationJobInner` 的 catch 不再把 `CUTOVER_LOCK_BUSY`／`A2A_PROPOSAL_IN_PROGRESS` 轉成 terminal failed；transient 錯誤 propagate 到 `runAssetProposalJobById` 的 failJob 分類（0 付費 generating 還原 planned 重試；已付費 generating 進 needs_reconcile，可由 `/reconcile` 回收 staging）。
+- N13：`reconcileAssetJobWithGuards` 將 active／generating／force 判斷移入 deployment lock 內並重讀 job；`needs_reconcile(from generating)` 亦要求 `force=true`。`recordAssetJobCall` 加 status＋fence CAS：late adapter 結果若 job 狀態／fence 已變，只記成本不寫 staging patch。
+- N14：reconcile staging 掃描只接受非空 image 檔（png/jpg/jpeg/webp/gif），避免 `.tmp`／partial／非 image 被當付費輸出。
+- N15：補測 force gate、無 staging reconcile → failed/ORPHAN_RECONCILED、fresh updated_at 不殺、metadata preview adapter_id null 等。
+- N16：`/assets/plan|execute` 的 `costLimitUsd`／`reconfirmedCostLimitUsd` 也套用 1 USD server max，收斂 pre-existing execute 路徑。
+- N11 維持 fail-closed 文件說明。
