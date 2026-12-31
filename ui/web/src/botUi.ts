@@ -22,9 +22,9 @@ import { sortRolesForRail } from "./roleMeta";
 // ── feature flag ───────────────────────────────────────────────────────────
 
 /**
- * UI flag：預設關閉（維持 legacy v2 畫面）。
- * 開啟方式：`?botUi=1`（會寫入 localStorage）或 localStorage `mango.botUi = "1"`；
- * `?botUi=0` 可關閉並清除。純函式只判斷目前輸入，不碰 storage。
+ * UI：預設開啟 Bot UI（per-bot roster／conversation／durable proposals）。
+ * legacy 回退：`?botUi=0`（會寫入 localStorage `mango.botUi = "0"`）或 localStorage `"0"`；
+ * `?botUi=1` 可重新開啟並覆蓋 storage。純函式只判斷目前輸入，不碰 storage。
  */
 export function resolveBotUiEnabled(search: string, storedValue?: string | null): boolean {
   const rawSearch = search.startsWith("?") ? search : `?${search}`;
@@ -39,8 +39,10 @@ export function resolveBotUiEnabled(search: string, storedValue?: string | null)
     if (["0", "false", "off", "no"].includes(normalized)) return false;
     if (["1", "true", "on", "yes"].includes(normalized)) return true;
   }
-  if (storedValue === undefined || storedValue === null) return false;
-  return ["1", "true", "on", "yes"].includes(storedValue.trim().toLowerCase());
+  if (storedValue === undefined || storedValue === null) return true;
+  const normalizedStored = storedValue.trim().toLowerCase();
+  if (["0", "false", "off", "no"].includes(normalizedStored)) return false;
+  return true;
 }
 
 /** 讓 UI 記住 flag：只在 URL 明確指定時回傳要寫入的值；未指定回 null（不動既有值）。 */

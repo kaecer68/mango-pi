@@ -4,8 +4,8 @@
  * - 只用既有 bot conversation API：GET/POST /api/bots/:botId/conversations、
  *   GET .../messages、POST /api/bots/:botId/chat。
  * - 對話的固定 scope 由建立時決定；/chat 不送 history（server 從 DB 讀）。
- * - 預設不啟用：只在 UI flag（?botUi=1 或 localStorage mango.botUi=1）開啟時取代 legacy
- *   HarnessChatRail；flag 關閉時完全維持舊 v2 畫面。
+ * - Bot UI 預設開啟：per-bot roster／conversation／durable proposal；
+ *   `?botUi=0` 或 localStorage `mango.botUi=0` 才回退 legacy HarnessChatRail。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
@@ -110,6 +110,7 @@ export function BotChatRail() {
     warnings: BotCapabilitiesWarningView[];
     models: BotPurposeModelsView | null;
   } | null>(null);
+  const [a2aEnabled, setA2aEnabled] = useState<boolean | null>(null);
 
   const boxRef = useRef<HTMLDivElement | null>(null);
   const asideRef = useRef<HTMLElement | null>(null);
@@ -167,14 +168,17 @@ export function BotChatRail() {
   useEffect(() => {
     if (!selectedTenantId || !bot) {
       setFinalCapabilities(null);
+      setA2aEnabled(null);
       return;
     }
     let cancelled = false;
     setFinalCapabilities(null);
+    setA2aEnabled(null);
     api
       .getBotCapabilities(bot.id, selectedTenantId, capabilitiesQuery)
       .then((data) => {
         if (cancelled) return;
+        setA2aEnabled(typeof data.a2a_enabled === "boolean" ? data.a2a_enabled : null);
         if (data.source === "final_route") {
           setFinalCapabilities({
             allowed_tools: data.allowed_tools,
@@ -812,8 +816,14 @@ export function BotChatRail() {
             </div>
           )}
 
-          {effectiveBotId === "orchestrator" && (
+          {effectiveBotId === "orchestrator" && a2aEnabled === true && (
             <A2AOrchestratorConsole tenantId={selectedTenantId} />
+          )}
+          {effectiveBotId === "orchestrator" && a2aEnabled === false && (
+            <div className="harness-card stack" data-a2a-disabled="true" style={{ gap: 6 }}>
+              <strong style={{ fontSize: 13 }}>多角色協作</strong>
+              <div className="tiny">多角色協作目前未啟用；啟用後才能在此查看跨角色任務。</div>
+            </div>
           )}
 
           {selectedTenantId && effectiveBotId && (

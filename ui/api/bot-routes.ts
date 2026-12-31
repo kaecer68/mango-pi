@@ -412,6 +412,7 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
         allowed_tools: result.route.tools,
         allowed_proposal_kinds: result.route.proposal_kinds,
         advisory_only: result.route.advisory_only,
+        a2a_enabled: isA2AEnabled(deps),
         scope: {
           brand: result.scope.brand,
           campaign: result.scope.campaignId,
@@ -449,6 +450,7 @@ export function registerBotRoutes(app: Hono, deps: ApiDeps): void {
       allowed_tools: null,
       allowed_proposal_kinds: null,
       advisory_only: null,
+      a2a_enabled: isA2AEnabled(deps),
       scope: {
         brand: pickString(c.req.query("brand"), c.req.query("brandId")) ?? null,
         campaign: pickString(c.req.query("campaignId"), c.req.query("campaign")) ?? null,

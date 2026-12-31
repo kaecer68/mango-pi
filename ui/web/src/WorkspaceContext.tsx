@@ -27,7 +27,7 @@ interface WorkspaceContextValue {
   campaigns: CampaignSummary[];
   roles: RoleSummary[];
   skills: SkillSummary[];
-  /** Phase 4 UI flag（?botUi=1 或 localStorage mango.botUi=1；預設 false＝legacy v2 畫面）。 */
+  /** Bot UI 預設開啟；?botUi=0 或 localStorage mango.botUi=0 可明確回退 legacy v2 畫面。 */
   botUiEnabled: boolean;
   bots: BotSnapshotView[];
   botsLoading: boolean;
@@ -98,8 +98,7 @@ function readInitialBotUiEnabled(): boolean {
   const preference = botUiFlagPreferenceFromSearch(window.location.search);
   if (preference) {
     try {
-      if (preference === "1") window.localStorage.setItem("mango.botUi", "1");
-      else window.localStorage.removeItem("mango.botUi");
+      window.localStorage.setItem("mango.botUi", preference);
     } catch {
       // storage 不可用時仍以本次 query 為準。
     }
