@@ -2979,4 +2979,19 @@ describe("Phase 2A P1-8：budget guard fail closed（unknown／DB 故障）與�
       expect(orch).toMatchObject({ status: "exhausted", known_cost_usd: 0.03 });
     }
   });
+
+  it("W2 bot-aware route：copywriter 在 verify/campaign + collab 允許 run_stage_task；intel 不允許", async () => {
+    const f = setup();
+    const app = makeApp(f, { flag: true });
+    const collab = await getBotContext(app, "role:copywriter", {
+      ...COPY_SCOPE,
+      mode: "collab",
+    });
+    expect(collab.status).toBe(200);
+    expect(collab.body.scope.allowedProposalKinds).toContain("run_stage_task");
+    expect(collab.body.scope.allowedProposalKinds).toContain("update_s4_copy");
+    const intel = await getBotContext(app, "role:copywriter", COPY_SCOPE);
+    expect(intel.status).toBe(200);
+    expect(intel.body.scope.allowedProposalKinds).not.toContain("run_stage_task");
+  });
 });

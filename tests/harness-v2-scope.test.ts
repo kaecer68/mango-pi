@@ -357,3 +357,86 @@ describe("shared/harness-scope：contextKey 材料與 quick prompts", () => {
     expect(quickPromptsForScope({ page: "assets", stageId: null, roleId: null, allowedProposalKinds: [] })).toEqual(["你可以幫我做什麼？"]);
   });
 });
+
+
+describe("shared/harness-scope：W2 角色 bot 執行自己的關卡", () => {
+  it("verify／collab 下對應角色關卡可提出 run_stage_task；intel／跨角色／checker／virtual 不可", () => {
+    const pairs: Array<[string, string]> = [
+      ["S1A_PM_MACRO", "pm-macro"],
+      ["S1B_PM_PRODUCT", "pm-product"],
+      ["S2_STRATEGY", "strategist"],
+      ["S3_COPY", "copywriter"],
+    ];
+    for (const [stageId, roleId] of pairs) {
+      const collab = resolveHarnessScope(
+        {
+          tenant: "t1",
+          brand: "b1",
+          page: "/verify",
+          campaignId: "c1",
+          stageId,
+          roleIntent: roleId,
+          mode: "collab",
+        },
+        facts({ stage: { id: stageId, role: roleId } }),
+      );
+      expect(collab.allowedProposalKinds).toContain("run_stage_task");
+
+      const intel = resolveHarnessScope(
+        {
+          tenant: "t1",
+          brand: "b1",
+          page: "/verify",
+          campaignId: "c1",
+          stageId,
+          roleIntent: roleId,
+          mode: "intel",
+        },
+        facts({ stage: { id: stageId, role: roleId } }),
+      );
+      expect(intel.allowedProposalKinds).not.toContain("run_stage_task");
+    }
+
+    const crossRole = resolveHarnessScope(
+      {
+        tenant: "t1",
+        brand: "b1",
+        page: "/verify",
+        campaignId: "c1",
+        stageId: "S3_COPY",
+        roleIntent: "strategist",
+        mode: "collab",
+      },
+      facts({ stage: { id: "S3_COPY", role: "copywriter" } }),
+    );
+    expect(crossRole.allowedProposalKinds).not.toContain("run_stage_task");
+
+    const checker = resolveHarnessScope(
+      {
+        tenant: "t1",
+        brand: "b1",
+        page: "/verify",
+        campaignId: "c1",
+        stageId: "S3_COPY",
+        roleIntent: "reviewers/copy-auditor",
+        mode: "collab",
+      },
+      facts({ stage: { id: "S3_COPY", role: "copywriter" } }),
+      { roleIsChecker: true },
+    );
+    expect(checker.allowedProposalKinds).not.toContain("run_stage_task");
+
+    const s5 = resolveHarnessScope(
+      {
+        tenant: "t1",
+        brand: "b1",
+        page: "/verify",
+        campaignId: "c1",
+        stageId: "S5_PRODUCTION",
+        mode: "collab",
+      },
+      facts({ stage: { id: "S5_PRODUCTION", role: "visual-production" } }),
+    );
+    expect(s5.allowedProposalKinds).not.toContain("run_stage_task");
+  });
+});

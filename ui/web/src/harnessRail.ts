@@ -453,6 +453,7 @@ export const PROPOSAL_KIND_LABELS: Record<string, string> = {
   normalize_creative_brief: "正規化創意簡報",
   route_s3_traffic: "轉回 S3 補強導流",
   update_s4_copy: "更新 S3 文案草稿",
+  run_stage_task: "執行目前關卡任務",
   install_skill: "安裝租戶角色技能",
   update_assistant_model: "更新 AI 助理模型",
   update_role_model_binding: "更新角色模型",
@@ -467,7 +468,7 @@ export function proposalKindLabel(kind: HarnessProposalKind | string): string {
 }
 
 export function proposalNeedsCampaign(proposal: Pick<HarnessProposalV2, "target">): boolean {
-  return proposal.target?.kind === "campaign_artifact";
+  return proposal.target?.kind === "campaign_artifact" || proposal.target?.kind === "campaign_stage";
 }
 
 export function proposalScopeMatches(
@@ -516,6 +517,24 @@ export function applyBlockReason(
       return "提案目標租戶與目前工作範圍不同，已停用。";
     }
     if (proposal.target.roleId !== scope.roleId) {
+      return "提案目標角色與目前工作範圍不同，已停用。";
+    }
+    return null;
+  }
+  if (proposal.target?.kind === "campaign_stage") {
+    if (!scope.campaignId || !proposal.target.campaignId) {
+      return "此提案需要先選定專案（campaign）；請先到 Target 選擇或建立專案。";
+    }
+    if (proposal.target.campaignId !== scope.campaignId) {
+      return "提案目標專案與目前工作範圍不同，已停用。";
+    }
+    if (scope.brand && proposal.target.brand !== scope.brand) {
+      return "提案目標品牌與目前工作範圍不同，已停用。";
+    }
+    if (scope.stageId && proposal.target.stageId !== scope.stageId) {
+      return "提案目標關卡與目前工作範圍不同，已停用。";
+    }
+    if (scope.roleId && proposal.target.roleId !== scope.roleId) {
       return "提案目標角色與目前工作範圍不同，已停用。";
     }
     return null;

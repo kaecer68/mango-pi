@@ -1,6 +1,6 @@
 # derived read-only bot projection — 由舊 role profile 衍生（Phase 1 pre-cutover）；請勿手動編輯。
 schema_version: 1
-bot_revision: 1
+bot_revision: 2
 id: role:reviewers/strategy-auditor
 kind: role
 display_name: 企劃審查官
@@ -23,9 +23,11 @@ capabilities:
     - normalize_creative_brief
     - route_s3_traffic
     - update_s4_copy
+    - run_stage_task
     - install_skill
     - update_assistant_model
     - update_role_model_binding
+    - dispatch_a2a_task
 a2a:
   inbox:
     allow:

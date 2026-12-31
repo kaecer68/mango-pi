@@ -32,7 +32,7 @@
 - `npx tsx scripts/bot-ui-e2e.ts`（或 CI 等價 browser 驗收）通過：預設顯示 Bot UI；`?botUi=0` 顯示 legacy rail 且零 `/api/bots`；主流程無 raw provider／digest／內部代碼。
 - 記錄證據（PR、commit、測試輸出）。
 
-### W2 — 角色 bot 執行邊界：從提案者到任務執行者（P0，NOT_STARTED）
+### W2 — 角色 bot 執行邊界：從提案者到任務執行者（P0，DONE）
 
 **問題**：目前 bot chat 工具只有 `inspect_asset`、`compare_asset`、`analyze_visual`；bot 主要提出有限編輯與設定提案，不能直接承接完整行銷關卡任務。
 
@@ -48,6 +48,12 @@
 - 單元／API 測試覆蓋範圍拒絕、人工確認、run 狀態、失敗與重試、conversation 回報。
 - 一個角色的完整 demo 流程：對話 → 確認 → run → 產出／狀態回報。
 - 與 W1 的 Bot UI 整合（不新增另一套 UI）。
+
+**實作結果（2026-12-30）**
+- 新增 `run_stage_task` proposal kind／`campaign_stage` target；僅在 Verify／專案關卡頁、`mode=collab`、且角色與關卡配對（S1A pm-macro、S1B pm-product、S2 strategist、S3 copywriter）開放；checker／virtual／跨角色／intel／非對應頁一律拒絕。
+- 確認 preview 檢查關卡狀態（已完成／等待人工核准不可重跑）；apply 重驗 scope 與 role-stage 後，只以 `RunManager` 啟動指定單一關卡 run，不自動推進下游；`CampaignEngine.runStage` 再驗上游關卡 approved/skipped、pipeline stageDef.role 與目前狀態。
+- run 成功／失敗後，若為 durable proposal 且有 open conversation，追加 assistant 摘要與產出檔名；legacy 無 durable row 路徑仍可啟動 run。UI 顯示「執行目前關卡任務」白話標籤與目標。
+- 更新 `content-collab` profile、registry bot projection 與相關能力表；新增 scope／engine／API／完整對話→確認→run 整合測試。
 
 ### W3 — 真實 Provider／角色就緒驗收（P0，BLOCKED_OWNER）
 
@@ -114,7 +120,7 @@
 | 工作 | 狀態 | PR／commit | 驗證證據 | 備註 |
 |---|---|---|---|---|
 | W1 | DONE | PR #35（merge `659a93c`） | `typecheck`／`typecheck:web`／`build` PASS；`bot-ui-slice` 27＋`bot-phase2a-router`＋`bot-phase2c-h1-legacy-dto`＋`a2a-issuance` 共 94 tests PASS；`scripts/bot-ui-e2e.ts` 19 checks PASS（預設 Bot UI、`?botUi=0` legacy 零 `/api/bots`、A2A 關閉不發失敗請求）；CI verify pass 6m16s | Bot UI 預設開啟；`?botUi=0` 回退 legacy；A2A console 依 capabilities `a2a_enabled` 避免未啟用時失敗請求；live UI 重建並重啟（bots 15／roles 12） |
-| W2 | NOT_STARTED | — | — | 角色 bot 任務執行邊界 |
+| W2 | DONE | PR #37 | scope 21＋harness-v2-api 23＋state-machine 5＋bot-ui-slice 27＋harness-rail-frontend 22＋新 `w2-role-stage-task` 1 全數 PASS；bot-phase2a W2 targeted PASS；`typecheck`／`typecheck:web`／`build` PASS；CI 見 PR #37 | 新增 `run_stage_task`／`campaign_stage`；單一關卡 run；conversation 回報；profile／bot projection 更新 |
 | W3 | BLOCKED_OWNER | — | — | 真實 provider／角色就緒 |
 | W4 | NOT_STARTED | — | — | A2A 核心化決策 |
 | W5 | NOT_STARTED | — | — | 付費素材成本證據 |
