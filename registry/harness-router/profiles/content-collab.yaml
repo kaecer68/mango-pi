@@ -22,6 +22,7 @@ proposal_kinds:
   - normalize_creative_brief
   - route_s3_traffic
   - update_s4_copy
+  - run_stage_task
 prompt_modules:
   - base-assistant
   - scope-boundary

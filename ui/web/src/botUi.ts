@@ -763,6 +763,9 @@ export function botProposalSummary(proposal: BotProposalDto): string {
   if (target.kind === "tenant_role_skill") {
     return typeof target.slug === "string" && target.slug ? `角色技能：${target.slug}` : "角色技能";
   }
+  if (target.kind === "campaign_stage") {
+    return "執行目前關卡任務";
+  }
   if (typeof target.artifact === "string" && target.artifact) return "內容檔案更新";
   return botProposalKindLabel(proposal.kind);
 }

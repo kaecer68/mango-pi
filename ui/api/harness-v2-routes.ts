@@ -27,6 +27,7 @@ import type {
 } from "../../shared/types";
 import {
   buildContextKeyMaterial,
+  canRoleRunStageTask,
   isCanonicalStageId,
   quickPromptsForScope,
   resolveHarnessScope,
@@ -62,6 +63,7 @@ import { resolveBotModel } from "../../core/runtime/bot-model";
 import { computePolicyDigest, computeRoleExecutionContextDigest } from "../../core/runtime/bot-digest";
 import { canonicalJson } from "../../core/runtime/assistant-harness-router";
 import {
+  appendBotMessages,
   getBotProposalById,
   getDispatchBotProposalByA2ATaskId,
   insertBotAuditLog,
@@ -1363,6 +1365,7 @@ const PAYLOAD_KEYS: Record<HarnessProposalKind, readonly string[]> = {
   normalize_creative_brief: ["creative_brief"],
   route_s3_traffic: ["hook", "reason"],
   update_s4_copy: ["path", "content", "expected_sha256"],
+  run_stage_task: ["note"],
   install_skill: ["slug", "skill_md"],
   update_assistant_model: ["provider", "model", "thinking", "max_tokens", "expected_sha256"],
   update_role_model_binding: ["provider", "model", "thinking", "max_tokens", "expected_sha256"],
@@ -1619,6 +1622,15 @@ function validateKindPayload(kind: HarnessProposalKind, payload: Record<string, 
       }
       return;
     }
+    case "run_stage_task": {
+      if (payload.note !== undefined && payload.note !== null && typeof payload.note !== "string") {
+        throw apiError(400, "note 必須是字串", "INVALID_BODY");
+      }
+      if (typeof payload.note === "string" && payload.note.length > 2000) {
+        throw apiError(400, "note 超過 2000 字元", "INVALID_BODY");
+      }
+      return;
+    }
     case "update_assistant_model":
     case "update_role_model_binding": {
       const binding = normalizeModelBinding({
@@ -1824,6 +1836,25 @@ function buildTargetForScope(
       skillPath: `overrides/skills/${slug}/SKILL.md`,
     };
   }
+  if (kind === "run_stage_task") {
+    if (scope.page !== "verify" && scope.page !== "campaign") {
+      throw apiError(403, "run_stage_task 只允許在 Verify／專案關卡頁執行角色自己的關卡", "PROPOSAL_NOT_ALLOWED");
+    }
+    if (!scope.brand || !scope.campaignId || !scope.stageId || !scope.roleId) {
+      throw apiError(409, "run_stage_task 需要 campaign-scoped context（campaignId + stage + role）", "CROSS_SCOPE");
+    }
+    if (!canRoleRunStageTask(scope.stageId, scope.roleId)) {
+      throw apiError(409, "此角色不能在目前關卡執行任務", "STAGE_ROLE_MISMATCH");
+    }
+    return {
+      kind: "campaign_stage",
+      tenant: scope.tenant,
+      brand: scope.brand,
+      campaignId: scope.campaignId,
+      stageId: scope.stageId,
+      roleId: scope.roleId,
+    };
+  }
   if (!CAMPAIGN_KINDS.includes(kind)) {
     throw apiError(400, `不支援的 proposal.kind：${kind}`, "INVALID_BODY");
   }
@@ -1938,6 +1969,30 @@ function validateTargetAgainstScope(
       throw apiError(404, `找不到角色：${scope.roleId}`, "NOT_FOUND");
     }
     return { kind: "tenant_role_skill", tenant: scope.tenant, roleId: scope.roleId ?? "", slug, skillPath: expectedPath };
+  }
+  if (target.kind === "campaign_stage") {
+    if (kind !== "run_stage_task") {
+      throw apiError(400, "campaign_stage target 只適用於 run_stage_task", "INVALID_BODY");
+    }
+    if (target.tenant !== scope.tenant) throw apiError(409, "target.tenant 與 scope 不符", "CROSS_SCOPE");
+    if (target.brand !== scope.brand) throw apiError(409, "target.brand 與 scope 不符", "CROSS_SCOPE");
+    if (target.campaignId !== scope.campaignId) throw apiError(409, "target.campaignId 與 scope 不符", "CROSS_SCOPE");
+    if (target.stageId !== scope.stageId) throw apiError(409, "target.stageId 與 scope 不符", "CROSS_SCOPE");
+    if (target.roleId !== scope.roleId) throw apiError(409, "target.roleId 與 scope 角色不符", "CROSS_SCOPE");
+    if (!canRoleRunStageTask(scope.stageId, scope.roleId)) {
+      throw apiError(409, "此角色不能在目前關卡執行任務", "STAGE_ROLE_MISMATCH");
+    }
+    if (!scope.roleId || !roleExistsForTenant(deps, scope.tenant, scope.roleId)) {
+      throw apiError(404, `找不到角色：${scope.roleId ?? ""}`, "NOT_FOUND");
+    }
+    return {
+      kind: "campaign_stage",
+      tenant: scope.tenant,
+      brand: scope.brand ?? "",
+      campaignId: scope.campaignId ?? "",
+      stageId: scope.stageId!,
+      roleId: scope.roleId ?? "",
+    };
   }
   if (target.kind === "campaign_artifact") {
     if (!CAMPAIGN_KINDS.includes(kind)) {
@@ -2257,6 +2312,36 @@ function buildConfirmation(
         recipient_snapshot: recipientSnapshot ?? null,
         grantor_note: "grantor 即此提案的確認者本人；不得由他人代理",
         grantor_grant_count: grants.length,
+      },
+    };
+  }
+  if (target.kind === "campaign_stage") {
+    const campaignDir = campaignDirOf(deps, target.tenant, target.brand, target.campaignId);
+    const statePath = path.join(campaignDir, "campaign_state.json");
+    let stageStatus: string | null = null;
+    try {
+      const state = fs.existsSync(statePath)
+        ? (JSON.parse(fs.readFileSync(statePath, "utf8")) as { stages?: Record<string, { status?: string }> })
+        : null;
+      stageStatus = state?.stages?.[target.stageId]?.status ?? null;
+    } catch {
+      stageStatus = null;
+    }
+    if (stageStatus === "approved" || stageStatus === "skipped") {
+      throw apiError(409, `關卡 ${target.stageId} 已完成，無法再執行`, "STAGE_ALREADY_DONE");
+    }
+    if (stageStatus === "waiting_gate") {
+      throw apiError(409, `關卡 ${target.stageId} 等待人工核准或退件，無法重跑`, "STAGE_WAITING_GATE");
+    }
+    return {
+      type: "json_preview",
+      targetLabel: `角色「${target.roleId}」執行關卡 ${target.stageId}`,
+      beforeJson: stageStatus ? { stage_id: target.stageId, status: stageStatus } : null,
+      afterJson: {
+        action: "run_stage_task",
+        stage_id: target.stageId,
+        role_id: target.roleId,
+        note: pickString(payload.note) ?? null,
       },
     };
   }
@@ -2644,6 +2729,208 @@ function artifactState(
   return readArtifactFile(path.join(campaignDir, "artifacts", target.artifact));
 }
 
+function stageRunMessageText(
+  stageId: string,
+  roleId: string,
+  outcome: "success" | "failed",
+  stageStatus?: string | null,
+  outputPaths?: string[],
+): string {
+  const statusLabel =
+    stageStatus === "approved"
+      ? "已完成"
+      : stageStatus === "waiting_gate"
+        ? "等待人工核准"
+        : stageStatus === "revised"
+          ? "待修訂"
+          : stageStatus === "pending"
+            ? "待執行"
+            : stageStatus === "halted"
+              ? "已停止"
+              : stageStatus
+                ? "已更新"
+                : "狀態已更新";
+  if (outcome === "failed") {
+    return `關卡任務（${roleId}）執行失敗，請稍後在 Verify 頁查看執行紀錄或重試。`;
+  }
+  const files = (outputPaths ?? []).map((item) => path.basename(item));
+  return `已執行關卡任務（${roleId}）。目前狀態：${statusLabel}。${files.length > 0 ? `產出：${files.join("、")}。` : ""}可在 Verify 頁查看結果。`;
+}
+
+export function appendStageRunResultMessage(
+  deps: ApiDeps,
+  proposalRow: BotProposalRow | null | undefined,
+  target: { stageId: string; roleId: string },
+  runId: string,
+  outcome: "success" | "failed",
+  stageStatus?: string | null,
+  outputPaths?: string[],
+): void {
+  if (!proposalRow?.conversation_id) return;
+  const tenantDir = path.join(deps.tenantsRoot, proposalRow.tenant_id);
+  if (!fs.existsSync(path.join(tenantDir, "assets", "catalog.db"))) return;
+  let db: CatalogDb | null = null;
+  try {
+    db = CatalogDb.open(tenantDir);
+    const conversation = db.db
+      .prepare(
+        "SELECT status FROM bot_conversations WHERE conversation_id = ? AND tenant_id = ? AND bot_id = ?",
+      )
+      .get(proposalRow.conversation_id, proposalRow.tenant_id, proposalRow.bot_id) as
+      | { status?: string }
+      | undefined;
+    if (!conversation || conversation.status !== "open") return;
+    const contentText = stageRunMessageText(
+      target.stageId,
+      target.roleId,
+      outcome,
+      stageStatus,
+      outputPaths,
+    );
+    appendBotMessages(db.db, proposalRow.conversation_id, [
+      {
+        request_id: `run:${runId}`,
+        message_seq: 1,
+        role: "assistant",
+        content_text: contentText,
+        content_json: JSON.stringify({
+          type: "run_stage_task_result",
+          run_id: runId,
+          stage_id: target.stageId,
+          role_id: target.roleId,
+          outcome,
+          status: stageStatus ?? null,
+          artifacts: outputPaths ?? [],
+        }),
+        scope_key: proposalRow.scope_key,
+        source_scope_json: proposalRow.source_scope_json,
+        write_target_json: proposalRow.write_target_json,
+        route_fingerprint: proposalRow.route_fingerprint,
+        role_execution_context_digest: proposalRow.role_execution_context_digest,
+        policy_digest: proposalRow.policy_digest,
+        profile_id: proposalRow.profile_id,
+        profile_revision: proposalRow.profile_revision,
+        effective_bot_digest: proposalRow.effective_bot_digest,
+        resolved_model_digest: proposalRow.resolved_model_digest,
+        project_config_digest: proposalRow.project_config_digest,
+        idempotency_digest: `stage-run-result:${proposalRow.proposal_id}:${runId}`,
+        input_tokens: null,
+        cached_tokens: null,
+        output_tokens: null,
+        estimated_usd: null,
+        cost_unknown: true,
+      },
+    ]);
+  } catch {
+    // conversation summary 是回報輔助；失敗不得掩蓋 run 狀態。
+  } finally {
+    db?.close();
+  }
+}
+
+async function executeRoleStageRun(
+  deps: ApiDeps,
+  pending: PendingProposal,
+  target: Extract<HarnessProposalTargetV2, { kind: "campaign_stage" }>,
+  proposalRow?: BotProposalRow | null,
+): Promise<Record<string, unknown>> {
+  if (proposalRow && proposalRow.kind !== "run_stage_task") {
+    throw apiError(409, "關卡任務提案種類不符", "PROPOSAL_NOT_CONFIRMED");
+  }
+  if (proposalRow && proposalRow.tenant_id !== target.tenant) {
+    throw apiError(404, "找不到 proposal", "PROPOSAL_NOT_FOUND");
+  }
+  if (!canRoleRunStageTask(target.stageId, target.roleId)) {
+    throw apiError(409, "此角色不能在目前關卡執行任務", "STAGE_ROLE_MISMATCH");
+  }
+  let state: Awaited<ReturnType<ApiDeps["engine"]["getCampaignStatus"]>>;
+  try {
+    state = await deps.engine.getCampaignStatus(target.tenant, target.brand, target.campaignId);
+  } catch (error) {
+    throw apiError(404, error instanceof Error ? error.message : "找不到專案", "NOT_FOUND");
+  }
+  const stageState = state.stages[target.stageId];
+  if (!stageState) throw apiError(404, `找不到關卡：${target.stageId}`, "STAGE_NOT_FOUND");
+  if (stageState.status === "approved" || stageState.status === "skipped") {
+    throw apiError(409, "關卡已完成，無法再執行。", "STAGE_ALREADY_DONE");
+  }
+  if (stageState.status === "waiting_gate") {
+    throw apiError(409, "關卡正在等待人工核准或退件，無法重跑。", "STAGE_WAITING_GATE");
+  }
+  let run: Awaited<ReturnType<ApiDeps["runManager"]["startRun"]>>;
+  try {
+    run = await deps.runManager.startRun({
+      tenantId: target.tenant,
+      brandId: target.brand,
+      campaignId: target.campaignId,
+      action: "run_stage_task",
+      stageId: target.stageId,
+      fn: async ({ runId, emit, abortSignal }) => {
+        const roleEventSink = (ev: { type: string; [key: string]: unknown }) => emit({ ...ev });
+        let outcome: "success" | "failed" = "failed";
+        let stageStatus: string | null = null;
+        let outputPaths: string[] = [];
+        try {
+          const engine = await deps.runManager.createEngineForRun({
+            runId,
+            tenantId: target.tenant,
+            brandId: target.brand,
+            campaignId: target.campaignId,
+            action: "run_stage_task",
+            stageId: target.stageId,
+            onEvent: roleEventSink as any,
+            abortSignal,
+          });
+          const nextState = await engine.runStage(
+            target.tenant,
+            target.brand,
+            target.campaignId,
+            target.stageId,
+            {
+              onEvent: roleEventSink as any,
+              abortSignal,
+              expectedRoleId: target.roleId,
+            },
+          );
+          const nextStage = nextState.stages[target.stageId];
+          stageStatus = nextStage?.status ?? null;
+          outputPaths = Array.isArray(nextStage?.output_paths)
+            ? nextStage!.output_paths.filter((item): item is string => typeof item === "string")
+            : [];
+          outcome = "success";
+        } finally {
+          appendStageRunResultMessage(
+            deps,
+            proposalRow,
+            target,
+            runId,
+            outcome,
+            stageStatus,
+            outputPaths,
+          );
+        }
+      },
+    });
+  } catch (error) {
+    const statusCode =
+      error && typeof error === "object" && "statusCode" in error
+        ? Number((error as { statusCode?: unknown }).statusCode)
+        : undefined;
+    if (statusCode === 409 || (error instanceof Error && /已有執行中的 Run|已有其他 Run/.test(error.message))) {
+      throw apiError(409, "此專案已有執行中的關卡任務，請稍後再試。", "RUN_ALREADY_ACTIVE");
+    }
+    throw error;
+  }
+  return {
+    run_id: run.run_id,
+    campaign_id: target.campaignId,
+    stage_id: target.stageId,
+    role_id: target.roleId,
+    status: "started",
+    message: "已開始執行關卡任務；完成後會在對話中回報結果。",
+  };
+}
+
 async function executeProposal(
   deps: ApiDeps,
   pending: PendingProposal,
@@ -2675,6 +2962,10 @@ async function executeProposal(
       throw apiError(404, "找不到 proposal", "PROPOSAL_NOT_FOUND");
     }
     return { result: enqueueA2ATaskFromProposal(deps, proposalRow) };
+  }
+
+  if (target.kind === "campaign_stage") {
+    return { result: await executeRoleStageRun(deps, pending, target, proposalRow ?? null) };
   }
 
   if (target.kind === "assistant_model") {

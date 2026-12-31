@@ -3,7 +3,9 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { createUiApp } from "../ui/server";
-import { clearPendingProposalsForTests } from "../ui/api/harness-v2-routes";
+import { appendStageRunResultMessage, clearPendingProposalsForTests } from "../ui/api/harness-v2-routes";
+import { CatalogDb } from "../core/db/catalog-db";
+import { createBotConversation, listBotMessages } from "../core/db/bot-db";
 import { composeSkills } from "../core/runtime/skill-composer";
 import { makeTempTenantsCopy, repoRoot } from "./helpers/test-utils";
 
@@ -905,5 +907,164 @@ describe("Harness v2 API", () => {
     });
     expect(badChat.status).toBe(200);
     expect(badChat.body.proposal).toBeUndefined();
+  });
+
+  it("W2 apply：run_stage_task 經確認後只啟動目前角色關卡的 run，帶正確 campaign／stageId", async () => {
+    temp = makeTempTenantsCopy();
+    const campDir = seedCampaign(temp.tenantsRoot, "camp-w2");
+    const statePath = path.join(campDir, "campaign_state.json");
+    const state = JSON.parse(fs.readFileSync(statePath, "utf8")) as any;
+    state.stages.S3_COPY.status = "pending";
+    fs.writeFileSync(statePath, JSON.stringify(state, null, 2), "utf8");
+
+    const startCalls: any[] = [];
+    const fakeRunManager = {
+      startRun: async (options: any) => {
+        startCalls.push(options);
+        return {
+          run_id: "run-w2-1",
+          tenant_id: options.tenantId,
+          brand_id: options.brandId,
+          campaign_id: options.campaignId,
+          action: options.action,
+          stage_id: options.stageId ?? null,
+          status: "running",
+          pid: process.pid,
+          started_at: "2026-12-30T00:00:00.000Z",
+          ended_at: null,
+          events_count: 0,
+          error: null,
+        };
+      },
+      createEngineForRun: async () => {
+        throw new Error("test fake should not run fn");
+      },
+    } as any;
+    const responder = async () => ({
+      reply: "已提出執行目前關卡任務。",
+      proposal: {
+        kind: "run_stage_task",
+        title: "執行目前關卡任務",
+        payload: { note: "請執行 S3 文案關卡" },
+      },
+    });
+    const app = createUiApp({
+      tenantsRoot: temp.tenantsRoot,
+      registryDir,
+      serveSpa: false,
+      harnessResponder: responder as any,
+      runManager: fakeRunManager,
+    });
+    const ctx = await getContext(app, {
+      tenant: "demo-tenant",
+      brand: "nordic-roast",
+      page: "/verify",
+      campaignId: "camp-w2",
+      stageId: "S3_COPY",
+      mode: "collab",
+    });
+    expect(ctx.status).toBe(200);
+    expect(ctx.body.scope.allowedProposalKinds).toContain("run_stage_task");
+    const chat = await postChat(app, chatPayload(ctx.body, "請執行 S3 文案關卡"));
+    expect(chat.status).toBe(200);
+    expect(chat.body.proposal.kind).toBe("run_stage_task");
+    expect(chat.body.proposal.target).toMatchObject({
+      kind: "campaign_stage",
+      tenant: "demo-tenant",
+      brand: "nordic-roast",
+      campaignId: "camp-w2",
+      stageId: "S3_COPY",
+      roleId: "copywriter",
+    });
+    expect(chat.body.proposal.confirmation.type).toBe("json_preview");
+    expect(chat.body.proposal.confirmation.targetLabel).toContain("執行關卡 S3_COPY");
+
+    const apply = await postApply(app, {
+      ...chatPayload(ctx.body, ""),
+      message: undefined,
+      proposalId: chat.body.proposal.proposalId,
+      target: chat.body.proposal.target,
+    });
+    expect(apply.status, JSON.stringify(apply.body)).toBe(200);
+    expect(apply.body.applied).toBe(true);
+    expect(startCalls).toHaveLength(1);
+    expect(startCalls[0]).toMatchObject({
+      tenantId: "demo-tenant",
+      brandId: "nordic-roast",
+      campaignId: "camp-w2",
+      action: "run_stage_task",
+      stageId: "S3_COPY",
+    });
+
+    const replay = await postApply(app, {
+      ...chatPayload(ctx.body, ""),
+      message: undefined,
+      proposalId: chat.body.proposal.proposalId,
+      target: chat.body.proposal.target,
+    });
+    expect(replay.status).toBe(200);
+    expect(replay.body.already_applied).toBe(true);
+    expect(startCalls).toHaveLength(1);
+  });
+
+  it("W2 conversation 回報：關卡 run 完成後追加 assistant 摘要與產出檔名，只寫 open conversation", async () => {
+    temp = makeTempTenantsCopy();
+    seedCampaign(temp.tenantsRoot, "camp-w2-report");
+    const tenantDir = path.join(temp.tenantsRoot, "demo-tenant");
+    const db0 = CatalogDb.open(tenantDir);
+    try {
+      createBotConversation(db0.db, {
+        conversation_id: "conv-w2-report",
+        tenant_id: "demo-tenant",
+        bot_id: "role:copywriter",
+        bot_revision: 1,
+        effective_bot_digest: "d".repeat(64),
+        scope_kind: "campaign",
+        brand_id: "nordic-roast",
+        campaign_id: "camp-w2-report",
+        created_scope_key: "scope-w2-report",
+        title: "W2 關卡回報",
+      });
+    } finally {
+      db0.close();
+    }
+    const row = {
+      proposal_id: "hpr_w2_report",
+      tenant_id: "demo-tenant",
+      bot_id: "role:copywriter",
+      conversation_id: "conv-w2-report",
+      scope_key: "scope-w2-report",
+      source_scope_json: "{}",
+      write_target_json: null,
+      route_fingerprint: "f".repeat(64),
+      role_execution_context_digest: "r".repeat(64),
+      policy_digest: "p".repeat(64),
+      profile_id: "content-collab",
+      profile_revision: 1,
+      effective_bot_digest: "d".repeat(64),
+      resolved_model_digest: "m".repeat(64),
+      project_config_digest: "c".repeat(64),
+    } as any;
+    appendStageRunResultMessage(
+      { tenantsRoot: temp.tenantsRoot } as any,
+      row,
+      { stageId: "S3_COPY", roleId: "copywriter" },
+      "run-w2-report",
+      "success",
+      "waiting_gate",
+      ["drafts/copy_threads_01.md"],
+    );
+    const db1 = CatalogDb.open(tenantDir);
+    try {
+      const messages = listBotMessages(db1.db, { conversationId: "conv-w2-report" });
+      expect(messages).toHaveLength(1);
+      expect(messages[0]!.role).toBe("assistant");
+      expect(messages[0]!.content_text).toContain("已執行關卡任務");
+      expect(messages[0]!.content_text).toContain("等待人工核准");
+      expect(messages[0]!.content_text).toContain("copy_threads_01.md");
+      expect(messages[0]!.content_json).toContain("run-w2-report");
+    } finally {
+      db1.close();
+    }
   });
 });

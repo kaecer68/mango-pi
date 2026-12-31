@@ -1779,6 +1779,15 @@ export interface HarnessTargetCampaignArtifact {
   path?: string;
 }
 
+export interface HarnessTargetCampaignStage {
+  kind: "campaign_stage";
+  tenant: string;
+  brand: string;
+  campaignId: string;
+  stageId: CanonicalStageId;
+  roleId: string;
+}
+
 export interface HarnessTargetA2ATask {
   kind: "a2a_task";
   tenant: string;
@@ -1811,6 +1820,7 @@ export interface HarnessTargetTenantRoleModel {
 export type HarnessProposalTargetV2 =
   | HarnessTargetTenantRoleSkill
   | HarnessTargetCampaignArtifact
+  | HarnessTargetCampaignStage
   | HarnessTargetAssetAction
   | HarnessTargetAssistantModel
   | HarnessTargetTenantRoleModel

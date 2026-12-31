@@ -52,6 +52,7 @@ export type HarnessProposalKind =
   | "normalize_creative_brief"
   | "route_s3_traffic"
   | "update_s4_copy"
+  | "run_stage_task"
   | "install_skill"
   | "update_assistant_model"
   | "update_role_model_binding"
@@ -68,6 +69,7 @@ export const HARNESS_PROPOSAL_KINDS: readonly HarnessProposalKind[] = [
   "normalize_creative_brief",
   "route_s3_traffic",
   "update_s4_copy",
+  "run_stage_task",
   "install_skill",
   "update_assistant_model",
   "update_role_model_binding",
@@ -283,6 +285,21 @@ function fail(statusCode: 400 | 404, message: string, code: string): never {
   throw new ScopeResolutionError(statusCode, message, code);
 }
 
+/**
+ * W2：角色 bot 可執行「自己的」單一 pipeline 關卡。
+ * 僅限真正由角色 profile 執行、非 virtual/deterministic 的關卡；後端仍需以 pipeline stageDef 再驗 role。
+ */
+export const RUN_STAGE_TASK_ROLE_BY_STAGE: Readonly<Record<string, string>> = {
+  S1A_PM_MACRO: "pm-macro",
+  S1B_PM_PRODUCT: "pm-product",
+  S2_STRATEGY: "strategist",
+  S3_COPY: "copywriter",
+};
+
+export function canRoleRunStageTask(stageId: string | null | undefined, roleId: string | null | undefined): boolean {
+  return Boolean(stageId && roleId && RUN_STAGE_TASK_ROLE_BY_STAGE[stageId] === roleId);
+}
+
 /** 能力矩陣（page + canonical stage + resolved role + mode）——server 唯一表（§1）。 */
 export function resolveAllowedProposalKinds(input: {
   page: HarnessPageKey;
@@ -340,15 +357,21 @@ export function resolveAllowedProposalKinds(input: {
   }
   if (page === "verify" || page === "campaign") {
     if (!stageId || !roleId) return [];
-    if (stageId === "S1A_PM_MACRO" && roleId === "pm-macro") return ["backfill_market_gap"];
+    const taskKinds: HarnessProposalKind[] =
+      mode === "collab" && canRoleRunStageTask(stageId, roleId) ? ["run_stage_task"] : [];
+    if (stageId === "S1A_PM_MACRO" && roleId === "pm-macro") {
+      return ["backfill_market_gap", ...taskKinds];
+    }
     if (stageId === "S1B_PM_PRODUCT" && roleId === "pm-product") {
-      return ["backfill_pain_stakes", "backfill_objection"];
+      return ["backfill_pain_stakes", "backfill_objection", ...taskKinds];
     }
     if (stageId === "S2_STRATEGY" && roleId === "strategist") {
-      return ["normalize_creative_brief", "route_s3_traffic"];
+      return ["normalize_creative_brief", "route_s3_traffic", ...taskKinds];
     }
-    if (stageId === "S3_COPY" && roleId === "copywriter") return ["update_s4_copy"];
-    return [];
+    if (stageId === "S3_COPY" && roleId === "copywriter") {
+      return ["update_s4_copy", ...taskKinds];
+    }
+    return taskKinds;
   }
   // workflow（第一版 advisory-only）/ home / assets / setup → []
   return [];

@@ -516,6 +516,12 @@ describe("Phase 4 Bot UI：durable proposal card helpers", () => {
       confirmation: {},
       target: { kind: "assistant_model" },
     }))).toBe("AI 工作區助理模型");
+    expect(botProposalKindLabel("run_stage_task")).toBe("執行目前關卡任務");
+    expect(botProposalSummary(proposal({
+      kind: "run_stage_task",
+      confirmation: {},
+      target: { kind: "campaign_stage", campaignId: "camp-1", stageId: "S3_COPY", roleId: "copywriter" },
+    }))).toBe("執行目前關卡任務");
   });
 
   it("只有 pending 可確認／拒絕，只有 confirmed 可套用；不把 digest 欄位放進摘要", () => {

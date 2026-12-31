@@ -2334,6 +2334,77 @@ export class CampaignEngine {
     }
   }
 
+  /**
+   * W2：只執行指定的一個 pipeline 關卡；不自動推進下游，也不跳過人工 gate。
+   * 要求上游關卡已 approved/skipped；expectedRoleId 由 proposal target 帶入並對 pipeline stageDef.role 再驗。
+   */
+  async runStage(
+    tenantId: string,
+    brandId: string,
+    campaignId: string,
+    stageId: string,
+    control?: EngineRunControl & { expectedRoleId?: string | null },
+  ): Promise<CampaignState> {
+    const tenant = this.workspace.loadTenant(tenantId);
+    const brand = this.workspace.loadBrand(tenantId, brandId);
+    const rules = this.workspace.loadGateRules(tenantId, brandId);
+    const sandbox = this.campaignSandbox(tenantId, brandId, campaignId);
+    const state = sandbox.readJson<CampaignState>("campaign_state.json");
+    const tenantDir = this.workspace.tenantDir(tenantId);
+    const pipeline = this.resolvePipeline(state.pipeline_id, tenantDir);
+    const stageAdded = this.ensureStageStates(state, pipeline);
+    if (stageAdded || this.refreshStale(state, pipeline, sandbox)) {
+      this.saveCampaignState(sandbox, state);
+    }
+    const stageIndex = pipeline.stages.findIndex((item) => item.id === stageId);
+    const stageDef = stageIndex >= 0 ? pipeline.stages[stageIndex]! : null;
+    if (!stageDef) throw new Error(`STAGE_NOT_FOUND: campaign 中找不到關卡 ${stageId}`);
+    const stageRole = stageDef.role ?? null;
+    if (control?.expectedRoleId && stageRole !== control.expectedRoleId) {
+      throw new Error(
+        `STAGE_ROLE_MISMATCH: 關卡 ${stageId} 的角色是 ${String(stageRole)}，不是 ${control.expectedRoleId}`,
+      );
+    }
+    for (const previous of pipeline.stages.slice(0, stageIndex)) {
+      const prevState = state.stages[previous.id];
+      if (!prevState) continue;
+      if (prevState.status !== "approved" && prevState.status !== "skipped") {
+        throw new Error(
+          `STAGE_NOT_READY: 上游關卡 ${previous.id} 尚未完成（目前 ${prevState.status}）`,
+        );
+      }
+    }
+    const stageState = state.stages[stageId];
+    if (!stageState) throw new Error(`STAGE_NOT_FOUND: campaign 中找不到關卡狀態 ${stageId}`);
+    if (stageState.status === "approved" || stageState.status === "skipped") {
+      throw new Error(`STAGE_ALREADY_DONE: 關卡 ${stageId} 已完成（${stageState.status}）`);
+    }
+    if (stageState.status === "waiting_gate") {
+      throw new Error(`STAGE_WAITING_GATE: 關卡 ${stageId} 正在等待人工核准或退件`);
+    }
+    if (control?.abortSignal?.aborted) throw new Error("關卡任務已中止");
+    const campaignDir = this.campaignDir(tenantId, brandId, campaignId);
+    const catalog = this.openCatalog(tenantId);
+    try {
+      await this.executeStage(
+        tenant,
+        brand,
+        rules,
+        pipeline,
+        stageDef,
+        state,
+        campaignDir,
+        catalog.db,
+        control,
+      );
+      this.saveCampaignState(sandbox, state);
+      this.syncCampaign(catalog.db, state);
+      return state;
+    } finally {
+      catalog.close();
+    }
+  }
+
   async getCampaignStatus(tenantId: string, brandId: string, campaignId: string): Promise<CampaignState> {
     const sandbox = this.campaignSandbox(tenantId, brandId, campaignId);
     const state = sandbox.readJson<CampaignState>("campaign_state.json");

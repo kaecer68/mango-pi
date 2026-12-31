@@ -249,4 +249,49 @@ describe("Artifact-Driven DAG E2E（離線 Mock streamFn 驅動真實 pi-agent-c
     state = await engine.resumeCampaign("demo-tenant", "nordic-roast", "camp-lite");
     expect(state.stages.S3_COPY?.status).toBe("waiting_gate");
   });
+
+  it("W2 runStage 只執行指定關卡：上游未完成／角色不符／waiting_gate／已完成皆拒絕，且不推進下游", async () => {
+    const { mock, engine } = setup();
+    await engine.createCampaign({
+      tenantId: "demo-tenant",
+      brandId: "nordic-roast",
+      mode: "pro",
+      campaignId: "camp-stage-run",
+    });
+    await engine.resumeCampaign("demo-tenant", "nordic-roast", "camp-stage-run");
+    await engine.approveStage("demo-tenant", "nordic-roast", "camp-stage-run", "S0_CATALOG");
+    await engine.resumeCampaign("demo-tenant", "nordic-roast", "camp-stage-run");
+    await engine.approveStage("demo-tenant", "nordic-roast", "camp-stage-run", "S1B_PM_PRODUCT");
+    await engine.resumeCampaign("demo-tenant", "nordic-roast", "camp-stage-run");
+    await engine.approveStage("demo-tenant", "nordic-roast", "camp-stage-run", "S2_STRATEGY");
+
+    await expect(
+      engine.runStage("demo-tenant", "nordic-roast", "camp-stage-run", "S4_CREATIVE"),
+    ).rejects.toThrow(/STAGE_NOT_READY/);
+    await expect(
+      engine.runStage("demo-tenant", "nordic-roast", "camp-stage-run", "S3_COPY", {
+        expectedRoleId: "strategist",
+      }),
+    ).rejects.toThrow(/STAGE_ROLE_MISMATCH/);
+
+    const state = await engine.runStage(
+      "demo-tenant",
+      "nordic-roast",
+      "camp-stage-run",
+      "S3_COPY",
+      { expectedRoleId: "copywriter" },
+    );
+    expect(state.stages.S3_COPY?.status).toBe("waiting_gate");
+    expect(state.stages.S4_CREATIVE?.status).toBe("pending");
+    expect(mock.calls.some((call) => call.stage === "S4_CREATIVE")).toBe(false);
+
+    await expect(
+      engine.runStage("demo-tenant", "nordic-roast", "camp-stage-run", "S3_COPY"),
+    ).rejects.toThrow(/STAGE_WAITING_GATE/);
+
+    await engine.approveStage("demo-tenant", "nordic-roast", "camp-stage-run", "S3_COPY");
+    await expect(
+      engine.runStage("demo-tenant", "nordic-roast", "camp-stage-run", "S3_COPY"),
+    ).rejects.toThrow(/STAGE_ALREADY_DONE/);
+  });
 });
