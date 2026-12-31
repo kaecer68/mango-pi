@@ -93,7 +93,7 @@
 - 已決策：A2A 多角色協作列為進階／opt-in，不阻塞核心單角色行銷 bot 流程；預設 `MANGO_A2A=1` 關閉、未啟用時 UI 顯示白話停用提示，不發失敗請求。
 - 新增 `docs/A2A-MULTI-BOT-DECISION.md`：決策、啟用前置（tenant/provider 窗口、W3 readiness、安全回歸、loopback／remote opt-in）、實機驗收流程與非目標；不會自行變更 production flag。
 
-### W5 — 付費素材 job 成本證據（P1，NOT_STARTED）
+### W5 — 付費素材 job 成本證據（P1，DONE）
 
 **問題**：目前成本上限為 best-effort；call journal 以完成後記錄為主，crash 可能留下未知成本缺口。
 
@@ -105,6 +105,14 @@
 **驗收標準**
 - job 中斷後可從 journal 分辨未呼叫／已呼叫但未知／已知成本。
 - 回歸測試覆蓋 crash 與 reconcile；成本語義不在 UI 過度宣稱硬上限。
+
+**實作結果（2026-12-30）**
+- 新增 `CatalogDb.beginAssetJobCall`：adapter 呼叫前先寫 `bot_call_journal.status='started'`（無 usage/ledger，成本未知）；同 owner/attempt/purpose/call_index 不可重複 begin，fail closed 不重複付費。
+- 新增 `finishAssetJobCall`：adapter 完成後才補 `finished`、asset_job_usage、usage_ledger 與 job 成本欄位，保留 started_at 與 finished_at；`markAssetJobCallUnknown`：adapter 失敗時將 started 標 `unknown`、寫 cost_unknown usage ledger，不假裝 0。
+- `CampaignEngine`／`runAssetGenerationJob` 生成前自動設新 `attempt_id`；runAssetGenerationJob 改用 begin→finish；adapter throw 時 mark unknown。
+- `reconcileAssetJob` 對 generating 中斷（有 staging → generated、無 staging → failed/ORPHAN_RECONCILED）呼叫 `reconcileAssetJobCallJournals`，把遺留 started 標 unknown（`ASSET_JOB_CALL_INTERRUPTED`）並補未知成本 usage，零重複 adapter 呼叫。
+- AssetGenerationPanel 新增成本白話註記：成本上限是事前估算與伺服器檢查，實際扣費依供應商回報，未知成本標示待對帳；不宣稱硬上限。
+- 測試覆蓋：begin/finished 生命週期、重複 begin null、adapter unknown、crash orphan reconcile、partial failure 已知+未知 usage、UI/API 既有未知成本測試。
 
 ### W6 — Legacy 退場與產品文件整理（P2，OPTIONAL）
 
@@ -133,5 +141,5 @@
 | W2 | DONE | PR #37 | scope 21＋harness-v2-api 23＋state-machine 5＋bot-ui-slice 27＋harness-rail-frontend 22＋新 `w2-role-stage-task` 1 全數 PASS；bot-phase2a W2 targeted PASS；`typecheck`／`typecheck:web`／`build` PASS；CI 見 PR #37 | 新增 `run_stage_task`／`campaign_stage`；單一關卡 run；conversation 回報；profile／bot projection 更新 |
 | W3 | BLOCKED_OWNER（工具就緒） | PR #38 | `role-readiness` 2 tests PASS；`typecheck`／`typecheck:web`／`build` PASS；CI 見 PR #38 | 角色 readiness CLI＋`/models` 唯讀 UAT 腳本＋runbook；最終真實 provider／授權 tenant UAT 待業主窗口 |
 | W4 | DONE | PR #39 | 決策文件完成；A2A disabled UI 已由 W1 E2E 覆蓋；現有 A2A 安全／issuance 測試作為前置（CI 見 PR #39） | A2A = 進階／opt-in，不阻塞核心；真實 A2A UAT 待業主窗口 |
-| W5 | NOT_STARTED | — | — | 付費素材成本證據 |
+| W5 | DONE | PR #40 | `asset-job-call-journal` 13 tests＋`asset-version-jobs` 17 tests＋`asset-generation-api` 4 tests PASS（含 W5 started/unknown/crash reconcile）；`typecheck`／`typecheck:web`／`build` PASS；CI 見 PR #40 | pre-call started journal、finish/unknown、reconcile orphan、UI 成本語義註記 |
 | W6 | OPTIONAL | — | — | Legacy 退場與文件整理 |

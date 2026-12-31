@@ -1162,7 +1162,11 @@ async function runAssetGenerationJobInner(
         job.id,
         ["planned", "staged"],
         "generating",
-        { staging_dir: relativeToTenant(tenantDir, attemptDir), started_at: nowIso() },
+        {
+          staging_dir: relativeToTenant(tenantDir, attemptDir),
+          started_at: nowIso(),
+          attempt_id: `att_${crypto.randomUUID()}`
+        },
       );
       if (!generatingNow) {
         return { kind: "busy" as const, latest: db.getAssetJob(job.id)! };
@@ -1246,7 +1250,40 @@ async function runAssetGenerationJobInner(
           signal: controller.signal,
           variantIndex: i,
         });
-        const result = await adapter.execute(req);
+        const adapterModelName = String(
+          (adapter as unknown as { model?: unknown }).model ?? adapter.name,
+        );
+        const callJournalId = db.beginAssetJobCall(job.id, i, {
+          provider: adapter.name,
+          model: adapterModelName,
+          guard: { status: "generating", fenceToken: fence },
+        });
+        if (!callJournalId) {
+          const latestNoCall = db.getAssetJob(job.id)!;
+          if (latestNoCall.status !== "generating") {
+            if (latestNoCall.status === "cancelled") {
+              return { job: latestNoCall, outcome: "cancelled" };
+            }
+            return {
+              job: latestNoCall,
+              outcome: "needs_reconcile",
+              message: "付費呼叫前 job 已被其他執行者改變；未呼叫 adapter。",
+            };
+          }
+          throw new AssetJobError(
+            "CALL_JOURNAL_CONFLICT",
+            "此 variant 已有開始的付費呼叫紀錄，拒絕重複呼叫。",
+            409,
+          );
+        }
+        let result: Awaited<ReturnType<RenderAdapter["execute"]>>;
+        try {
+          result = await adapter.execute(req);
+        } catch (caught) {
+          const code = caught instanceof AssetJobError ? caught.code : "ADAPTER_ERROR";
+          db.markAssetJobCallUnknown(callJournalId, { errorCode: code });
+          throw caught;
+        }
         const costKnown =
           typeof result.estimatedCostUsd === "number" && Number.isFinite(result.estimatedCostUsd);
         const mediaUnits =
@@ -1289,12 +1326,13 @@ async function runAssetGenerationJobInner(
                 staging_manifest: [...beforeCall.staging_manifest, ...newManifestEntries],
               }
             : {};
-        db.recordAssetJobCall(
+        const callFinished = db.finishAssetJobCall(
+          callJournalId,
           job.id,
           i,
           {
             provider: adapter.name,
-            model: String((adapter as unknown as { model?: unknown }).model ?? adapter.name),
+            model: adapterModelName,
             mediaUnits,
             estimatedUsd: costKnown ? result.estimatedCostUsd : null,
             costKnown,
@@ -1302,6 +1340,13 @@ async function runAssetGenerationJobInner(
           },
           stagingPatch,
         );
+        if (!callFinished) {
+          throw new AssetJobError(
+            "CALL_JOURNAL_FINISH_FAILED",
+            "付費呼叫結果無法寫入帳本（journal 狀態不符），停止後續流程。",
+            500,
+          );
+        }
         job = db.getAssetJob(job.id)!;
         if (job.status !== "generating") {
           // adapter 呼叫已發生（付費已記錄）；但 job 已被 drain／取消 → 立即停止後續 variant。
@@ -1776,25 +1821,31 @@ export function reconcileAssetJob(db: CatalogDb, jobId: string, tenantDir?: stri
     }
   }
   if (files.length > 0) {
-    const generated =
-      db.transitionAssetJob(jobId, fromStatuses, "generated", {
-        staging_files: files,
-        staging_manifest: manifest,
-        reconcile_from_status: null,
-        error_code: null,
-        error_message: null,
-      }) ?? db.getAssetJob(jobId)!;
+    const transitioned = db.transitionAssetJob(jobId, fromStatuses, "generated", {
+      staging_files: files,
+      staging_manifest: manifest,
+      reconcile_from_status: null,
+      error_code: null,
+      error_message: null,
+    });
+    if (transitioned) {
+      db.reconcileAssetJobCallJournals({ jobId, now: nowIso() });
+    }
+    const generated = transitioned ?? db.getAssetJob(jobId)!;
     syncWaitingJobTaskForAssetJob(db, generated);
     return generated;
   }
-  const failed =
-    db.transitionAssetJob(jobId, fromStatuses, "failed", {
-      error_code: "ORPHAN_RECONCILED",
-      error_message: "generating 中斷且無 staging 輸出；未重複呼叫付費 adapter",
-      actual_cost_unknown: 1,
-      finished_at: nowIso(),
-      reconcile_from_status: null,
-    }) ?? db.getAssetJob(jobId)!;
+  const transitionedFailed = db.transitionAssetJob(jobId, fromStatuses, "failed", {
+    error_code: "ORPHAN_RECONCILED",
+    error_message: "generating 中斷且無 staging 輸出；未重複呼叫付費 adapter",
+    actual_cost_unknown: 1,
+    finished_at: nowIso(),
+    reconcile_from_status: null,
+  });
+  if (transitionedFailed) {
+    db.reconcileAssetJobCallJournals({ jobId, now: nowIso() });
+  }
+  const failed = transitionedFailed ?? db.getAssetJob(jobId)!;
   syncWaitingJobTaskForAssetJob(db, failed);
   return failed;
 }

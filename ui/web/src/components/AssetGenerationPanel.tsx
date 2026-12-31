@@ -287,6 +287,9 @@ export function AssetGenerationPanel(props: {
           />
         </label>
       </div>
+      <div className="tiny">
+        成本上限採事前估算與伺服器檢查；實際扣費以供應商回報為準，未知成本會標示待對帳。
+      </div>
       <label className="field">
         <span>
           {action === "revise"
