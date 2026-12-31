@@ -45,10 +45,10 @@
 ### Assets／成本／測試
 - **已完成（commit `b5820e6`）**：`recordAssetJobCall` actor/journal/bot/usage 整合（`core/db/catalog-db.ts`、`core/runtime/asset-version-jobs.ts`、`tests/asset-job-call-journal.test.ts` 10 tests；相關 24 tests PASS）。限制：目前直接寫 finished journal（無 pre-call started）、executor 使用相容值 `actor_id=image-adapter`、`owner_attempt_id` 空時 fallback `attempt-default`。
 - **2026-12-30 已完成**：角色 bot chat／A2A asset proposal kinds 已整合 durable asset job／waiting_job（PR #27–#33；DSF r6 APPROVE）；專用 Assets 面板 API 維持相容。
-- D11：cost cap 是 best-effort；max_turns/task max_calls CAS hard 上限之外仍有部分成本護欄需補；usage 未知成本維持 NULL 但 budget/UI 設計需持續驗證。
+- D11：cost cap 是 best-effort；max_turns/task max_calls CAS hard 上限之外仍有部分成本護欄需補；usage 未知成本維持 NULL 且不可寫 0。2026-12-30 W5（PR #40）已補 asset job pre-call started journal、finished／unknown 補寫、crash reconcile 與 UI 成本語義註記；budget/UI 仍需持續驗證。
 - 真實 cutover 後的實體營運：其他 tenant 未 cutover；真實 reverse 未演練／未執行；多主機／多 worker 真實 drain 仍未演練（目前僅單機與 temp process 測試）。
 - 真實 provider 付費 smoke 僅既有一次授權的 MiniMax 影像 smoke；不可自行增加付費呼叫。
-- `docs/ROLE-AGENT-BOT-REDESIGN-PROPOSAL.md` 部分早期條文仍保留舊 PROVIDER_IN_USE 設計（已於文件頂端加 2026-12-26 業主修正註記；後續可整理合併）。
+- `docs/ROLE-AGENT-BOT-REDESIGN-PROPOSAL.md` 早期 `PROVIDER_IN_USE` 阻擋條文已由 2026-12-26 業主修正（Setup 刪除改 logout／卸載語義；保留底座定義、不因角色引用阻擋）取代，文件頂端已加修正註記；不再作為現行實作依據。
 
 ## 驗證（2026-12-27）
 

@@ -114,7 +114,7 @@
 - AssetGenerationPanel 新增成本白話註記：成本上限是事前估算與伺服器檢查，實際扣費依供應商回報，未知成本標示待對帳；不宣稱硬上限。
 - 測試覆蓋：begin/finished 生命週期、重複 begin null、adapter unknown、crash orphan reconcile、partial failure 已知+未知 usage、UI/API 既有未知成本測試。
 
-### W6 — Legacy 退場與產品文件整理（P2，OPTIONAL）
+### W6 — Legacy 退場與產品文件整理（P2，OPTIONAL；文件整理已完成）
 
 **工作**
 - 收集 active-client／API 使用證據，再規劃 `/api/harness/v2/*` Phase 5 退場與 reverse recovery；不在 W1 之前先拆。
@@ -142,4 +142,4 @@
 | W3 | BLOCKED_OWNER（工具就緒） | PR #38 | `role-readiness` 2 tests PASS；`typecheck`／`typecheck:web`／`build` PASS；CI 見 PR #38 | 角色 readiness CLI＋`/models` 唯讀 UAT 腳本＋runbook；最終真實 provider／授權 tenant UAT 待業主窗口 |
 | W4 | DONE | PR #39 | 決策文件完成；A2A disabled UI 已由 W1 E2E 覆蓋；現有 A2A 安全／issuance 測試作為前置（CI 見 PR #39） | A2A = 進階／opt-in，不阻塞核心；真實 A2A UAT 待業主窗口 |
 | W5 | DONE | PR #40 | `asset-job-call-journal` 13 tests＋`asset-version-jobs` 17 tests＋`asset-generation-api` 4 tests PASS（含 W5 started/unknown/crash reconcile）；`typecheck`／`typecheck:web`／`build` PASS；CI 見 PR #40 | pre-call started journal、finish/unknown、reconcile orphan、UI 成本語義註記 |
-| W6 | OPTIONAL | — | — | Legacy 退場與文件整理 |
+| W6 | OPTIONAL（文件整理完成；legacy 退場延後） | PR #41 | 文件校正；legacy `/api/harness/v2/*` 尚未移除，需 active-client usage 證據；CI 見 PR #41 | 更新 CONSTITUTION／HARNESS-ROUTER／PENDING 過時 501 與 PROVIDER_IN_USE 描述；deleted conversation restore 仍留決策清單 |
