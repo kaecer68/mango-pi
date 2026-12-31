@@ -124,6 +124,11 @@
 **驗收標準**
 - 有 usage／migration 證據才移除 legacy；文件與實際 flag 行為一致。
 
+**實作結果（2026-12-30，文件整理＋使用觀察機制）**
+- 已校正舊文件 501／PROVIDER_IN_USE／D11 段落（PR #41）。
+- 新增 `core/runtime/legacy-v2-usage.ts` 與 `scripts/legacy-v2-usage.ts`：在 `/api/harness/v2/*` middleware 以 append-only JSONL 記錄安全欄位（method/path/status/tenant、可選 client hint、UA 單向短 hash；不記 body、原始 UA 或憑證），檔案 `.legacy-v2-usage.jsonl`，5MB 輪替；`--root` 可輸出摘要。
+- Legacy `/api/harness/v2/*` 仍不移除；需收集實際使用觀察證據、in-flight 遷移與 reverse recovery 後才規劃 Phase 5 退場。
+
 ## 非產品工作邊界
 
 以下不列入本 Manifest 的產品完成度，也不應用來判斷 mango-pi 核心目標是否達成：
@@ -142,4 +147,4 @@
 | W3 | BLOCKED_OWNER（工具就緒） | PR #38 | `role-readiness` 2 tests PASS；`typecheck`／`typecheck:web`／`build` PASS；CI 見 PR #38 | 角色 readiness CLI＋`/models` 唯讀 UAT 腳本＋runbook；最終真實 provider／授權 tenant UAT 待業主窗口 |
 | W4 | DONE | PR #39 | 決策文件完成；A2A disabled UI 已由 W1 E2E 覆蓋；現有 A2A 安全／issuance 測試作為前置（CI 見 PR #39） | A2A = 進階／opt-in，不阻塞核心；真實 A2A UAT 待業主窗口 |
 | W5 | DONE | PR #40 | `asset-job-call-journal` 13 tests＋`asset-version-jobs` 17 tests＋`asset-generation-api` 4 tests PASS（含 W5 started/unknown/crash reconcile）；`typecheck`／`typecheck:web`／`build` PASS；CI 見 PR #40 | pre-call started journal、finish/unknown、reconcile orphan、UI 成本語義註記 |
-| W6 | OPTIONAL（文件整理完成；legacy 退場延後） | PR #41 | 文件校正；legacy `/api/harness/v2/*` 尚未移除，需 active-client usage 證據；CI 見 PR #41 | 更新 CONSTITUTION／HARNESS-ROUTER／PENDING 過時 501 與 PROVIDER_IN_USE 描述；deleted conversation restore 仍留決策清單 |
+| W6 | OPTIONAL（文件整理＋使用觀察機制完成；legacy 退場延後） | PR #41、#42 | 文件校正＋`legacy-v2-usage` 2 tests PASS（安全欄位、middleware 記錄）；legacy `/api/harness/v2/*` 尚未移除，需實際 usage 證據；CI 見 PR #42 | 更新 CONSTITUTION／HARNESS-ROUTER／PENDING 過時 501 與 PROVIDER_IN_USE 描述；新增 legacy v2 使用觀察與摘要 CLI；deleted conversation restore 仍留決策清單 |

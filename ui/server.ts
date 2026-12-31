@@ -14,6 +14,7 @@ import { CampaignEngine, type CampaignState } from "../core/engine/state-machine
 import type { RenderAdapter } from "../adapters/base";
 import type { AssetJobQaEvaluator } from "../core/runtime/asset-version-jobs";
 import { SandboxFs, SandboxEscapeError } from "../core/runtime/sandbox-fs";
+import { recordLegacyV2Usage } from "../core/runtime/legacy-v2-usage";
 import { RunManager, type RunEngineFactory } from "../core/runtime/run-manager";
 import { ConflictError, ValidationError } from "../core/runtime/yaml-guard";
 import { registerRegistryRoutes } from "./api/registry-routes";
@@ -392,6 +393,18 @@ export function createUiApp(options: UiServerOptions = {}): Hono {
     },
   };
   const app = new Hono();
+  // W6 active-client evidence：legacy v2 呼叫只記安全欄位（route/status/tenant/client hint），不記 body 或憑證。
+  app.use("/api/harness/v2/*", async (c, next) => {
+    await next();
+    recordLegacyV2Usage(tenantsRoot, {
+      method: c.req.method,
+      path: c.req.path,
+      status: c.res?.status ?? 0,
+      tenant: c.req.query("tenant") ?? null,
+      clientLabel: c.req.header("x-mango-client") ?? null,
+      userAgent: c.req.header("user-agent") ?? null,
+    });
+  });
   const spaDistDir = path.resolve(options.spaDistDir ?? defaultSpaDistDir());
   const spaEnabled =
     options.serveSpa !== false && fs.existsSync(path.join(spaDistDir, "index.html"));
