@@ -143,16 +143,18 @@ function makeConversation(overrides: Partial<BotConversationDto> = {}): BotConve
   };
 }
 
-describe("botUi：UI flag 預設關閉（legacy v2 不受影響）", () => {
-  it("沒有 query 與 storage → false", () => {
-    expect(resolveBotUiEnabled("", null)).toBe(false);
+describe("botUi：Bot UI 預設開啟；?botUi=0 可回退 legacy v2", () => {
+  it("沒有 query 與 storage → 預設 true；storage=0 才 false", () => {
+    expect(resolveBotUiEnabled("", null)).toBe(true);
+    expect(resolveBotUiEnabled("", "0")).toBe(false);
     expect(resolveBotUiEnabled("?x=1", "0")).toBe(false);
   });
 
-  it("?botUi=1 或 storage=1 才開啟；?botUi=0 可覆蓋 storage", () => {
+  it("?botUi=1 / storage=1 開啟；?botUi=0 可覆蓋 storage", () => {
     expect(resolveBotUiEnabled("?botUi=1", null)).toBe(true);
     expect(resolveBotUiEnabled("?foo=1&botUi=true", null)).toBe(true);
     expect(resolveBotUiEnabled("?botUi=0", "1")).toBe(false);
+    expect(resolveBotUiEnabled("?botUi=1", "0")).toBe(true);
     expect(resolveBotUiEnabled("", "1")).toBe(true);
     expect(botUiFlagPreferenceFromSearch("?botUi=1")).toBe("1");
     expect(botUiFlagPreferenceFromSearch("?botUi=0")).toBe("0");

@@ -49,6 +49,8 @@ export interface BotCapabilitiesResponseDto {
   allowed_proposal_kinds: string[] | null;
   advisory_only: boolean | null;
   warnings: string[];
+  /** additive：server A2A 多角色協作是否已啟用（Bot UI 據此避免對未掛載路由發請求）。 */
+  a2a_enabled?: boolean;
   /** additive：flag on 時為 bot+scope 解析的 purposes 模型（含專案 execute/review 覆寫）。 */
   models?: BotPurposeModelsView;
   /** additive：flag on 時為 final route 原始警告（含 code）；UI 只以 code 對照白話提示。 */

@@ -4,7 +4,7 @@
  * 執行：`npx tsx scripts/bot-ui-e2e.ts`
  * - 零污染：mkdtemp 暫存 tenants / registry / config；不讀真實 credentials。
  * - 零 provider：注入 deterministic botChatResponder；providerModelFetcher 一律拒絕。
- * - 驗收：?botUi=1 roster / per-bot conversation / API 對照 / legacy 預設不變 /
+ * - 驗收：Bot UI 預設開啟 / roster / per-bot conversation / API 對照 / ?botUi=0 legacy 回退 /
  *   無 fingerprint、sha、digest、raw kind / 封存與刪除確認 / 舊訊息分頁 / 窄螢幕可讀。
  */
 import fs from "node:fs";
@@ -358,6 +358,10 @@ async function main(): Promise<void> {
     consoleErrors.push(text);
   });
   page.on("pageerror", (error: any) => pageErrors.push(String(error)));
+  const badResponses: string[] = [];
+  page.on("response", (response: any) => {
+    if (response.status() >= 400) badResponses.push(`${response.status()} ${response.url()}`);
+  });
   page.on("request", (request: any) => {
     const url = request.url();
     if (url.includes("/api/bots")) {
@@ -365,8 +369,24 @@ async function main(): Promise<void> {
     }
   });
 
-  // ── K2 / legacy v2 預設不變 ──────────────────────────────────────────────
+  // ── W1：Bot UI 預設開啟 ──────────────────────────────────────────────────
   await page.goto(`${base}/`, { waitUntil: "domcontentloaded" });
+  await page.waitForSelector("#leftRail .bot-roster-item");
+  await page.waitForFunction(
+    (expected) => document.querySelectorAll("#leftRail .bot-roster-item").length === expected,
+    apiBots.length,
+  );
+  assert.equal(await page.locator("#leftRail .rail-title").innerText(), "AI 成員");
+  assert.ok(
+    botRequests.some((request) => request.url.includes("/api/bots?") && request.url.includes(`tenant=${TENANT}`)),
+    "預設 Bot UI 必須 GET /api/bots?tenant=",
+  );
+  await sleep(500);
+  pass("預設進入 Bot UI：per-bot roster + GET /api/bots?tenant=");
+
+  // ── W1：?botUi=0 legacy 回退，維持零 /api/bots ───────────────────────────
+  const legacyBotRequestsStart = botRequests.length;
+  await page.goto(`${base}/?botUi=0`, { waitUntil: "domcontentloaded" });
   await page.waitForSelector("#leftRail .bot-list .bot-row");
   await page.waitForSelector("#harnessRail .right-tabs");
   const legacyTitle = await page.locator("#leftRail .rail-title").innerText();
@@ -374,8 +394,12 @@ async function main(): Promise<void> {
   assert.equal(await page.locator("#harnessRail .bot-roster-card").count(), 0);
   assert.equal(await page.locator("#harnessRail select[aria-label=\"選擇 bot 對話\"]").count(), 0);
   await sleep(300);
-  assert.equal(botRequests.length, 0, "legacy v2 預設不應呼叫 /api/bots");
-  pass("legacy v2 預設不變：AI 團隊 rail + HarnessChatRail，零 /api/bots 請求");
+  assert.equal(
+    botRequests.slice(legacyBotRequestsStart).filter((request) => request.url.includes("/api/bots")).length,
+    0,
+    "?botUi=0 legacy 回退不應呼叫 /api/bots",
+  );
+  pass("?botUi=0 legacy 回退：AI 團隊 rail + HarnessChatRail，零 /api/bots 請求");
 
   // ── ?botUi=1：roster / API 對照 / K5 進階診斷 ────────────────────────────
   await page.goto(`${base}/?botUi=1`, { waitUntil: "domcontentloaded" });
@@ -438,7 +462,9 @@ async function main(): Promise<void> {
   assert.ok(orchCardText.includes("缺什麼"));
   assert.ok(orchCardText.includes("Team"));
   assert.equal(await page.locator("#harnessRail .bot-conv-bar button", { hasText: "新對話" }).isDisabled(), true);
-  pass("roster 顯示模型缺失（orchestrator：不可用 · 尚未設定模型）並停用新對話");
+  await page.waitForSelector('[data-a2a-disabled="true"]');
+  assert.ok((await page.locator('[data-a2a-disabled="true"]').innerText()).includes("多角色協作目前未啟用"));
+  pass("roster 顯示模型缺失（orchestrator：不可用 · 尚未設定模型）並停用新對話；A2A 關閉不發失敗請求");
 
   // 回到 copywriter
   await page.locator('#leftRail [data-bot-id="copywriter"]').click();
@@ -1045,7 +1071,7 @@ async function main(): Promise<void> {
   pass("K1 offline_rules：API 回 responder_mode=offline_rules／responder_configured=false；能力卡與回覆內容一致顯示未呼叫模型");
   await offlineHandle.close();
 
-  assert.deepEqual(consoleErrors, [], `console.error：${consoleErrors.join(" | ")}`);
+  assert.deepEqual(consoleErrors, [], `console.error：${consoleErrors.join(" | ")}；bad=${badResponses.join(" | ")}`);
   assert.deepEqual(pageErrors, [], `pageerror：${pageErrors.join(" | ")}`);
 
   await server.close();

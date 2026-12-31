@@ -16,7 +16,7 @@
 - 2026-12-26 業主定案：未綁定角色可先儲存其他欄位；Team UI 與 API 皆允許，執行時缺 binding 仍 fail closed。
 - 2026-12-26 Setup 手動憑證流程隔離 E2E 完成：`scripts/setup-manual-credentials-e2e.ts`（11 checks）新增／編輯／Team 選單／logout／自訂供應商；`scripts/model-settings-e2e.ts` 維持通過。
 - 2026-12-26 custom bot tombstone／生命週期完成（§12.9）：`core/runtime/bot-tombstone.ts`、registry tombstone loader、delete/rollback/audit、bot API 拒絕修改 deleted、同 slug 重建清除 marker；`tests/bot-tombstone.test.ts`。
-- 2026-12-26 Phase 4 Bot UI 第一／第二切片完成（flag `?botUi=1` 預設關）：per-bot roster、capability/模型來源、per-bot conversation、archived/reopen/delete UI、舊訊息分頁、chat 失敗重對帳；`tests/bot-ui-slice.test.ts` 17 tests；`scripts/bot-ui-e2e.ts` Playwright 11 checks PASS。
+- 2026-12-26 Phase 4 Bot UI 第一／第二切片完成；**2026-12-30 W1 起 Bot UI 預設開啟**（`?botUi=0` 可回退 legacy）：per-bot roster、capability/模型來源、per-bot conversation、archived/reopen/delete UI、舊訊息分頁、chat 失敗重對帳；legacy fallback 維持零 `/api/bots` 請求；相關測試與 `scripts/bot-ui-e2e.ts` 已同步。
 - 2026-12-27 UI 修正：AI 工作區助理模型改讀 workspace-assistant bot store（不再顯示 legacy config 舊值）；Team 角色讀取改由 bot store 投影 `model_binding`（切換後不再顯示「尚未設定模型」）；Team 移除全域模型範本與「讀參考圖時自動切換 VLM」。
 - 2026-12-27 UI/UX 文案清掃：主導覽頁（Home/Team/Target/Workflow/Verify/Assets/Setup/AI 工作區）移除工程師註記、內部代碼、`sha256`／`Gate 1A`／`樂觀鎖`／`mutation`／`fallback`／`VLM` 等字樣；模型過濾改為「只列出多模態模型」；技術細節收進「技術資訊」。
 - 2026-12-27 `bot_proposals` 整合：bot-aware／cutover 路徑核發 proposal 時寫入 durable `bot_proposals`（保留 legacy pending）；新增 `POST /api/bots/:botId/proposals/:proposalId/apply`（execution digest、actor check、CAS/lease/fence、handler 與 replayed apply）；legacy apply 成功後同步 durable row 狀態；新增 Phase 2C durable creation→confirm→apply 測試。

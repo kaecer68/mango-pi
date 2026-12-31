@@ -1,7 +1,7 @@
 /**
  * Phase 4 Orchestrator console：唯讀 A2A task 視圖（GET /api/a2a/tasks）。
  *
- * 只在使用者開啟 bot UI（botUi=1）並選到 orchestrator 時顯示；A2A flag 關閉時 API 回錯，
+ * 只在 Bot UI（預設開啟）並選到 orchestrator 時顯示；A2A flag 關閉時 API 回錯，
  * 這裡只顯示白話錯誤，不顯示內部代碼。
  */
 import { useCallback, useEffect, useState } from "react";
