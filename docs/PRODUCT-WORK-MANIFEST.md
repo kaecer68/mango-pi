@@ -76,7 +76,7 @@
 - 新增 `docs/PROVIDER-ROLE-READINESS-RUNBOOK.md`：包含角色就緒檢查、唯讀 `/models` UAT、授權 tenant 端到端驗收前置與證據要求；最終 UAT 仍需業主指定 tenant／provider／窗口。
 - 新增 `tests/role-readiness.test.ts`：覆蓋 12 位角色狀態（ready／missing_model_binding／credential_missing 或 model_disabled／capability_gap）、報告不含金鑰、mock `/models` live_api 只發 GET 且不呼叫 completion。
 
-### W4 — A2A 多角色協作核心化決策（P1，NOT_STARTED）
+### W4 — A2A 多角色協作核心化決策（P1，DONE）
 
 **現況**：A2A 後端、安全邊界、orchestrator console 已實作，但 `MANGO_A2A=1` 預設關閉，live server 未掛載，尚未實機 UAT。
 
@@ -88,6 +88,10 @@
 **驗收標準**
 - 產品決策紀錄；若啟用，完成 A2A dispatch → 確認 → recipient → waiting_approval／waiting_job → 完成 的實機路徑與安全回歸測試。
 - 若維持選配，manifest 與 README 不再讓人誤以為預設已啟用。
+
+**實作結果（2026-12-30）**
+- 已決策：A2A 多角色協作列為進階／opt-in，不阻塞核心單角色行銷 bot 流程；預設 `MANGO_A2A=1` 關閉、未啟用時 UI 顯示白話停用提示，不發失敗請求。
+- 新增 `docs/A2A-MULTI-BOT-DECISION.md`：決策、啟用前置（tenant/provider 窗口、W3 readiness、安全回歸、loopback／remote opt-in）、實機驗收流程與非目標；不會自行變更 production flag。
 
 ### W5 — 付費素材 job 成本證據（P1，NOT_STARTED）
 
@@ -128,6 +132,6 @@
 | W1 | DONE | PR #35（merge `659a93c`） | `typecheck`／`typecheck:web`／`build` PASS；`bot-ui-slice` 27＋`bot-phase2a-router`＋`bot-phase2c-h1-legacy-dto`＋`a2a-issuance` 共 94 tests PASS；`scripts/bot-ui-e2e.ts` 19 checks PASS（預設 Bot UI、`?botUi=0` legacy 零 `/api/bots`、A2A 關閉不發失敗請求）；CI verify pass 6m16s | Bot UI 預設開啟；`?botUi=0` 回退 legacy；A2A console 依 capabilities `a2a_enabled` 避免未啟用時失敗請求；live UI 重建並重啟（bots 15／roles 12） |
 | W2 | DONE | PR #37 | scope 21＋harness-v2-api 23＋state-machine 5＋bot-ui-slice 27＋harness-rail-frontend 22＋新 `w2-role-stage-task` 1 全數 PASS；bot-phase2a W2 targeted PASS；`typecheck`／`typecheck:web`／`build` PASS；CI 見 PR #37 | 新增 `run_stage_task`／`campaign_stage`；單一關卡 run；conversation 回報；profile／bot projection 更新 |
 | W3 | BLOCKED_OWNER（工具就緒） | PR #38 | `role-readiness` 2 tests PASS；`typecheck`／`typecheck:web`／`build` PASS；CI 見 PR #38 | 角色 readiness CLI＋`/models` 唯讀 UAT 腳本＋runbook；最終真實 provider／授權 tenant UAT 待業主窗口 |
-| W4 | NOT_STARTED | — | — | A2A 核心化決策 |
+| W4 | DONE | PR #39 | 決策文件完成；A2A disabled UI 已由 W1 E2E 覆蓋；現有 A2A 安全／issuance 測試作為前置（CI 見 PR #39） | A2A = 進階／opt-in，不阻塞核心；真實 A2A UAT 待業主窗口 |
 | W5 | NOT_STARTED | — | — | 付費素材成本證據 |
 | W6 | OPTIONAL | — | — | Legacy 退場與文件整理 |
