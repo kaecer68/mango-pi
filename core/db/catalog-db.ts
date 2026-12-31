@@ -2197,6 +2197,396 @@ export class CatalogDb {
     }
   }
 
+  /**
+   * W5：付費 adapter 呼叫前先落盤 started journal；只有 journal 存在才允許呼叫 provider。
+   * 同 owner_attempt_id/purpose/call_index 重複 begin 回 null（fail closed，不重複付費）。
+   */
+  beginAssetJobCall(
+    jobId: string,
+    variantIndex: number,
+    entry: {
+      provider: string;
+      model: string;
+      timestamp?: string;
+      guard?: { status: "generating"; fenceToken: number };
+    },
+  ): string | null {
+    const job = this.getAssetJob(jobId);
+    if (!job) throw new Error(`找不到 asset job id=${jobId}`);
+    const attribution = resolveAssetJobCallAttribution(job);
+    const actorType = attribution.actorType;
+    if (
+      (actorType === "bot" || actorType === "orchestrator") &&
+      (!attribution.botId || !attribution.roleExecutionContextDigest || !attribution.policyDigest)
+    ) {
+      throw new Error(`asset job call actor=${actorType} 缺少必要 bot/digest 欄位`);
+    }
+    if (actorType !== "bot" && actorType !== "orchestrator" && attribution.botId) {
+      throw new Error(`asset job call actor=${actorType} 不得填 bot_id`);
+    }
+    if (
+      entry.guard &&
+      (job.status !== entry.guard.status || (job.fence_token ?? 0) !== entry.guard.fenceToken)
+    ) {
+      return null;
+    }
+    const now = entry.timestamp ?? new Date().toISOString();
+    const journalId = `jrn_${crypto.randomUUID()}`;
+    const callIndex = variantIndex;
+    const ownerAttemptId = job.attempt_id ?? "attempt-default";
+    const providerIdempotencyKey = crypto
+      .createHash("sha256")
+      .update(`${job.tenant_id}|asset_job|${job.id}|${job.id}:${variantIndex}`)
+      .digest("hex");
+    const resolvedModelDigest = job.resolved_model_digest ?? null;
+    const projectConfigDigest = job.project_config_digest ?? null;
+    const sourceScopeJson = job.source_scope ? JSON.stringify(job.source_scope) : null;
+    const writeTargetJson = job.write_target ? JSON.stringify(job.write_target) : null;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const existing = this.db
+        .prepare(
+          `SELECT journal_id FROM bot_call_journal
+           WHERE owner_type = 'asset_job' AND owner_id = ? AND owner_attempt_id = ?
+             AND purpose = ? AND call_index = ?`,
+        )
+        .get(job.id, ownerAttemptId, attribution.purpose, callIndex) as
+        | { journal_id?: string }
+        | undefined;
+      if (existing) {
+        this.db.exec("ROLLBACK");
+        return null;
+      }
+      this.db
+        .prepare(
+          `INSERT INTO bot_call_journal (
+            journal_id, tenant_id, owner_type, owner_id, owner_attempt_id, purpose, call_index,
+            actor_type, actor_id, bot_id, effective_bot_digest, resolved_model_digest,
+            project_config_digest, role_execution_context_digest, policy_digest, route_fingerprint,
+            source_scope_json, write_target_json, task_id, proposal_id, conversation_id,
+            request_id, asset_job_id, provider, model, thinking, max_tokens, model_source,
+            fence_token, status, input_tokens, cached_tokens, output_tokens, media_units,
+            estimated_usd, cost_unknown, provider_idempotency_key, error_code, started_at, finished_at
+          ) VALUES (?, ?, 'asset_job', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, 'started', NULL, NULL, NULL, NULL, NULL, 1, ?, NULL, ?, NULL)`,
+        )
+        .run(
+          journalId,
+          job.tenant_id,
+          job.id,
+          ownerAttemptId,
+          attribution.purpose,
+          callIndex,
+          attribution.actorType,
+          attribution.actorId,
+          attribution.botId,
+          attribution.effectiveBotDigest,
+          resolvedModelDigest,
+          projectConfigDigest,
+          attribution.roleExecutionContextDigest,
+          attribution.policyDigest,
+          job.route_fingerprint ?? null,
+          sourceScopeJson,
+          writeTargetJson,
+          job.a2a_task_id ?? null,
+          job.proposal_id ?? null,
+          job.conversation_id ?? null,
+          job.id,
+          job.id,
+          entry.provider,
+          entry.model,
+          attribution.modelSource,
+          job.fence_token ?? 0,
+          providerIdempotencyKey,
+          now,
+        );
+      this.db.exec("COMMIT");
+      return journalId;
+    } catch (error) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // 交易已回滾
+      }
+      if (/UNIQUE constraint failed/i.test(error instanceof Error ? error.message : String(error))) {
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  /** W5：adapter 完成後把 started journal 補成 finished，並寫齊 usage/ledger/job 成本欄位。 */
+  finishAssetJobCall(
+    journalId: string,
+    jobId: string,
+    variantIndex: number,
+    entry: {
+      provider: string;
+      model: string;
+      mediaUnits?: number;
+      estimatedUsd?: number | null;
+      costKnown?: boolean;
+      timestamp?: string;
+      guard?: { status: "generating"; fenceToken: number };
+    },
+    patch: Record<string, unknown> = {},
+  ): boolean {
+    const job = this.getAssetJob(jobId);
+    if (!job) throw new Error(`找不到 asset job id=${jobId}`);
+    const attribution = resolveAssetJobCallAttribution(job);
+    const now = entry.timestamp ?? new Date().toISOString();
+    const costKnown =
+      entry.costKnown !== false &&
+      typeof entry.estimatedUsd === "number" &&
+      Number.isFinite(entry.estimatedUsd);
+    const knownCost = costKnown ? Math.max(0, entry.estimatedUsd ?? 0) : 0;
+    const mediaUnits =
+      typeof entry.mediaUnits === "number" && Number.isFinite(entry.mediaUnits)
+        ? Math.max(0, entry.mediaUnits)
+        : 0;
+    const ownerAttemptId = job.attempt_id ?? "attempt-default";
+    const resolvedModelDigest = job.resolved_model_digest ?? null;
+    const projectConfigDigest = job.project_config_digest ?? null;
+    const usageEntry: UsageLedgerEntryInput = {
+      timestamp: now,
+      campaign_id: job.campaign_id,
+      task_id: job.id,
+      role_id: attribution.roleId,
+      provider: entry.provider,
+      model: entry.model,
+      input_tokens: 0,
+      cached_tokens: 0,
+      output_tokens: 0,
+      media_units: mediaUnits,
+      estimated_usd: costKnown ? knownCost : null,
+      cost_unknown: !costKnown,
+      actor_type: attribution.actorType,
+      actor_id: attribution.actorId,
+      bot_id: attribution.botId,
+      bot_revision: attribution.botRevision,
+      effective_bot_digest: attribution.effectiveBotDigest,
+      resolved_model_digest: resolvedModelDigest,
+      project_config_digest: projectConfigDigest,
+      role_execution_context_digest: attribution.roleExecutionContextDigest,
+      policy_digest: attribution.policyDigest,
+      purpose: attribution.purpose,
+      model_source: attribution.modelSource,
+      conversation_id: job.conversation_id ?? null,
+      proposal_id: job.proposal_id ?? null,
+      a2a_task_id: job.a2a_task_id ?? null,
+      attempt_id: job.attempt_id ?? null,
+      call_index: variantIndex,
+      journal_id: journalId,
+    };
+    this.assertUsageActorInvariant(usageEntry);
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const journal = this.db
+        .prepare(
+          `SELECT * FROM bot_call_journal
+           WHERE journal_id = ? AND owner_type = 'asset_job' AND owner_id = ?
+             AND owner_attempt_id = ? AND purpose = ? AND call_index = ?
+             AND status = 'started'`,
+        )
+        .get(journalId, job.id, ownerAttemptId, attribution.purpose, variantIndex) as
+        | Record<string, unknown>
+        | undefined;
+      if (!journal) {
+        this.db.exec("ROLLBACK");
+        return false;
+      }
+      const exists = this.db
+        .prepare("SELECT 1 AS ok FROM asset_job_usage WHERE job_id = ? AND variant_index = ?")
+        .get(jobId, variantIndex) as { ok?: number } | undefined;
+      if (exists) {
+        this.db.exec("ROLLBACK");
+        return false;
+      }
+      this.db
+        .prepare(
+          `INSERT INTO asset_job_usage (job_id, variant_index, provider, model, media_units, estimated_usd, cost_known, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          jobId,
+          variantIndex,
+          entry.provider,
+          entry.model,
+          mediaUnits,
+          costKnown ? knownCost : null,
+          costKnown ? 1 : 0,
+          now,
+        );
+      const info = this.db
+        .prepare(
+          `UPDATE bot_call_journal
+           SET status = 'finished', input_tokens = 0, cached_tokens = 0, output_tokens = 0,
+               media_units = ?, estimated_usd = ?, cost_unknown = ?, error_code = NULL, finished_at = ?
+           WHERE journal_id = ? AND status = 'started'`,
+        )
+        .run(
+          mediaUnits,
+          costKnown ? knownCost : null,
+          costKnown ? 0 : 1,
+          now,
+          journalId,
+        );
+      if (Number(info.changes) === 0) {
+        this.db.exec("ROLLBACK");
+        return false;
+      }
+      const usageId = this.recordUsage(usageEntry);
+      this.db
+        .prepare("UPDATE bot_call_journal SET usage_ledger_id = ? WHERE journal_id = ?")
+        .run(usageId, journalId);
+      const currentJob = this.db
+        .prepare("SELECT status, COALESCE(fence_token, 0) AS fence_token FROM asset_jobs WHERE id = ?")
+        .get(jobId) as { status?: string; fence_token?: number } | undefined;
+      const guardSatisfied =
+        !entry.guard ||
+        (currentJob?.status === entry.guard.status &&
+          Number(currentJob?.fence_token) === entry.guard.fenceToken);
+      const extra = buildAssetJobUpdate(guardSatisfied ? patch : {}, now);
+      this.db
+        .prepare(
+          `UPDATE asset_jobs SET usage_recorded = 1,
+             actual_cost_usd = actual_cost_usd + ?,
+             actual_cost_unknown = CASE WHEN ? = 1 OR actual_cost_unknown = 1 THEN 1 ELSE 0 END,
+             media_units = media_units + ?${extra.assignments.length ? `, ${extra.assignments.join(", ")}` : ""}
+           WHERE id = ?`,
+        )
+        .run(knownCost, costKnown ? 0 : 1, mediaUnits, ...extra.values, jobId);
+      this.db.exec("COMMIT");
+      return true;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  /** W5：adapter 已在呼叫後失敗／中斷時，將 started journal 標 unknown 並寫未知成本 usage。 */
+  markAssetJobCallUnknown(
+    journalId: string,
+    params: { errorCode?: string | null; timestamp?: string } = {},
+  ): boolean {
+    const now = params.timestamp ?? new Date().toISOString();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const journal = this.db
+        .prepare(
+          `SELECT * FROM bot_call_journal
+           WHERE journal_id = ? AND owner_type = 'asset_job' AND status = 'started'`,
+        )
+        .get(journalId) as Record<string, unknown> | undefined;
+      if (!journal) {
+        this.db.exec("ROLLBACK");
+        return false;
+      }
+      const jobId = String(journal.owner_id ?? "");
+      const job = this.getAssetJob(jobId);
+      if (!job) {
+        this.db.exec("ROLLBACK");
+        return false;
+      }
+      const attribution = resolveAssetJobCallAttribution(job);
+      const usageEntry: UsageLedgerEntryInput = {
+        timestamp: now,
+        campaign_id: job.campaign_id,
+        task_id: job.id,
+        role_id: attribution.roleId,
+        provider: String(journal.provider ?? "unknown"),
+        model: String(journal.model ?? "unknown"),
+        input_tokens: 0,
+        cached_tokens: 0,
+        output_tokens: 0,
+        media_units: 0,
+        estimated_usd: null,
+        cost_unknown: true,
+        actor_type: attribution.actorType,
+        actor_id: attribution.actorId,
+        bot_id: attribution.botId,
+        bot_revision: attribution.botRevision,
+        effective_bot_digest: attribution.effectiveBotDigest,
+        resolved_model_digest: job.resolved_model_digest ?? null,
+        project_config_digest: job.project_config_digest ?? null,
+        role_execution_context_digest: attribution.roleExecutionContextDigest,
+        policy_digest: attribution.policyDigest,
+        purpose: attribution.purpose,
+        model_source: attribution.modelSource,
+        conversation_id: job.conversation_id ?? null,
+        proposal_id: job.proposal_id ?? null,
+        a2a_task_id: job.a2a_task_id ?? null,
+        attempt_id: job.attempt_id ?? null,
+        call_index: typeof journal.call_index === "number" ? journal.call_index : 0,
+        journal_id: journalId,
+      };
+      this.assertUsageActorInvariant(usageEntry);
+      const info = this.db
+        .prepare(
+          `UPDATE bot_call_journal
+           SET status = 'unknown', input_tokens = 0, cached_tokens = 0, output_tokens = 0,
+               media_units = 0, estimated_usd = NULL, cost_unknown = 1,
+               error_code = ?, finished_at = ?
+           WHERE journal_id = ? AND status = 'started'`,
+        )
+        .run(params.errorCode ?? null, now, journalId);
+      if (Number(info.changes) === 0) {
+        this.db.exec("ROLLBACK");
+        return false;
+      }
+      const usageId = this.recordUsage(usageEntry);
+      this.db
+        .prepare("UPDATE bot_call_journal SET usage_ledger_id = ? WHERE journal_id = ?")
+        .run(usageId, journalId);
+      this.db
+        .prepare(
+          `UPDATE asset_jobs
+           SET usage_recorded = 1, actual_cost_unknown = 1
+           WHERE id = ?`,
+        )
+        .run(jobId);
+      this.db.exec("COMMIT");
+      return true;
+    } catch (error) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // 交易已回滾
+      }
+      throw error;
+    }
+  }
+
+  /** W5：crash／reconcile 時將指定 job（或全部）仍停在 started 的 asset journal 標為未知成本。 */
+  reconcileAssetJobCallJournals(params: { jobId?: string; now?: string } = {}): number {
+    const rows = params.jobId
+      ? (this.db
+          .prepare(
+            `SELECT journal_id FROM bot_call_journal
+             WHERE owner_type = 'asset_job' AND owner_id = ? AND status = 'started'`,
+          )
+          .all(params.jobId) as Array<{ journal_id?: unknown }>)
+      : (this.db
+          .prepare(
+            `SELECT journal_id FROM bot_call_journal
+             WHERE owner_type = 'asset_job' AND status = 'started'`,
+          )
+          .all() as Array<{ journal_id?: unknown }>);
+    let changed = 0;
+    for (const row of rows) {
+      if (
+        typeof row.journal_id === "string" &&
+        row.journal_id &&
+        this.markAssetJobCallUnknown(row.journal_id, {
+          errorCode: "ASSET_JOB_CALL_INTERRUPTED",
+          timestamp: params.now,
+        })
+      ) {
+        changed += 1;
+      }
+    }
+    return changed;
+  }
+
   recordAssetJobUsage(
     jobId: string,
     entry: {

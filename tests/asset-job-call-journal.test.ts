@@ -446,3 +446,97 @@ describe("recordAssetJobCall：fail closed 與交易原子性", () => {
     expect(after.actual_cost_usd).toBeCloseTo(0.02);
   });
 });
+
+
+describe("W5：付費呼叫 started → finished／unknown 的可對帳 journal", () => {
+  it("begin 先寫 started（無 usage），finish 才補 finished＋usage＋job 成本；同 call 不可重複 begin", () => {
+    const { db } = setup();
+    const job = createJob(db, { id: "job-w5-lifecycle", idempotencyKey: "idem-w5-lifecycle" });
+    const journalId = db.beginAssetJobCall(job.id, 0, {
+      provider: "image-test",
+      model: "image-model",
+    });
+    expect(journalId).toBeTruthy();
+    let journal = rawRows(db, "bot_call_journal")[0]!;
+    expect(journal.status).toBe("started");
+    expect(journal.finished_at).toBeNull();
+    expect(Number(journal.cost_unknown)).toBe(1);
+    expect(rawRows(db, "asset_job_usage")).toHaveLength(0);
+    expect(rawRows(db, "usage_ledger")).toHaveLength(0);
+    expect(db.getAssetJob(job.id)!.usage_recorded).toBe(false);
+
+    expect(
+      db.beginAssetJobCall(job.id, 0, { provider: "image-test", model: "image-model" }),
+    ).toBeNull();
+    expect(rawRows(db, "bot_call_journal")).toHaveLength(1);
+
+    const finished = db.finishAssetJobCall(journalId!, job.id, 0, {
+      provider: "image-test",
+      model: "image-model",
+      mediaUnits: 2,
+      estimatedUsd: 0.04,
+      costKnown: true,
+    });
+    expect(finished).toBe(true);
+    journal = rawRows(db, "bot_call_journal")[0]!;
+    expect(journal.status).toBe("finished");
+    expect(journal.started_at).toBeTruthy();
+    expect(journal.finished_at).toBeTruthy();
+    expect(Number(journal.estimated_usd)).toBeCloseTo(0.04);
+    expect(Number(journal.cost_unknown)).toBe(0);
+    expect(rawRows(db, "asset_job_usage")).toHaveLength(1);
+    expect(rawRows(db, "usage_ledger")).toHaveLength(1);
+    const after = db.getAssetJob(job.id)!;
+    expect(after.actual_cost_unknown).toBe(false);
+    expect(after.actual_cost_usd).toBeCloseTo(0.04);
+    expect(after.media_units).toBe(2);
+  });
+
+  it("adapter 失敗標 unknown；crash 留下的 started 由 reconcile 標 unknown 並寫未知成本，不假裝 0", () => {
+    const { db } = setup();
+    const failedJob = createJob(db, { id: "job-w5-failed", idempotencyKey: "idem-w5-failed" });
+    const failedJournal = db.beginAssetJobCall(failedJob.id, 0, {
+      provider: "image-test",
+      model: "image-model",
+    });
+    expect(
+      db.markAssetJobCallUnknown(failedJournal!, { errorCode: "ADAPTER_ERROR" }),
+    ).toBe(true);
+    const failedPhase = rawRows(db, "bot_call_journal").find(
+      (row) => row.journal_id === failedJournal,
+    )!;
+    expect(failedPhase.status).toBe("unknown");
+    expect(Number(failedPhase.cost_unknown)).toBe(1);
+    expect(failedPhase.estimated_usd).toBeNull();
+    expect(failedPhase.error_code).toBe("ADAPTER_ERROR");
+    const failedUsage = rawRows(db, "usage_ledger").find(
+      (row) => row.task_id === failedJob.id,
+    )!;
+    expect(failedUsage.estimated_usd).toBeNull();
+    expect(Number(failedUsage.cost_unknown)).toBe(1);
+    expect(db.getAssetJob(failedJob.id)!.actual_cost_unknown).toBe(true);
+    expect(db.getAssetJob(failedJob.id)!.actual_cost_usd).toBe(0);
+
+    const crashJob = createJob(db, { id: "job-w5-crash", idempotencyKey: "idem-w5-crash" });
+    db.transitionAssetJob(crashJob.id, ["planned"], "generating", {});
+    const crashJournal = db.beginAssetJobCall(crashJob.id, 0, {
+      provider: "image-test",
+      model: "image-model",
+    });
+    expect(crashJournal).toBeTruthy();
+    const changed = db.reconcileAssetJobCallJournals({ jobId: crashJob.id });
+    expect(changed).toBe(1);
+    const crashPhase = rawRows(db, "bot_call_journal").find(
+      (row) => row.journal_id === crashJournal,
+    )!;
+    expect(crashPhase.status).toBe("unknown");
+    expect(crashPhase.error_code).toBe("ASSET_JOB_CALL_INTERRUPTED");
+    expect(Number(crashPhase.cost_unknown)).toBe(1);
+    expect(db.getAssetJob(crashJob.id)!.actual_cost_unknown).toBe(true);
+    expect(
+      rawRows(db, "usage_ledger").filter(
+        (row) => row.task_id === crashJob.id && Number(row.cost_unknown) === 1,
+      ),
+    ).toHaveLength(1);
+  });
+});

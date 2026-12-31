@@ -817,8 +817,18 @@ describe("Stage 4A：驗收修正（route binding / 原子 commit / 部分失敗
     expect(saved.usage_recorded).toBe(true);
     expect(saved.actual_cost_unknown).toBe(true); // ADAPTER_ERROR 可能已扣費
     const usage = f.db.summarizeUsage().entries.filter((e) => e.task_id === partialJob.id);
-    expect(usage).toHaveLength(1);
-    expect(usage[0]!.estimated_usd).toBeCloseTo(0.02);
+    expect(usage).toHaveLength(2);
+    const known = usage.find((e) => e.estimated_usd !== null)!;
+    const unknown = usage.find((e) => e.estimated_usd === null)!;
+    expect(known.estimated_usd).toBeCloseTo(0.02);
+    expect(usage.find((e) => e.cost_unknown === true)).toBeTruthy();
+    expect(unknown.cost_unknown).toBe(true);
+    const callJournals = f.db.db
+      .prepare("SELECT status, call_index, cost_unknown FROM bot_call_journal WHERE owner_type = 'asset_job' AND owner_id = ? ORDER BY call_index")
+      .all(partialJob.id) as Array<Record<string, unknown>>;
+    expect(callJournals.map((row) => row.status)).toEqual(["finished", "unknown"]);
+    expect(Number(callJournals[0]!.cost_unknown)).toBe(0);
+    expect(Number(callJournals[1]!.cost_unknown)).toBe(1);
     expect(f.db.listAssetVersions(f.asset.id)).toHaveLength(1);
 
     const unknownAdapter = new TestAdapter();
@@ -1074,5 +1084,57 @@ describe("Stage 4A：asset job 與 A2A waiting_job 關聯（內部單元層；pr
     expect(task?.status).toBe("failed");
     expect(task?.error_code).toBe("JOB_CANCELLED");
     expect(task?.pending_job_id).toBeNull();
+  });
+});
+
+
+describe("Stage 4A：W5 付費呼叫崩潰對帳", () => {
+  it("generating 只有 started journal 無 staging → reconcile failed 並把 journal 標 unknown 成本，不重複呼叫 adapter", () => {
+    const f = makeFixture();
+    const adapter = new TestAdapter();
+    const job = createAssetGenerationJob({
+      db: f.db,
+      tenantDir: f.tenantDir,
+      assetId: f.asset.id,
+      operation: "regenerate",
+      idempotencyKey: "w5-crash-reconcile",
+      routeBinding: ROUTE,
+      adapter,
+      prompt: "crash reconcile",
+      width: 512,
+      height: 512,
+      costLimitUsd: 0.05,
+    }).job;
+    f.db.transitionAssetJob(job.id, ["planned"], "generating", { attempt_id: "att_crash" });
+    const journalId = f.db.beginAssetJobCall(job.id, 0, {
+      provider: "image-test",
+      model: "image-model",
+    });
+    expect(journalId).toBeTruthy();
+    expect(
+      f.db.db
+        .prepare("SELECT status FROM bot_call_journal WHERE journal_id = ?")
+        .get(journalId!) as { status?: string },
+    ).toMatchObject({ status: "started" });
+
+    const rec = reconcileAssetJob(f.db, job.id, f.tenantDir);
+    expect(rec.status).toBe("failed");
+    expect(rec.error_code).toBe("ORPHAN_RECONCILED");
+    expect(rec.actual_cost_unknown).toBe(true);
+    const journal = f.db.db
+      .prepare("SELECT status, cost_unknown, error_code, estimated_usd FROM bot_call_journal WHERE journal_id = ?")
+      .get(journalId!) as Record<string, unknown>;
+    expect(journal.status).toBe("unknown");
+    expect(Number(journal.cost_unknown)).toBe(1);
+    expect(journal.error_code).toBe("ASSET_JOB_CALL_INTERRUPTED");
+    expect(journal.estimated_usd).toBeNull();
+    const usage = f.db.db
+      .prepare("SELECT estimated_usd, cost_unknown, journal_id FROM usage_ledger WHERE task_id = ?")
+      .all(job.id) as Array<Record<string, unknown>>;
+    expect(usage).toHaveLength(1);
+    expect(usage[0]!.estimated_usd).toBeNull();
+    expect(Number(usage[0]!.cost_unknown)).toBe(1);
+    expect(usage[0]!.journal_id).toBe(journalId);
+    expect(adapter.calls).toBe(0);
   });
 });
