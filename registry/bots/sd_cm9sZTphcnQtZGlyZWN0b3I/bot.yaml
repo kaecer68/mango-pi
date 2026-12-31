@@ -1,6 +1,6 @@
 # derived read-only bot projection — 由舊 role profile 衍生（Phase 1 pre-cutover）；請勿手動編輯。
 schema_version: 1
-bot_revision: 1
+bot_revision: 2
 id: role:art-director
 kind: role
 display_name: 美術設計
@@ -21,6 +21,7 @@ capabilities:
     - inspect_asset
     - compare_asset
     - analyze_visual
+    - read_campaign_context
   proposal_kinds:
     - revise_asset
     - regenerate_asset

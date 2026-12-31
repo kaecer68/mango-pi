@@ -14,7 +14,8 @@ modules:
   - existing-proposals
   - harness-context
 skills: []
-tools: []
+tools:
+  - read_campaign_context
 proposal_kinds:
   - backfill_market_gap
   - backfill_pain_stakes

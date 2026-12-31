@@ -419,4 +419,85 @@ describe("Stage 2：v2 API route 整合與 legacy guard", () => {
     expect(res.status).toBe(409);
     expect((await json(res)).code).toBe("LEGACY_PROPOSAL_NOT_ISSUED");
   });
+
+  it("W2 read_campaign_context：只讀 scope 內 artifacts/drafts，解析 JSON、截斷與拒絕 traversal", async () => {
+    const temp = makeTempTenantsCopy();
+    cleanups.push(temp.cleanup);
+    const campaignDir = path.join(
+      temp.tenantsRoot,
+      "demo-tenant",
+      "campaigns",
+      "nordic-roast",
+      "camp-read",
+    );
+    fs.mkdirSync(path.join(campaignDir, "artifacts"), { recursive: true });
+    fs.mkdirSync(path.join(campaignDir, "drafts"), { recursive: true });
+    fs.writeFileSync(
+      path.join(campaignDir, "artifacts", "02a_macro_market.json"),
+      JSON.stringify({ summary: "北歐市場摘要", mental_gap: ["少見冷萃禮盒"] }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(campaignDir, "drafts", "copy_threads_01.md"),
+      "文案草稿內文\n",
+      "utf8",
+    );
+    const route = {
+      tools: ["read_campaign_context"],
+      source_scope: {
+        tenantId: "demo-tenant",
+        brandId: "nordic-roast",
+        campaignId: "camp-read",
+      },
+    } as any;
+    const artifact = await executeAssistantTool({
+      route,
+      tool: "read_campaign_context",
+      args: { path: "artifacts/02a_macro_market.json" },
+      tenantsRoot: temp.tenantsRoot,
+    });
+    expect(artifact.result.path).toBe("artifacts/02a_macro_market.json");
+    expect(artifact.result.json).toMatchObject({ summary: "北歐市場摘要" });
+    const draft = await executeAssistantTool({
+      route,
+      tool: "read_campaign_context",
+      args: { path: "drafts/copy_threads_01.md" },
+      tenantsRoot: temp.tenantsRoot,
+    });
+    expect(draft.result.content).toContain("文案草稿內文");
+    expect(draft.result.truncated).toBe(false);
+
+    await expect(
+      executeAssistantTool({
+        route,
+        tool: "read_campaign_context",
+        args: { path: "../campaign_read/campaign_state.json" },
+        tenantsRoot: temp.tenantsRoot,
+      }),
+    ).rejects.toBeInstanceOf(AssistantToolError);
+    await expect(
+      executeAssistantTool({
+        route,
+        tool: "read_campaign_context",
+        args: { path: "campaign_state.json" },
+        tenantsRoot: temp.tenantsRoot,
+      }),
+    ).rejects.toBeInstanceOf(AssistantToolError);
+    await expect(
+      executeAssistantTool({
+        route: { ...route, source_scope: { tenantId: "demo-tenant" } },
+        tool: "read_campaign_context",
+        args: { path: "artifacts/02a_macro_market.json" },
+        tenantsRoot: temp.tenantsRoot,
+      }),
+    ).rejects.toMatchObject({ code: "CAMPAIGN_SCOPE_REQUIRED" });
+    await expect(
+      executeAssistantTool({
+        route: { ...route, tools: [] },
+        tool: "read_campaign_context",
+        args: { path: "artifacts/02a_macro_market.json" },
+        tenantsRoot: temp.tenantsRoot,
+      }),
+    ).rejects.toMatchObject({ code: "TOOL_NOT_ALLOWED" });
+  });
 });

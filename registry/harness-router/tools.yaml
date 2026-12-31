@@ -56,3 +56,20 @@ tools:
           type: string
       required: [asset_id, question]
       additionalProperties: false
+  - id: read_campaign_context
+    name: 讀取專案內容
+    description: 讀取目前專案 scope 內允許的 artifacts 或 drafts（唯讀、大小受限）。
+    read_only: true
+    effects: none
+    handler: campaign.read_context
+    requires_confirmation: false
+    scope_requirements:
+      - page:verify
+      - page:campaign
+    input_schema:
+      type: object
+      properties:
+        path:
+          type: string
+      required: [path]
+      additionalProperties: false

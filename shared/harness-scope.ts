@@ -84,6 +84,7 @@ export const HARNESS_TOOL_IDS = [
   "inspect_asset",
   "compare_asset",
   "analyze_visual",
+  "read_campaign_context",
 ] as const;
 
 export type HarnessToolId = (typeof HARNESS_TOOL_IDS)[number];
@@ -385,6 +386,9 @@ export function resolveAllowedTools(input: {
   assetResolved?: boolean;
   writeTargetResolved?: boolean;
 }): HarnessToolId[] {
+  if ((input.page === "verify" || input.page === "campaign") && input.roleId) {
+    return ["read_campaign_context"];
+  }
   if (input.page !== "assets" || !input.assetResolved) return [];
   const tools: HarnessToolId[] = ["inspect_asset", "compare_asset"];
   if (input.roleId === "art-director" || input.roleId === "reviewers/vlm-visual-qa") {
