@@ -70,6 +70,12 @@
 - hashes／tokens 不出現於 UI 或測試輸出。
 - 端到端驗收有 run／proposal／artifact／截圖與結果紀錄（由業主窗口執行）。
 
+**實作結果（2026-12-30，工具就緒；最終 UAT 待業主窗口）**
+- 新增 `scripts/role-readiness.ts`：列出 12 位正式角色的 bot 可用性、明確 model binding、provider 憑證（只輸出布林值）、模型啟用狀態、vision 必要／可選缺口與下一步；只讀手動 credential store（env={}），不輸出金鑰；退出碼區分 all ready／has blocked／檢查失敗。
+- 新增 `scripts/provider-models-readonly.ts`：僅以 GET `/models` 做唯讀 provider 檢查（不呼叫 completion），只從手動 credential store 讀憑證；輸出 provider 的 `refresh_mode`、`credential_ready`、模型數量與安全欄位；不輸出 snapshot 或金鑰。
+- 新增 `docs/PROVIDER-ROLE-READINESS-RUNBOOK.md`：包含角色就緒檢查、唯讀 `/models` UAT、授權 tenant 端到端驗收前置與證據要求；最終 UAT 仍需業主指定 tenant／provider／窗口。
+- 新增 `tests/role-readiness.test.ts`：覆蓋 12 位角色狀態（ready／missing_model_binding／credential_missing 或 model_disabled／capability_gap）、報告不含金鑰、mock `/models` live_api 只發 GET 且不呼叫 completion。
+
 ### W4 — A2A 多角色協作核心化決策（P1，NOT_STARTED）
 
 **現況**：A2A 後端、安全邊界、orchestrator console 已實作，但 `MANGO_A2A=1` 預設關閉，live server 未掛載，尚未實機 UAT。
@@ -121,7 +127,7 @@
 |---|---|---|---|---|
 | W1 | DONE | PR #35（merge `659a93c`） | `typecheck`／`typecheck:web`／`build` PASS；`bot-ui-slice` 27＋`bot-phase2a-router`＋`bot-phase2c-h1-legacy-dto`＋`a2a-issuance` 共 94 tests PASS；`scripts/bot-ui-e2e.ts` 19 checks PASS（預設 Bot UI、`?botUi=0` legacy 零 `/api/bots`、A2A 關閉不發失敗請求）；CI verify pass 6m16s | Bot UI 預設開啟；`?botUi=0` 回退 legacy；A2A console 依 capabilities `a2a_enabled` 避免未啟用時失敗請求；live UI 重建並重啟（bots 15／roles 12） |
 | W2 | DONE | PR #37 | scope 21＋harness-v2-api 23＋state-machine 5＋bot-ui-slice 27＋harness-rail-frontend 22＋新 `w2-role-stage-task` 1 全數 PASS；bot-phase2a W2 targeted PASS；`typecheck`／`typecheck:web`／`build` PASS；CI 見 PR #37 | 新增 `run_stage_task`／`campaign_stage`；單一關卡 run；conversation 回報；profile／bot projection 更新 |
-| W3 | BLOCKED_OWNER | — | — | 真實 provider／角色就緒 |
+| W3 | BLOCKED_OWNER（工具就緒） | PR #38 | `role-readiness` 2 tests PASS；`typecheck`／`typecheck:web`／`build` PASS；CI 見 PR #38 | 角色 readiness CLI＋`/models` 唯讀 UAT 腳本＋runbook；最終真實 provider／授權 tenant UAT 待業主窗口 |
 | W4 | NOT_STARTED | — | — | A2A 核心化決策 |
 | W5 | NOT_STARTED | — | — | 付費素材成本證據 |
 | W6 | OPTIONAL | — | — | Legacy 退場與文件整理 |
