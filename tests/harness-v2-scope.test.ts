@@ -381,6 +381,7 @@ describe("shared/harness-scope：W2 角色 bot 執行自己的關卡", () => {
         facts({ stage: { id: stageId, role: roleId } }),
       );
       expect(collab.allowedProposalKinds).toContain("run_stage_task");
+      expect(collab.allowedTools).toContain("read_campaign_context");
 
       const intel = resolveHarnessScope(
         {

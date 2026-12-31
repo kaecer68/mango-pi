@@ -54,6 +54,7 @@
 - 確認 preview 檢查關卡狀態（已完成／等待人工核准不可重跑）；apply 重驗 scope 與 role-stage 後，只以 `RunManager` 啟動指定單一關卡 run，不自動推進下游；`CampaignEngine.runStage` 再驗上游關卡 approved/skipped、pipeline stageDef.role 與目前狀態。
 - run 成功／失敗後，若為 durable proposal 且有 open conversation，追加 assistant 摘要與產出檔名；legacy 無 durable row 路徑仍可啟動 run。UI 顯示「執行目前關卡任務」白話標籤與目標。
 - 更新 `content-collab` profile、registry bot projection 與相關能力表；新增 scope／engine／API／完整對話→確認→run 整合測試。
+- W2 延伸（PR #43）：新增 `read_campaign_context` 唯讀工具，角色 bot 在 Verify／專案關卡頁可讀取同 campaign scope 的 `artifacts/`（JSON）與 `drafts/`（md/txt），限制檔名／路徑 traversal／大小（2MB 上限、12k 截斷）；不提供 mutation；已更新 content-collab profile、bot projection 與 Bot UI 白話工具標籤。
 
 ### W3 — 真實 Provider／角色就緒驗收（P0，BLOCKED_OWNER）
 
@@ -143,7 +144,7 @@
 | 工作 | 狀態 | PR／commit | 驗證證據 | 備註 |
 |---|---|---|---|---|
 | W1 | DONE | PR #35（merge `659a93c`） | `typecheck`／`typecheck:web`／`build` PASS；`bot-ui-slice` 27＋`bot-phase2a-router`＋`bot-phase2c-h1-legacy-dto`＋`a2a-issuance` 共 94 tests PASS；`scripts/bot-ui-e2e.ts` 19 checks PASS（預設 Bot UI、`?botUi=0` legacy 零 `/api/bots`、A2A 關閉不發失敗請求）；CI verify pass 6m16s | Bot UI 預設開啟；`?botUi=0` 回退 legacy；A2A console 依 capabilities `a2a_enabled` 避免未啟用時失敗請求；live UI 重建並重啟（bots 15／roles 12） |
-| W2 | DONE | PR #37 | scope 21＋harness-v2-api 23＋state-machine 5＋bot-ui-slice 27＋harness-rail-frontend 22＋新 `w2-role-stage-task` 1 全數 PASS；bot-phase2a W2 targeted PASS；`typecheck`／`typecheck:web`／`build` PASS；CI 見 PR #37 | 新增 `run_stage_task`／`campaign_stage`；單一關卡 run；conversation 回報；profile／bot projection 更新 |
+| W2 | DONE | PR #37、#43 | PR #37：scope／engine／API／conversation／完整 run 測試 PASS；PR #43：`read_campaign_context` 測試（success／traversal／scope／tool not allowed）＋scope/router tests PASS；`typecheck`／`typecheck:web`／`build` PASS；CI 見 PR | 新增 `run_stage_task`／`campaign_stage` 與單一關卡 run；conversation 回報；`read_campaign_context` 唯讀 artifacts／drafts 工具；profile／bot projection／UI 更新 |
 | W3 | BLOCKED_OWNER（工具就緒） | PR #38 | `role-readiness` 2 tests PASS；`typecheck`／`typecheck:web`／`build` PASS；CI 見 PR #38 | 角色 readiness CLI＋`/models` 唯讀 UAT 腳本＋runbook；最終真實 provider／授權 tenant UAT 待業主窗口 |
 | W4 | DONE | PR #39 | 決策文件完成；A2A disabled UI 已由 W1 E2E 覆蓋；現有 A2A 安全／issuance 測試作為前置（CI 見 PR #39） | A2A = 進階／opt-in，不阻塞核心；真實 A2A UAT 待業主窗口 |
 | W5 | DONE | PR #40 | `asset-job-call-journal` 13 tests＋`asset-version-jobs` 17 tests＋`asset-generation-api` 4 tests PASS（含 W5 started/unknown/crash reconcile）；`typecheck`／`typecheck:web`／`build` PASS；CI 見 PR #40 | pre-call started journal、finish/unknown、reconcile orphan、UI 成本語義註記 |

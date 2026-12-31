@@ -148,6 +148,71 @@ export async function executeAssistantTool(
     }
   };
   const tenantId = route.source_scope?.tenantId ?? "";
+  if (tool === "read_campaign_context") {
+    assertArgs(["path"]);
+    const rawPath = typeof args.path === "string" ? args.path.trim() : "";
+    if (!rawPath || rawPath.length > 300) {
+      throw new AssistantToolError("INVALID_TOOL_ARGS", "path 必填且長度需在 300 內");
+    }
+    const brandId = route.source_scope?.brandId ?? "";
+    const campaignId = route.source_scope?.campaignId ?? "";
+    const safeSegment = (value: string) =>
+      Boolean(value) && /^[A-Za-z0-9._-]+$/.test(value) && value !== "." && value !== "..";
+    if (!tenantId || !safeSegment(brandId) || !safeSegment(campaignId)) {
+      throw new AssistantToolError(
+        "CAMPAIGN_SCOPE_REQUIRED",
+        "讀取專案內容需要已解析的 tenant／brand／campaign scope",
+        409,
+      );
+    }
+    const normalized = rawPath.replace(/\\/g, "/").replace(/^\/+/, "");
+    if (
+      normalized.includes("..") ||
+      !/^(artifacts|drafts)\/[A-Za-z0-9._/-]+$/.test(normalized) ||
+      normalized.split("/").some((part) => !part || part === "." || part === "..")
+    ) {
+      throw new AssistantToolError(
+        "PATH_NOT_ALLOWED",
+        "只能讀取此專案的 artifacts/ 或 drafts/ 檔案",
+        403,
+      );
+    }
+    if (!/\.(json|md|txt)$/i.test(normalized)) {
+      throw new AssistantToolError("PATH_NOT_ALLOWED", "只允許讀取 .json／.md／.txt 專案內容", 403);
+    }
+    const tenantDir = path.join(tenantsRoot, tenantId);
+    const rel = path.join("campaigns", brandId, campaignId, normalized);
+    const abs = resolveTenantFile(tenantDir, rel);
+    const stat = fs.statSync(abs);
+    if (!stat.isFile()) {
+      throw new AssistantToolError("CAMPAIGN_FILE_NOT_FOUND", "找不到專案內容檔案", 404);
+    }
+    if (stat.size > 2 * 1024 * 1024) {
+      throw new AssistantToolError("CAMPAIGN_FILE_TOO_LARGE", "專案內容檔案過大，拒絕讀取", 413);
+    }
+    const raw = fs.readFileSync(abs, "utf8");
+    const limit = 12000;
+    const content = raw.length > limit ? raw.slice(0, limit) : raw;
+    let parsedJson: unknown = undefined;
+    if (normalized.endsWith(".json") && raw.length <= limit) {
+      try {
+        parsedJson = JSON.parse(raw);
+      } catch {
+        parsedJson = undefined;
+      }
+    }
+    return {
+      ok: true,
+      tool,
+      result: {
+        path: normalized,
+        bytes: stat.size,
+        truncated: raw.length > limit,
+        ...(parsedJson !== undefined ? { json: parsedJson } : {}),
+        content,
+      },
+    };
+  }
   if (tool === "inspect_asset") {
     assertArgs(["asset_id", "assetId"]);
     const assetId = requireAssetId(args.asset_id ?? args.assetId ?? route.source_scope?.assetId);

@@ -102,6 +102,7 @@ const TOOL_LABELS: Record<string, string> = {
   inspect_asset: "檢視素材",
   compare_asset: "比較素材",
   analyze_visual: "分析圖片內容",
+  read_campaign_context: "讀取專案內容",
 };
 
 /**

@@ -397,7 +397,7 @@ export function deriveBaseRoleBot(registryDir: string, roleRef: string): BaseBot
       : kindClass === "visual-qa"
         ? ["base-assistant", "scope-boundary", "asset-qa-system", "brand-visual-rules"]
         : ["base-assistant", "scope-boundary"];
-  const tools = kindClass === "content" ? [] : [...HARNESS_TOOL_IDS];
+  const tools = kindClass === "content" ? ["read_campaign_context"] : [...HARNESS_TOOL_IDS];
   const proposalKinds =
     kindClass === "visual"
       ? [...HARNESS_ASSET_PROPOSAL_KINDS]
