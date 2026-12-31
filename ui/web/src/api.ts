@@ -1159,6 +1159,36 @@ export const api = {
     return request(`/api/setup/storage`);
   },
 
+  async getRoleReadiness(tenant: string): Promise<{
+    ok: true;
+    tenant: string;
+    generated_at: string;
+    summary: { total: number; ready: number; blocked: number; by_status: Record<string, number> };
+    providers: Array<{
+      id: string;
+      configured: boolean;
+      credential_ready: boolean;
+      enabled_llm_model_count: number;
+    }>;
+    roles: Array<{
+      role_ref: string;
+      bot_id: string;
+      display_name: string;
+      status: string;
+      bot_available: boolean;
+      reason_code: string | null;
+      model_binding: { provider: string; model: string; thinking?: string } | null;
+      model_enabled: boolean;
+      credential_ready: boolean;
+      capabilities: string[];
+      vision_required: boolean;
+      warnings: string[];
+      next_step: string;
+    }>;
+  }> {
+    return request(`/api/setup/role-readiness?tenant=${encodeURIComponent(tenant)}`);
+  },
+
   async updateSetupStorage(tenantsRoot: string): Promise<SetupStorageInfo & { ok: true }> {
     return request(`/api/setup/storage`, {
       method: "PUT",

@@ -12,6 +12,8 @@ npx tsx scripts/role-readiness.ts --root <tenantsDir> --tenant <tenant> --json
 
 可選參數：`--registry-dir`、`--config`、`--credentials`、`--model-cache`。
 
+也可在 Setup → 模型與供應商 →「角色模型就緒」面板查看同一份狀態（`GET /api/setup/role-readiness?tenant=<tenant>`）。CLI 與 UI 都只輸出 configured / credential_ready 布林值，不顯示金鑰。
+
 檢查 12 位正式角色（7 位執行＋5 位審查）的：
 
 - bot projection 是否可用（不是 quarantined）。

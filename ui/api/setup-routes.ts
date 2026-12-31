@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Hono } from "hono";
 import type { ApiDeps } from "./deps";
+import { buildRoleReadinessReport } from "../../core/runtime/role-readiness";
 import {
   apiError,
   assertSafeSlug,
@@ -202,6 +203,20 @@ function listBackupFiles(root: string): {
 }
 
 export function registerSetupRoutes(app: Hono, deps: ApiDeps): void {
+  app.get("/api/setup/role-readiness", (c) => {
+    const tenant = requireString(pickString(c.req.query("tenant")), "tenant");
+    const report = buildRoleReadinessReport({
+      tenant,
+      tenantsRoot: currentTenantsRoot(deps),
+      registryDir: deps.registryDir,
+      configPath: deps.configPath,
+      credentialsPath: deps.credentialsPath,
+      modelCatalogCachePath: deps.modelCatalogCachePath,
+      env: deps.providerCenterEnv ?? {},
+    });
+    return c.json({ ok: true, ...report });
+  });
+
   app.get("/api/setup/storage", (c) => {
     const root = currentTenantsRoot(deps);
     return c.json({
