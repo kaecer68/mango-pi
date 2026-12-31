@@ -113,7 +113,7 @@
 
 | 工作 | 狀態 | PR／commit | 驗證證據 | 備註 |
 |---|---|---|---|---|
-| W1 | DONE | PR #35（待 CI 驗證後合併） | `typecheck`／`typecheck:web`／`build` PASS；`bot-ui-slice` 27＋`bot-phase2a-router`＋`bot-phase2c-h1-legacy-dto`＋`a2a-issuance` 共 94 tests PASS；`scripts/bot-ui-e2e.ts` 19 checks PASS（預設 Bot UI、`?botUi=0` legacy 零 `/api/bots`、A2A 關閉不發失敗請求）；CI 見 PR #35 | Bot UI 預設開啟；`?botUi=0` 回退 legacy；A2A console 依 capabilities `a2a_enabled` 避免未啟用時失敗請求 |
+| W1 | DONE | PR #35（merge `659a93c`） | `typecheck`／`typecheck:web`／`build` PASS；`bot-ui-slice` 27＋`bot-phase2a-router`＋`bot-phase2c-h1-legacy-dto`＋`a2a-issuance` 共 94 tests PASS；`scripts/bot-ui-e2e.ts` 19 checks PASS（預設 Bot UI、`?botUi=0` legacy 零 `/api/bots`、A2A 關閉不發失敗請求）；CI verify pass 6m16s | Bot UI 預設開啟；`?botUi=0` 回退 legacy；A2A console 依 capabilities `a2a_enabled` 避免未啟用時失敗請求；live UI 重建並重啟（bots 15／roles 12） |
 | W2 | NOT_STARTED | — | — | 角色 bot 任務執行邊界 |
 | W3 | BLOCKED_OWNER | — | — | 真實 provider／角色就緒 |
 | W4 | NOT_STARTED | — | — | A2A 核心化決策 |
