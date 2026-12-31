@@ -18,6 +18,7 @@ import { capabilityLabelZh } from "../../../shared/model-capabilities";
 import { roleLabel } from "./roleMeta";
 import { ModelBindingPicker } from "./components/ModelBindingPicker";
 import { ModelProviderCenter } from "./components/ModelProviderCenter";
+import { RoleReadinessPanel } from "./components/RoleReadinessPanel";
 import {
   assistantViewToBinding,
   cleanModelBinding,
@@ -929,11 +930,14 @@ export function SetupPage() {
       )}
 
       {tab === "models" && (
-        <ModelProviderCenter
-          roles={roles}
-          focusAssistant={focusAssistant}
-          assistantFocusNonce={assistantFocusNonce}
-        />
+        <div className="stack">
+          <ModelProviderCenter
+            roles={roles}
+            focusAssistant={focusAssistant}
+            assistantFocusNonce={assistantFocusNonce}
+          />
+          <RoleReadinessPanel tenantId={selectedTenantId} />
+        </div>
       )}
 
       {tab === "harness" && (

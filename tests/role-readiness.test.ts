@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { buildRoleReadinessReport, OFFICIAL_ROLE_REFS } from "../scripts/role-readiness";
 import { checkProviderModelsReadOnly } from "../scripts/provider-models-readonly";
 import { runBotProjectionSeed } from "../core/runtime/bot-projection";
+import { createUiApp } from "../ui/server";
 import {
   makeTempConfig,
   makeTempRegistryCopy,
@@ -160,5 +161,50 @@ describe("W3 角色模型就緒檢查與 provider /models 唯讀檢查", () => {
     expect(calls[0]!.init?.method ?? "GET").toBe("GET");
     expect(calls[0]!.url).toContain("/models");
     expect(JSON.stringify(result)).not.toContain(secret);
+  });
+});
+
+
+describe("W3 Setup API：角色模型就緒", () => {
+  it("GET /api/setup/role-readiness 回 12 位角色狀態與下一步，不輸出金鑰", async () => {
+    const f = setup();
+    writeTenantBotOverride(f.tenantsRoot, f.tenant, "role:copywriter", [
+      "model_binding:",
+      "  provider: custom-openai",
+      "  model: m-chat",
+      "  thinking: off",
+    ]);
+    writeTenantRoleOverride(f.tenantsRoot, f.tenant, "copywriter", {
+      provider: "custom-openai",
+      model: "m-chat",
+      thinking: "off",
+    });
+    const seed = runBotProjectionSeed({
+      registryDir: f.registryDir,
+      tenantsRoot: f.tenantsRoot,
+      configPath: f.configPath,
+    });
+    expect(seed.verified).toBe(true);
+    const app = createUiApp({
+      tenantsRoot: f.tenantsRoot,
+      registryDir: f.registryDir,
+      configPath: f.configPath,
+      credentialsPath: f.credentialsPath,
+      providerCenterEnv: {},
+      serveSpa: false,
+    });
+    const res = await app.request("/api/setup/role-readiness?tenant=demo-tenant");
+    const body = await res.json();
+    expect(res.status, JSON.stringify(body)).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(body.tenant).toBe("demo-tenant");
+    expect(body.summary.total).toBe(12);
+    expect(body.roles).toHaveLength(12);
+    const copy = body.roles.find((item: any) => item.role_ref === "copywriter");
+    expect(copy.status).toBe("ready");
+    expect(copy.credential_ready).toBe(true);
+    expect(JSON.stringify(body)).not.toContain(f.secret);
+    const missing = await app.request("/api/setup/role-readiness");
+    expect(missing.status).toBe(400);
   });
 });
