@@ -79,6 +79,7 @@
 - W3 Setup UI 延伸（PR #44）：新增 `GET /api/setup/role-readiness?tenant=` 與 Setup → 模型與供應商「角色模型就緒」面板，直接列出 12 位角色就緒狀態／模型綁定／下一步；不顯示金鑰；核心 readiness 邏輯移到 `core/runtime/role-readiness.ts` 供 CLI 與 API 共用。
 - 2026-12-30 已對 live tenant 呼叫 Setup readiness API（零外部 provider 呼叫、零 tenant 寫入、不輸出金鑰）：12 位正式角色中 6 位 ready、6 位 `missing_model_binding`（`distribution-ops` 與 5 位 reviewer）；缺 binding 可由 CLI／UI 明確列出，需業主在 Team 補齊後才可進行最終真實 UAT。
 - 2026-12-30 以 Playwright 實際開啟 live Setup「模型與供應商」頁驗證「角色模型就緒」面板：畫面顯示就緒 6／待處理 6、各角色模型 binding、缺 binding 角色的下一步；畫面未出現金鑰、hash 或 token。最終端到端 UAT 仍依 Manifest 由業主窗口執行。
+- 2026-12-30 已執行真實 provider `/models` 唯讀 UAT（`provider-models-readonly.ts`，`env={}`，不呼叫 completion、不輸出金鑰）：`commandcode` 回 `live_api`、121 個模型（新增 112，credential_ready=true）；`minimax-cn` 回 `catalog_fallback`（供應商不支援線上模型列表），credential_ready=true、5 個模型；全程零付費 completion。
 
 ### W4 — A2A 多角色協作核心化決策（P1，DONE）
 
@@ -148,7 +149,7 @@
 |---|---|---|---|---|
 | W1 | DONE | PR #35（merge `659a93c`） | `typecheck`／`typecheck:web`／`build` PASS；`bot-ui-slice` 27＋`bot-phase2a-router`＋`bot-phase2c-h1-legacy-dto`＋`a2a-issuance` 共 94 tests PASS；`scripts/bot-ui-e2e.ts` 19 checks PASS（預設 Bot UI、`?botUi=0` legacy 零 `/api/bots`、A2A 關閉不發失敗請求）；CI verify pass 6m16s | Bot UI 預設開啟；`?botUi=0` 回退 legacy；A2A console 依 capabilities `a2a_enabled` 避免未啟用時失敗請求；live UI 重建並重啟（bots 15／roles 12） |
 | W2 | DONE | PR #37、#43 | PR #37：scope／engine／API／conversation／完整 run 測試 PASS；PR #43：`read_campaign_context` 測試（success／traversal／scope／tool not allowed）＋scope/router tests PASS；`typecheck`／`typecheck:web`／`build` PASS；CI 見 PR | 新增 `run_stage_task`／`campaign_stage` 與單一關卡 run；conversation 回報；`read_campaign_context` 唯讀 artifacts／drafts 工具；profile／bot projection／UI 更新 |
-| W3 | BLOCKED_OWNER（工具就緒；live readiness 與 Setup UI 已檢查） | PR #38、#44、#45、#46 | `role-readiness` 3 tests PASS（含 Setup API）；typecheck／web／build PASS；live readiness：6 ready／6 missing_model_binding；Playwright 實機驗證 Setup 面板且無金鑰（未改 tenant、未呼叫外部 provider）；CI 見 PR #46 | 角色 readiness CLI＋Setup UI／API＋`/models` 唯讀 UAT 腳本＋runbook；最終真實 provider／授權 tenant UAT 待業主補齊角色與窗口 |
+| W3 | BLOCKED_OWNER（工具就緒；live readiness／Setup UI／真實 `/models` 唯讀 UAT 已檢查） | PR #38、#44、#45、#46、#47 | `role-readiness` 3 tests PASS（含 Setup API）；typecheck／web／build PASS；live readiness：6 ready／6 missing_model_binding；Playwright 實機驗證 Setup 面板且無金鑰；真實 `/models` 唯讀 UAT：commandcode live_api 121、minimax-cn catalog_fallback，credential_ready=true，零 completion；CI 見 PR #47 | 角色 readiness CLI＋Setup UI／API＋`/models` 唯讀 UAT 腳本＋runbook；最終真實 provider／授權 tenant 端到端 UAT 待業主補齊角色與窗口 |
 | W4 | DONE | PR #39 | 決策文件完成；A2A disabled UI 已由 W1 E2E 覆蓋；現有 A2A 安全／issuance 測試作為前置（CI 見 PR #39） | A2A = 進階／opt-in，不阻塞核心；真實 A2A UAT 待業主窗口 |
 | W5 | DONE | PR #40 | `asset-job-call-journal` 13 tests＋`asset-version-jobs` 17 tests＋`asset-generation-api` 4 tests PASS（含 W5 started/unknown/crash reconcile）；`typecheck`／`typecheck:web`／`build` PASS；CI 見 PR #40 | pre-call started journal、finish/unknown、reconcile orphan、UI 成本語義註記 |
 | W6 | OPTIONAL（文件整理＋使用觀察機制完成；legacy 退場延後） | PR #41、#42 | 文件校正＋`legacy-v2-usage` 2 tests PASS（安全欄位、middleware 記錄）；legacy `/api/harness/v2/*` 尚未移除，需實際 usage 證據；CI 見 PR #42 | 更新 CONSTITUTION／HARNESS-ROUTER／PENDING 過時 501 與 PROVIDER_IN_USE 描述；新增 legacy v2 使用觀察與摘要 CLI；deleted conversation restore 仍留決策清單 |
